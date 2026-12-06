@@ -2060,8 +2060,11 @@ fn the_name_line_reads_a_file_only_when_the_index_has_no_row() {
     let before = read();
     let line = |pattern: &str| name_example(&state.borrow(), pattern, "", "JPEG");
     assert_eq!(line("{date} {camera}"), "2024-08-25 Canon EOS R5.jpg");
+    assert_eq!(line("{yyyy}/{mm}/{dd}-{name}"), "2024/08/25-a.jpg");
     assert_eq!(read(), before, "nothing read for an indexed file");
     state.borrow_mut().current = Some(1);
+    line("{yyyy}/{mm}/{dd}-{name}");
+    assert_eq!(read(), before + 1, "date parts read an unindexed file");
     line("{camera}");
     line("{camera} {date}");
     assert_eq!(read(), before + 1, "read once");

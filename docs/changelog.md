@@ -83,6 +83,8 @@ design note behind it.
 
 ### Export
 
+- Export **Name** takes `{yyyy}`, `{mm}`, and `{dd}` for sorting files
+  into date folders (issue 297, [§822](https://github.com/jessolmstead/greycard/blob/master/docs/notes/822-export-date-parts.md)).
 - **If it exists** gains **Overwrite if changed**: an export passes over files already current
   and rewrites its own stale ones. Thanks to @Binogulus (issue 293, PR 338,
   [§817](https://github.com/jessolmstead/greycard/blob/master/docs/notes/817-overwrite-if-changed.md))!

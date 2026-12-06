@@ -833,3 +833,4 @@ in its section; the roadmap and the changelog only point at it.
 - [§819. The defringe on the GPU](notes/819-the-defringe-on-the-gpu.md) (2026-12-05)
 - [§820. The profiled denoise on the GPU](notes/820-the-profiled-denoise-on-the-gpu.md) (2026-12-05)
 - [§821. The X-Trans CA correction on the GPU](notes/821-the-x-trans-ca-correction-on-the-gpu.md) (2026-12-05)
+- [§822. Date parts in an export's Name](notes/822-export-date-parts.md) (2026-12-06)
