@@ -383,8 +383,6 @@ window shows a picture's colors as its export does. Before the cut:
       (branch `heic-all`): run on a Mac, then landed
 - [ ] The fill's memory on a Mac: the give-back before the next
       develop (branch `fill-memory-mac-fix`), run on a Mac
-- [ ] Lightroom's Transform read whole (PR 362) and Fujifilm's
-      D-Range Priority (PR 383): CI, then merged
 - [ ] A hand run on Windows: DX12 has not drawn §806's shader
       variants, and libheif has not run there
 - [ ] The changelog's opening paragraph and its headings tidied
@@ -809,6 +807,9 @@ comes across with its ratings and collections.
 - [ ] An edit made on another computer arrives when its frame or
       folder is opened: today the archive's copy is compared only
       before our own write to it, or at Back up and Bring back (§244)
+- [ ] A sidecar or an XMP changed on disk by another program noticed
+      while its folder is open, the grid's rating and label following:
+      today at the next read of the folder (issue 428)
 - [ ] `.ori` offered to greycard by the system: the Linux desktop
       entry and the Mac's Info.plist do not name it (shared-mime-info
       has no type, Apple's `com.olympus.raw-image` is `.orf`), so it
@@ -1043,7 +1044,8 @@ brackets and the panorama to shoot for testing are in
       line; the measurement on a real tripod bracket
 - [ ] Phase 2's leftovers (§530): a merge in strips so the 100 MP cap
       can go (a 20-frame handheld set is refused only after its walk;
-      two shifted 61 MP frames are refused, issue 417);
+      two shifted 61 MP frames are refused, issue 417; first a
+      150 MP merge measured and the cap raised if it holds);
       a sphere; the uncropped canvas; the learned denoise on by default
       once the store offers the tier; the lock check against a merge
       started in the same microseconds
@@ -1763,9 +1765,15 @@ Keeping the project's pace one we can hold, after 0.14.0.
       (0.5% at the corners of six M11 frames) and says so nowhere in
       the file, only who wrote it (Software) and that it is linear.
       Start such a frame with the Lens section off, the choice still
-      the user's; waits on a frame converted with the tool's optical
-      corrections off beside one with them on, to see whether anything
-      tells the two apart
+      the user's. Nothing tells a corrected file from an uncorrected
+      one: a Q2 frame converted both ways has the same tags, sizes,
+      crop, and XMP, no opcode list, and differs only in its dates,
+      digests, and pixels (discussion 311). So the rule is by who
+      wrote it: a linear DNG whose Software is PureRAW starts with
+      Lens off. The first edit is built from the index row, which
+      keeps neither the Software nor that the DNG is linear, so this
+      takes a column and a library schema step; whether a cached
+      thumbnail then goes stale is not settled
 - [ ] A plugin protocol, after 1.0 and only on demand: an executable
       given a rendered file or a mask over JSON on stdin and stdout, a
       process boundary rather than in-process code, so a plugin's
