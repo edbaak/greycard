@@ -383,7 +383,7 @@ mod tests {
         let (stems_got, problem) = stems("{seq}_{name}", &frames);
         assert_eq!(stems_got, ["1_A", "2_B"]);
         assert_eq!(problem, None);
-        // {yyyy} is now supported to we no longer reject this format, but {folder} is still not allowed
+        // `{yyyy}` is a token now; `{folder}` is still the import's alone.
         assert!(refused("{folder}") && refused("{name") && refused(" . "));
         assert!(!refused("") && !refused("{date:%Y%m%d}-{seq:7}"));
     }

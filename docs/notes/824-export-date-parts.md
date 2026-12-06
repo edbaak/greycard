@@ -1,4 +1,4 @@
-# §822. Date parts in an export's Name (2026-12-06)
+# §824. Date parts in an export's Name (2026-12-06)
 
 Issue 297 asks for exports sorted into a year and month tree. The
 Name's folders (§792) already make the tree; `{yyyy}`, `{mm}`, and
