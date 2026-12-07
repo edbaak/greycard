@@ -1501,6 +1501,91 @@ fn every_field_is_schema_10_s_or_has_a_feature_level() {
     }
 }
 
+#[test]
+fn preset_reference_names_every_edit_field_it_can_carry() {
+    let doc = include_str!("../../../../docs/guide/preset-format.md");
+    let frame_only = [
+        "geometry",
+        "retouch",
+        "frame_pending",
+        "placed_under",
+        "lift",
+        "own_render",
+        "light.baseline",
+        "adjustments[].look.light.baseline",
+    ];
+    let now = filled_now();
+    let mut missing = Vec::new();
+    for path in now.keys() {
+        if let Some(variant) = path.strip_prefix("enum ") {
+            let (ty, name) = variant.rsplit_once("::").unwrap();
+            if matches!(ty, "Aspect" | "Learned" | "retouch::Method") {
+                continue;
+            }
+            let name = name.trim_end_matches(" {..}").trim_end_matches("(..)");
+            let row = format!("| `{ty}` |");
+            let token = format!("`{name}`");
+            if !doc
+                .lines()
+                .any(|line| line.starts_with(&row) && line.contains(&token))
+            {
+                missing.push(path.as_str());
+            }
+            continue;
+        }
+        if frame_only.iter().any(|excluded| is_under(path, excluded)) {
+            continue;
+        }
+        let (parent, field) = path.rsplit_once('.').unwrap_or(("edit", path));
+        let field = field.trim_end_matches("[]");
+        let row = format!("| `{parent}` |");
+        let token = format!("`{field}`");
+        if !doc
+            .lines()
+            .any(|line| line.starts_with(&row) && line.contains(&token))
+        {
+            missing.push(path.as_str());
+        }
+    }
+    for section in crate::preset::Section::ALL
+        .iter()
+        .filter(|section| section.in_presets())
+    {
+        if !doc.contains(&format!("`{}`", section.name())) {
+            missing.push(section.name());
+        }
+    }
+    for part in crate::preset::Part::ALL {
+        if !doc.contains(&format!("`{}`", part.name())) {
+            missing.push(part.name());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "Update docs/guide/preset-format.md for these preset fields, variants or selections:\n{}",
+        missing.join("\n")
+    );
+}
+
+#[test]
+fn preset_guide_json_examples_read() {
+    let guides = [
+        include_str!("../../../../docs/guide/presets-and-history.md"),
+        include_str!("../../../../docs/guide/preset-format.md"),
+    ];
+    for guide in guides {
+        for block in guide.split("```json\n").skip(1) {
+            let json = block.split("```").next().unwrap();
+            let value: Value = serde_json::from_str(json).expect("preset guide example is JSON");
+            if value.get("kind").is_some() {
+                serde_json::from_value::<Shape>(value).expect("preset guide shape reads");
+            } else {
+                crate::preset::Preset::from_json(json).expect("preset guide preset reads");
+            }
+        }
+    }
+}
+
 /// Writes the fixture again. Only before schema 10's cut.
 #[test]
 #[ignore]
