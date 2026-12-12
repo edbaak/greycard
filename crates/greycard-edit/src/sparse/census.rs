@@ -1513,6 +1513,9 @@ fn preset_reference_names_every_edit_field_it_can_carry() {
         "own_render",
         "light.baseline",
         "adjustments[].look.light.baseline",
+        "noise.learned",
+        "noise.learned_strength",
+        "noise.learned_chroma_strength",
     ];
     let now = filled_now();
     let mut missing = Vec::new();
@@ -1523,12 +1526,19 @@ fn preset_reference_names_every_edit_field_it_can_carry() {
                 continue;
             }
             let name = name.trim_end_matches(" {..}").trim_end_matches("(..)");
-            let row = format!("| `{ty}` |");
-            let token = format!("`{name}`");
-            if !doc
-                .lines()
-                .any(|line| line.starts_with(&row) && line.contains(&token))
-            {
+            let Some((heading, token)) = preset_variant_in_guide(ty, name) else {
+                missing.push(path.as_str());
+                continue;
+            };
+            let section = doc.split_once(heading).map(|(_, rest)| {
+                rest.split("\n## ")
+                    .next()
+                    .unwrap()
+                    .split("\n### ")
+                    .next()
+                    .unwrap()
+            });
+            if !section.is_some_and(|text| text.contains(token)) {
                 missing.push(path.as_str());
             }
             continue;
@@ -1567,23 +1577,205 @@ fn preset_reference_names_every_edit_field_it_can_carry() {
     );
 }
 
+// Map census variants to their file representation in the section that explains them.
+fn preset_variant_in_guide(ty: &str, name: &str) -> Option<(&'static str, &'static str)> {
+    let (heading, variants): (&str, &[(&str, &str)]) = match ty {
+        "DisplayCurve" => (
+            "### Light, color, and curves",
+            &[("Channels", "`channels`"), ("Agx", "`agx`")],
+        ),
+        "Demosaic" => (
+            "### Lens, camera, look, and finish",
+            &[
+                ("AmazeVng4", "`amaze-vng4`"),
+                ("RcdVng4", "`rcd-vng4`"),
+                ("Amaze", "`amaze`"),
+                ("Rcd", "`rcd`"),
+                ("Vng4", "`vng4`"),
+                ("Bilinear", "`bilinear`"),
+                ("Markesteijn1", "`markesteijn-1`"),
+                ("Markesteijn3", "`markesteijn-3`"),
+            ],
+        ),
+        "grain::Kind" => (
+            "### Lens, camera, look, and finish",
+            &[("Cubic", "`cubic`"), ("Tabular", "`tabular`")],
+        ),
+        "vignette::Place" => (
+            "### Lens, camera, look, and finish",
+            &[
+                ("Scene", "`scene`"),
+                ("Display", "`display`"),
+                ("Unknown", "unknown place"),
+            ],
+        ),
+        "LensChoice" => (
+            "### Lens, camera, look, and finish",
+            &[
+                ("FromFile", "`from_file`"),
+                ("Database", "\"database\""),
+                ("Lcp", "\"lcp\""),
+            ],
+        ),
+        "LutChoice" => (
+            "### Lens, camera, look, and finish",
+            &[("None", "`none`"), ("Named", "look-table name")],
+        ),
+        "ProfileChoice" => (
+            "### Lens, camera, look, and finish",
+            &[("Embedded", "`embedded`"), ("Named", "DCP name")],
+        ),
+        "WhiteBalance" => (
+            "### White balance, detail, and noise",
+            &[
+                ("AsShot", "`as_shot`"),
+                ("Custom", "`custom`"),
+                ("Offset", "`offset`"),
+            ],
+        ),
+        "WhiteMode" => (
+            "### White balance, detail, and noise",
+            &[
+                ("AsShot", "`as_shot`"),
+                ("Custom", "`custom`"),
+                ("Unknown", "unknown mode"),
+            ],
+        ),
+        "LocalWhite" => (
+            "## Local adjustments",
+            &[
+                ("Absolute", "`absolute`"),
+                ("Relative", "`relative`"),
+                ("Kept", "`off`"),
+                ("KeptRelative", "`kept_relative`"),
+                ("Off", "`off`"),
+            ],
+        ),
+        "white::Mode" => (
+            "## Local adjustments",
+            &[
+                ("Absolute", "`absolute`"),
+                ("Relative", "`relative`"),
+                ("KeptRelative", "`kept_relative`"),
+                ("Off", "`off`"),
+                ("Unknown", "unknown mode"),
+            ],
+        ),
+        "mask::Mode" => (
+            "### Masks and shapes",
+            &[
+                ("Add", "`add`"),
+                ("Subtract", "`subtract`"),
+                ("Intersect", "`intersect`"),
+            ],
+        ),
+        "brush::Op" => (
+            "### Masks and shapes",
+            &[
+                ("Add", "`add`"),
+                ("Subtract", "`subtract`"),
+                ("Erase", "`erase`"),
+                ("Lift", "`lift`"),
+            ],
+        ),
+        "Route" => (
+            "### Masks and shapes",
+            &[
+                ("Whole", "`whole`"),
+                ("Eye", "`eye`"),
+                ("Mouth", "`mouth`"),
+                ("Other", "other strings"),
+            ],
+        ),
+        "LandscapeGroup" => (
+            "### Masks and shapes",
+            &[
+                ("Water", "`water`"),
+                ("Foliage", "`foliage`"),
+                ("Mountain", "`mountain`"),
+                ("Building", "`building`"),
+                ("Other", "other strings"),
+            ],
+        ),
+        "Shape" => (
+            "### Masks and shapes",
+            &[
+                ("Linear", "`linear`"),
+                ("Radial", "`radial`"),
+                ("Brush", "`brush`"),
+                ("Subject", "`subject`"),
+                ("Background", "`background`"),
+                ("Sky", "`sky`"),
+                ("Landscape", "`landscape`"),
+                ("Object", "`object`"),
+                ("Part", "`part`"),
+                ("Luminance", "`luminance`"),
+                ("Color", "`color`"),
+                ("Depth", "`depth`"),
+                ("Unknown", "unknown `kind`"),
+            ],
+        ),
+        _ => return None,
+    };
+    variants
+        .iter()
+        .find(|(variant, _)| *variant == name)
+        .map(|(_, token)| (heading, *token))
+}
+
 #[test]
 fn preset_guide_json_examples_read() {
     let guides = [
         include_str!("../../../../docs/guide/presets-and-history.md"),
         include_str!("../../../../docs/guide/preset-format.md"),
     ];
+    let mut examples = 0;
     for guide in guides {
         for block in guide.split("```json\n").skip(1) {
             let json = block.split("```").next().unwrap();
-            let value: Value = serde_json::from_str(json).expect("preset guide example is JSON");
-            if value.get("kind").is_some() {
-                serde_json::from_value::<Shape>(value).expect("preset guide shape reads");
-            } else {
-                crate::preset::Preset::from_json(json).expect("preset guide preset reads");
-            }
+            check_preset_guide_example(json);
+            examples += 1;
         }
     }
+    assert!(examples > 0, "no preset guide examples found");
+}
+
+fn check_preset_guide_example(json: &str) {
+    let value: Value = serde_json::from_str(json).expect("preset guide example is JSON");
+    if value.get("kind").is_some() {
+        let shape: Shape = serde_json::from_value(value).expect("preset guide shape reads");
+        assert!(!shape.is_unknown(), "unknown shape in preset guide: {json}");
+        let written = serde_json::to_string(&shape).expect("preset guide shape writes");
+        let read: Shape = serde_json::from_str(&written).expect("preset guide shape reads back");
+        assert_eq!(shape, read, "preset guide shape changed on round trip");
+    } else {
+        let preset = crate::preset::Preset::from_json(json).expect("preset guide preset reads");
+        for adjustment in &preset.edit.adjustments {
+            for component in &adjustment.mask.components {
+                assert!(
+                    !component.shape.is_unknown(),
+                    "unknown shape in preset guide: {json}"
+                );
+            }
+        }
+        let read = crate::preset::Preset::from_json(&preset.to_json())
+            .expect("preset guide preset reads back");
+        assert_eq!(preset, read, "preset guide preset changed on round trip");
+    }
+}
+
+#[test]
+#[should_panic(expected = "unknown shape in preset guide")]
+fn preset_guide_check_rejects_unknown_standalone_shape() {
+    check_preset_guide_example(r#"{"kind":"backgroun"}"#);
+}
+
+#[test]
+#[should_panic(expected = "unknown shape in preset guide")]
+fn preset_guide_check_rejects_unknown_nested_shape() {
+    check_preset_guide_example(
+        r#"{"version":10,"edit":{"adjustments":[{"mask":{"components":[{"shape":{"kind":"backgroun"}}]}}]}}"#,
+    );
 }
 
 /// Writes the fixture again. Only before schema 10's cut.

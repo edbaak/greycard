@@ -16,7 +16,7 @@ preset settings.
 
 | Key | Meaning |
 |---|---|
-| `version` | Edit schema version, currently `10`. Older edits are migrated when read; there is no automatic downgrade for older greycard versions. |
+| `version` | Required for a correctly interpreted preset: the edit schema version, currently `10`. Older edits are migrated when read; there is no automatic downgrade for older greycard versions. |
 | `name` | Preset name; if empty, the filename without its extension is used. |
 | `sections` | Array of whole-section names to apply. |
 | `parts` | Optional array of individual controls in sections not carried whole. |
@@ -28,6 +28,10 @@ value in `edit` does not itself select it. A whole section takes its
 switch and its settings. A part takes its setting but leaves the
 section's switch and other settings alone. If a section is selected
 whole, its parts need not be listed separately.
+
+Give the preset's `version`. If `edit` has its own `version`, the
+reader uses that instead; otherwise it uses the preset's. If both are
+missing, the edit is read as version 1 and every migration runs.
 
 ### Whole sections
 
@@ -56,7 +60,7 @@ key.
 | `grain` | `grain` |
 | `demosaic` | `demosaic` and `highlight_fill` |
 | `camera` | `camera` |
-| `adjustments` | `adjustments` |
+| `adjustments` (Masks) | `adjustments` |
 
 ### Individual parts
 
@@ -109,9 +113,10 @@ individual parts select the corresponding field in their section.
 The tables below name the keys in `edit`. Switches called `enabled`
 are booleans. Unless stated otherwise, the numeric settings are
 floating-point numbers; a zero value is not necessarily the neutral
-value. Settings can be omitted: the reader fills defaults for the edit
-schema. A saved preset may also contain default settings outside its
-selection, which do not apply.
+value. Except for `version` as described above, settings can be
+omitted: the reader fills defaults for the edit schema. A saved preset
+may also contain default settings outside its selection, which do not
+apply.
 
 ### Defaults and ranges
 
@@ -175,6 +180,8 @@ The edit also has `version` (the edit schema, currently `10`) and
 `process` (the rendering version). If `process` is omitted from an
 edit object, the reader uses `1`; a newly created edit uses the current
 process, `7`. These are metadata, not selectable preset controls.
+Before 1.0, `process` only records which rendering the preset was made
+with; this build renders it using its own current rendering.
 
 ### Light, color, and curves
 
@@ -189,14 +196,14 @@ process, `7`. These are metadata, not selectable preset controls.
 | `curves.parametric` | `highlights`, `lights`, `darks`, `shadows` from `-1` to `1`, and three ordered `splits` along the encoded axis. |
 | `mixer` | `enabled` and eight-element arrays `hue`, `saturation`, `luminance`: red, orange, yellow, green, aqua, blue, purple, magenta. Hue is in Oklab degrees, saturation is a chroma change, luminance is in stops. |
 | `bw` | `enabled`, eight band `weights` in the same order as the mixer, and `strength`. |
-| `grading` | `enabled`, `shadows`, `midtones`, `highlights`, and `balance`. Each range is an object with Oklab `hue` in degrees and `saturation` from `0` to `1`; balance runs from `-1` to `1`. |
+| `grading` | `enabled`, `shadows`, `midtones`, `highlights`, and `balance`. Each range is an object with Oklab `hue` in degrees and `saturation` (Strength) from `0` to `1`; balance runs from `-1` to `1`. |
 | `tint` | `enabled`, Oklab `hue` in degrees, and `amount` from `0` to `1`. |
 
 ### White balance, detail, and noise
 
 | Key | Contents |
 |---|---|
-| `white_balance` | `mode` is `as_shot` or `custom`. Custom has `temperature` in kelvin and `tint` in Duv. An `as_shot` object can also have `offset` with `mired` and `tint` for a picture's relative white balance. |
+| `white_balance` | `mode` is `as_shot` or `custom`. Custom has `temperature` in kelvin and `tint` in Duv. An `as_shot` object can also have `offset` with `mired` and `tint` for a picture's relative white balance. An unknown mode reads as `as_shot`. |
 | `noise` | `enabled`, `profiled`, and `strength` select the profiled denoiser. The learned denoiser's settings belong to the frame and are not applied by a preset. |
 | `detail` | `enabled`, `texture`, `clarity`, `structure`, and `dehaze`; the controls run from `-1` to `1`. |
 | `sharpen` | `enabled`, `auto_radius`, `radius`, `iterations`, `auto_threshold`, and `threshold`. Radius is a standard deviation in pixels; threshold is a fraction. If `iterations` is omitted, the reader uses `20`. |
@@ -212,16 +219,16 @@ process, `7`. These are metadata, not selectable preset controls.
 | `lens.defringe` | Boolean. Its settings are `defringe_radius`, `defringe_threshold`, and `defringe_purple_center`, `defringe_purple_width`, `defringe_purple_amount`, `defringe_green_center`, `defringe_green_width`, `defringe_green_amount`. Centers and widths are Oklab hue degrees. |
 | `camera` | `profile` is `embedded` or a DCP name; `look_table` and `tone_curve` are switches. Applying a named profile turns its look table on; the embedded profile has neither its own look table nor tone curve. |
 | `look` | `lut` is `none` or a look-table name, and `strength` runs from `0` to `1`. |
-| `vignette` | `enabled`, `amount` in stops, `midpoint`, `feather`, `roundness`, and `place` (`scene` or `display`). |
+| `vignette` | `enabled`, `amount` in stops, `midpoint`, `feather`, `roundness`, and `place` (`scene` or `display`). An unknown place acts as `scene` and is dropped on write. |
 | `grain` | `enabled`, `amount` from `0` to `2`, `size` in thousandths of the frame width, `roughness` from `0` to `1`, and `kind` (`cubic` or `tabular`). |
 | `demosaic` | `amaze-vng4`, `rcd-vng4`, `amaze`, `rcd`, `vng4`, `bilinear`, `markesteijn-1`, or `markesteijn-3`. The frame's mosaic determines which methods can run. |
 | `highlight_fill` | A learned highlight-fill version name, or `null` when off. |
 
 ## Local adjustments
 
-`edit.adjustments` is an array. A preset carries it when
-`adjustments` is in `sections`; a save can select individual masks.
-Each adjustment has:
+`edit.adjustments` (Masks in the panel) is an array. A preset carries
+it when `adjustments` is in `sections`; a save can select individual
+masks. Each adjustment has:
 
 | Key | Meaning |
 |---|---|
@@ -272,30 +279,34 @@ to the frame's masks:
 }
 ```
 
-With `join`, a mask already on the frame is not added twice, and at
-most 16 masks are kept. With `replace`, the preset's masks replace the
-frame's.
+With `join`, a mask already on the frame is not added twice, and no
+mask is added past 16. The frame's own masks are never trimmed. With
+`replace`, the preset's masks replace the frame's.
 
 The local `look` can contain `light`, `curves`, `mixer`, `color`,
 `grading`, and `tint` as above, plus:
 
 - `white_balance`: `mode` is `off`, `absolute`, `relative`, or
   `kept_relative`. Absolute uses `temperature` in kelvin and `tint` in
-  Duv; relative uses `mired` and `tint`. An `off` mode can retain a
-  `temperature` and `tint` for when it is turned back on.
+  Duv; relative uses `mired` and `tint`. `kept_relative` is switched
+  off with its `mired` and `tint` offset kept for when it is turned
+  back on. An `off` mode can retain a `temperature` and `tint` for
+  when it is turned back on. An unknown mode reads as `off` without
+  retained values.
 - `detail`: `enabled`, `texture`, `clarity`, `structure`, `dehaze`,
   `sharpen`, `output_sharpen`, `output_sharpen_radius`, and
-  `output_sharpen_threshold`. The last four are local shares of the
-  picture's sharpening; the two optional output values can be `null`.
+  `output_sharpen_threshold`. `sharpen` and `output_sharpen` are
+  local sharpening adjustments; the optional radius and threshold are
+  the mask's own values, or `null` to use the global settings.
 - `grain`: `enabled` and `amount`, from `-1` to `1`, added to the
   picture's grain amount under the mask.
 
 ### Masks and shapes
 
 A `mask` has an ordered `components` array, an `invert` boolean, and
-`refine` from `0` to `1`. Each component has `enabled`, `invert`,
-`mode` (`add`, `subtract`, or `intersect`), and a `shape` object. A
-shape's `kind` selects its fields:
+`refine` (Refine edge) from `0` to `1`. Each component has `enabled`,
+`invert`, `mode` (`add`, `subtract`, or `intersect`), and a `shape`
+object. A shape's `kind` selects its fields:
 
 At a picture point, greycard starts with a mask weight of zero and
 combines enabled components in order. With the accumulated weight
@@ -315,18 +326,20 @@ guided filter; it is a setting, not a stored refined raster.
 | `brush` | `strokes`: an ordered array of brush strokes. |
 | `subject`, `background` | No additional fields. |
 | `sky` | `picks`: optional correction clicks. |
-| `landscape` | `group`: `water`, `foliage`, `mountain`, or `building`. |
+| `landscape` | `group`: `water`, `foliage`, `mountain`, or `building`; other strings are accepted. |
 | `object` | `picks` and `boxes`; each box is a pair of points. |
-| `part` | `phrase`, `route` (`whole`, `eye`, or `mouth`), and optional `person`. |
+| `part` | `phrase`, `route` (`whole`, `eye`, or `mouth`; other strings are accepted), and optional `person`. |
 | `luminance` | `low`, `high`, `low_feather`, `high_feather`, in Oklab lightness. |
 | `color` | Oklab `hue`, `width`, and `hue_feather` in degrees, plus `chroma` and `chroma_feather`. |
 | `depth` | `near`, `far`, `near_feather`, `far_feather`; depth is relative to the frame, from near `0` to far `1`. |
 
 Points and radii are pairs of numbers in units of the developed
 picture's width, in both directions. A `pick` has `pos` and a
-`positive` boolean. A brush stroke has `points`, `radius` in the same
-units, `feather` and `flow` from `0` to `1`, and `op`: `add`,
-`subtract`, `erase`, or `lift` (an older erase).
+`positive` boolean. A brush stroke has `points`, `radius` (Size) in the
+same units, `feather` and `flow` (Opacity) from `0` to `1`, and `op`:
+`add`, `subtract`, `erase`, or `lift` (what Subtract did in older files).
+Other `group` and `route` strings are kept on write, but the shape
+counts as unknown to this build.
 
 A `person` has `at`, a face position; `signature`, an object with
 `kind` and numeric `values`; and optionally `picture`, the source
@@ -345,7 +358,9 @@ and `refine: 0`. A component defaults to `enabled: true`,
 `feather: 0.5`, `flow: 1`, and `op: "add"`. A sky's omitted `picks`
 and an omitted `person` are respectively an empty array and `null`.
 Other shape fields shown in the table are required for that kind; a
-shape with a required field missing does not read as that shape.
+known `kind` missing a required field causes the whole preset to be
+refused. An unknown `kind` reads as an unknown shape and is dropped on
+write.
 
 The local look's Light, Color, Curves, Mixer, Grading, Tint, and
 Detail use the same defaults and ranges as their global counterparts.
@@ -363,14 +378,15 @@ to `null`, meaning the global settings; their controls run from 0.5 to
 3 pixels and 0 to 0.1. Local `grain.enabled` defaults to `true` and
 `grain.amount` to `0`; amount runs from -1 to 1.
 
-Mask opacity, refine, radial feather, brush feather, and brush flow
-have controls from 0 to 1. Brush radius runs from 0.002 to 0.5 of the
-picture width. Luminance and depth endpoints run from 0 to 1, with
-feathers from 0 to 0.5. Color-mask hue runs from 0 to 360 degrees,
-width from 0 to 180 degrees, hue feather from 0 to 90 degrees, chroma
-from 0 to 0.2, and chroma feather from 0 to 0.1. Positions are not
-percentages of each axis independently: both coordinates use the
-picture's width, and may lie outside the picture.
+Mask `opacity` (Opacity), `refine` (Refine edge), radial `feather`,
+brush `feather`, and brush `flow` (Opacity) have controls from 0 to 1.
+Brush `radius` (Size) runs from 0.002 to 0.5 of the picture width.
+Luminance and depth endpoints run from 0 to 1, with feathers from 0
+to 0.5. Color-mask hue runs from 0 to 360 degrees, width from 0 to
+180 degrees, hue feather from 0 to 90 degrees, chroma from 0 to 0.2,
+and chroma feather from 0 to 0.1. Positions are not percentages of
+each axis independently: both coordinates use the picture's width,
+and may lie outside the picture.
 
 #### A painted mask
 
@@ -394,13 +410,15 @@ one component:
 }
 ```
 
-Greycard rebuilds a raster by stamping feathered discs along each
+greycard rebuilds a raster by stamping feathered discs along each
 stroke, interpolating between its points. In this build the brush
 raster is 2048 pixels wide, with height following the picture's
 aspect. `add` paints, `subtract` cuts, and `erase` clears the brush's
-own paint and cuts. `lift` is an older, feathered erase kept for
-reading older edits. The stroke's operation is separate from the
-component's `mode`, which combines the shape with earlier components.
+own paint and cuts. `lift` clears the brush's own paint and cuts by
+the flow, feathered, without cutting earlier shapes: it is what a
+Subtract stroke did before schema version 8. The stroke's operation
+is separate from the component's `mode`, which combines the shape with
+earlier components.
 In particular, a non-inverted brush joined with `add` can cut from
 the mask before it; other brush combinations use its paint as a shape.
 The resulting raster is not stored in the preset.
@@ -427,7 +445,7 @@ picture.
 ## Versions and further detail
 
 An older preset may omit fields that did not exist when it was saved.
-Greycard migrates its edit when reading it, and fills missing values
+greycard migrates its edit when reading it, and fills missing values
 with the defaults for that schema. Fields and recognized values may
 grow in later versions. An older greycard may reject a newer schema,
 or read a preset but ignore settings it does not understand, even
@@ -452,8 +470,8 @@ Neither list is a newer-version compatibility promise.
 Paths are relative to `edit`: `[]` means an array element, and
 `{kind}` or `{mode}` selects a variant, not a literal JSON key.
 These rows include optional fields accepted by the reader, even where
-the writer leaves them out. Frame-only geometry, retouch, and frame
-metadata are not preset controls.
+the writer leaves them out. Frame-only geometry, retouch, learned
+denoising, and frame metadata are not preset controls.
 
 | Object | Fields |
 |---|---|
@@ -513,7 +531,7 @@ metadata are not preset controls.
 | `light.tone` | `blacks`, `contrast`, `highlights`, `midtones`, `shadows`, `whites` |
 | `look` | `lut`, `strength` |
 | `mixer` | `enabled`, `hue`, `luminance`, `saturation` |
-| `noise` | `enabled`, `learned`, `learned_chroma_strength`, `learned_strength`, `profiled`, `strength` |
+| `noise` | `enabled`, `profiled`, `strength` |
 | `output_sharpen` | `amount`, `enabled`, `radius`, `threshold` |
 | `sharpen` | `auto_radius`, `auto_threshold`, `enabled`, `iterations`, `radius`, `threshold` |
 | `tint` | `amount`, `enabled`, `hue` |
@@ -521,30 +539,3 @@ metadata are not preset controls.
 | `white_balance{as_shot}` | `mode`, `offset`, `temperature`, `tint` |
 | `white_balance{as_shot}.offset` | `mired`, `tint` |
 | `white_balance{custom}` | `mode`, `offset`, `temperature`, `tint` |
-
-### Implementation variant index
-
-These are the Rust census's variant names, **not JSON values**. They
-include internal and unknown-value representations as well as the
-choices described above. This index lets the documentation test flag
-new variants for review; adding a name here does not replace explaining
-its file representation and meaning above.
-
-| Census type | Variants |
-|---|---|
-| `Demosaic` | `Amaze`, `AmazeVng4`, `Bilinear`, `Markesteijn1`, `Markesteijn3`, `Rcd`, `RcdVng4`, `Vng4` |
-| `DisplayCurve` | `Agx`, `Channels` |
-| `LandscapeGroup` | `Building`, `Foliage`, `Mountain`, `Other`, `Water` |
-| `LensChoice` | `Database`, `FromFile`, `Lcp` |
-| `LocalWhite` | `Absolute`, `Kept`, `KeptRelative`, `Off`, `Relative` |
-| `LutChoice` | `Named`, `None` |
-| `ProfileChoice` | `Embedded`, `Named` |
-| `Route` | `Eye`, `Mouth`, `Other`, `Whole` |
-| `Shape` | `Background`, `Brush`, `Color`, `Depth`, `Landscape`, `Linear`, `Luminance`, `Object`, `Part`, `Radial`, `Sky`, `Subject`, `Unknown` |
-| `WhiteBalance` | `AsShot`, `Custom`, `Offset` |
-| `WhiteMode` | `AsShot`, `Custom`, `Unknown` |
-| `brush::Op` | `Add`, `Erase`, `Lift`, `Subtract` |
-| `grain::Kind` | `Cubic`, `Tabular` |
-| `mask::Mode` | `Add`, `Intersect`, `Subtract` |
-| `vignette::Place` | `Display`, `Scene`, `Unknown` |
-| `white::Mode` | `Absolute`, `KeptRelative`, `Off`, `Relative`, `Unknown` |
