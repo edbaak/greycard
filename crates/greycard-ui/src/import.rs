@@ -133,8 +133,6 @@ struct Walker<'a> {
     files: usize,
     /// Whether `stop` ended it.
     stopped: bool,
-    /// A preflight must not count from an incomplete destination.
-    strict: bool,
     /// What to name in the log while it goes, and when it last spoke.
     say: Option<(PathBuf, std::time::Instant)>,
 }
@@ -151,7 +149,6 @@ impl<'a> Walker<'a> {
             folders: 0,
             files: 0,
             stopped: false,
-            strict: false,
             say: None,
         }
     }
@@ -184,12 +181,9 @@ impl<'a> Walker<'a> {
             if self.halted() {
                 return Ok(());
             }
-            let e = match e {
-                Ok(e) => e,
-                Err(e) if self.strict => return Err(e),
-                Err(_) => continue,
-            };
-            if !e.file_name().to_string_lossy().starts_with('.') {
+            if let Ok(e) = e
+                && !e.file_name().to_string_lossy().starts_with('.')
+            {
                 entries.push(e);
             }
         }
@@ -208,9 +202,6 @@ impl<'a> Walker<'a> {
                 Ok(t) if t.is_dir() => {
                     let below = canonical.join(e.file_name());
                     if let Err(e) = self.walk_from(&path, below, file) {
-                        if self.strict {
-                            return Err(e);
-                        }
                         tracing::warn!("import: {} not read: {e}", path.display());
                         self.unreadable += 1;
                     }
@@ -219,7 +210,6 @@ impl<'a> Walker<'a> {
                     self.files += 1;
                     file(path, &e);
                 }
-                Err(e) if self.strict => return Err(e),
                 _ => {}
             }
         }
@@ -1493,27 +1483,27 @@ impl Existing {
         }
     }
 
-    /// Index the destination for a total-bearing import. Unlike
-    /// [`Self::under`], an unreadable entry or a stop fails the check:
-    /// a partial index could give the wrong total. A missing destination
-    /// is empty, as it will be made when the import writes to it.
+    /// Index the destination for a total-bearing import. As in
+    /// [`Self::under`], a folder or file under it that cannot be read
+    /// is logged and passed over (`lost+found` at a drive's root); the
+    /// check and the copy share this one index, so the total agrees
+    /// with what is copied. A stop, or `root` itself not read, fails
+    /// the check. A missing destination is empty, as it will be made
+    /// when the import writes to it.
     fn under_for_plan(root: &Path, job: &Job) -> Result<Self> {
         let stop = || job.is_canceled();
         let mut w = Walker::new(&stop);
-        w.strict = true;
         w.say = Some((root.to_path_buf(), std::time::Instant::now()));
         let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
-        let mut metadata_error = None;
         match std::fs::metadata(root) {
             Ok(metadata) if metadata.is_dir() => {
                 w.walk(root, &mut |path, entry| match entry.metadata() {
                     Ok(metadata) => {
                         by_size.entry(metadata.len()).or_default().push(path);
                     }
-                    Err(e) if metadata_error.is_none() => {
-                        metadata_error = Some((path, e));
+                    Err(e) => {
+                        tracing::warn!("import: {} not read: {e}", path.display());
                     }
-                    Err(_) => {}
                 })
                 .with_context(|| format!("reading {}", root.display()))?;
             }
@@ -1523,9 +1513,6 @@ impl Existing {
         }
         if w.stopped {
             bail!("import stopped");
-        }
-        if let Some((path, e)) = metadata_error {
-            return Err(e).with_context(|| format!("reading {}", path.display()));
         }
         Ok(Self {
             by_size,

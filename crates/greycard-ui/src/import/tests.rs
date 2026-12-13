@@ -660,6 +660,39 @@ fn total_excludes_a_frame_found_in_the_library() {
     greycard_render::testing::remove_dir_retry(&root);
 }
 
+/// A folder in the destination that cannot be read (`lost+found` at a
+/// drive's root) is passed over, as the walk without `{total}` does:
+/// the import goes on, and the files it can read still count as there.
+#[cfg(unix)]
+#[test]
+fn total_passes_over_an_unreadable_folder_in_the_destination() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = dir("total-unreadable-folder");
+    let card = root.join("card/DCIM");
+    write(&card.join("01.CR3"), b"already");
+    write(&card.join("02.CR3"), b"new frame");
+    let dest = root.join("photos");
+    write(&dest.join("old.CR3"), b"already");
+    let locked = dest.join("lost+found");
+    write(&locked.join("lost.CR3"), b"lost");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // As root the folder still reads, and there is nothing to test.
+    if std::fs::read_dir(&locked).is_ok() {
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        greycard_render::testing::remove_dir_retry(&root);
+        return;
+    }
+    let mut o = options(&card, &dest);
+    o.name = "{seq} of {total}".into();
+    let report = go(&o);
+    // Restored before the asserts, so the cleanup always can.
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(report.error, None);
+    assert_eq!((report.frames, report.already), (1, 1));
+    assert!(dest.join("0002 of 1.CR3").is_file());
+    greycard_render::testing::remove_dir_retry(&root);
+}
+
 /// A frame already there is known without its probe, which reads most
 /// raws whole: off a slow card that was most of a second a frame
 /// before a single new one was copied. The first run probes each new
