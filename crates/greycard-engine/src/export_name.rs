@@ -95,6 +95,7 @@ fn fields(source: &Path, shot: Option<&Shot>, shift: i64, seq: usize) -> Fields 
             name,
             camera: String::new(),
             seq,
+            date_seq: 1,
             folder: String::new(),
         };
     };
@@ -114,6 +115,7 @@ fn fields(source: &Path, shot: Option<&Shot>, shift: i64, seq: usize) -> Fields 
         name,
         camera: shot.camera.clone(),
         seq,
+        date_seq: 1,
         folder: String::new(),
     }
 }
@@ -208,6 +210,7 @@ pub fn refused(pattern: &str) -> bool {
         name: "IMG_0001".into(),
         camera: "Camera".into(),
         seq: 1,
+        date_seq: 1,
         folder: String::new(),
     };
     naming::export_stem(read(pattern), &sample, 1).is_err()

@@ -77,6 +77,16 @@ fn time_tokens_read_a_raws_fractional_capture_time() {
     greycard_render::testing::remove_dir_retry(&root);
 }
 
+fn go_with_sequence_path(o: &Options, path: &Path) -> Report {
+    run_with_sequence_path(
+        o,
+        &scan(&o.source).unwrap(),
+        &Job::default(),
+        |_, _, _| {},
+        Some(path.to_path_buf()),
+    )
+}
+
 /// Every file under `dir`, hidden ones included, links not followed.
 fn all(d: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -446,6 +456,131 @@ fn an_import_copies_verifies_and_backs_up_and_a_second_is_already_there() {
         "{}",
         again.line(&dest)
     );
+}
+
+#[test]
+fn date_sequence_continues_across_import_jobs_and_destinations() {
+    let root = dir("date-seq");
+    let first_card = root.join("first-card/DCIM");
+    let second_card = root.join("second-card/DCIM");
+    let first_file = first_card.join("IMG_0001.CR3");
+    let second_file = second_card.join("IMG_0002.CR3");
+    write(&first_file, b"first frame");
+    write(&second_file, b"second frame");
+
+    let captured = std::time::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    for file in [&first_file, &second_file] {
+        std::fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(captured))
+            .unwrap();
+    }
+
+    let sequence_file = root.join("counters.json");
+    let first_destination = root.join("first-destination");
+    let mut first = options(&first_card, &first_destination);
+    first.name = "{date}-{date-seq}".into();
+    let imported = go_with_sequence_path(&first, &sequence_file);
+    assert_eq!(
+        (imported.frames, imported.error.is_none()),
+        (1, true),
+        "{imported:?}"
+    );
+    assert!(
+        all(&first_destination)
+            .iter()
+            .any(|p| name_of(p).ends_with("-0001.CR3"))
+    );
+
+    let again = go_with_sequence_path(&first, &sequence_file);
+    assert_eq!((again.already, again.frames), (1, 0), "{again:?}");
+
+    let second_destination = root.join("second-destination");
+    let mut second = options(&second_card, &second_destination);
+    second.subfolder = "seq-{date-seq}".into();
+    let imported = go_with_sequence_path(&second, &sequence_file);
+    assert_eq!(
+        (imported.frames, imported.error.is_none()),
+        (1, true),
+        "{imported:?}"
+    );
+    assert!(all(&second_destination).iter().any(|p| {
+        p.parent()
+            .and_then(Path::file_name)
+            .is_some_and(|name| name == "seq-0002")
+    }));
+    greycard_render::testing::remove_dir_retry(&root);
+}
+
+#[test]
+fn date_sequence_starts_over_for_a_different_capture_day() {
+    let root = dir("date-seq-days");
+    let path = root.join("counters.json");
+    let day = Day {
+        year: 2026,
+        month: 9,
+        day: 24,
+        hour: 0,
+        minute: 0,
+        second: 0,
+    };
+    let next_day = Day { day: 25, ..day };
+    assert_eq!(date_sequence_at(&path, day, true).unwrap(), 1);
+    assert_eq!(date_sequence_at(&path, day, true).unwrap(), 2);
+    assert_eq!(date_sequence_at(&path, next_day, true).unwrap(), 1);
+    greycard_render::testing::remove_dir_retry(&root);
+}
+
+#[test]
+fn date_sequence_reservations_from_concurrent_jobs_do_not_overlap() {
+    let root = dir("date-seq-concurrent");
+    let path = root.join("counters.json");
+    let day = Day {
+        year: 2026,
+        month: 9,
+        day: 24,
+        hour: 0,
+        minute: 0,
+        second: 0,
+    };
+    let mut numbers = std::thread::scope(|scope| {
+        let jobs: Vec<_> = (0..16)
+            .map(|_| scope.spawn(|| date_sequence_at(&path, day, true).unwrap()))
+            .collect();
+        jobs.into_iter()
+            .map(|job| job.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    numbers.sort_unstable();
+    assert_eq!(numbers, (1..=16).collect::<Vec<_>>());
+    assert_eq!(date_sequence_at(&path, day, false).unwrap(), 17);
+    greycard_render::testing::remove_dir_retry(&root);
+}
+
+#[test]
+fn date_sequence_preview_does_not_reserve_and_bad_counters_are_not_replaced() {
+    let root = dir("date-seq-preview");
+    let path = root.join("counters.json");
+    let day = Day {
+        year: 2026,
+        month: 9,
+        day: 24,
+        hour: 0,
+        minute: 0,
+        second: 0,
+    };
+    assert_eq!(date_sequence_at(&path, day, false).unwrap(), 1);
+    assert!(!path.exists());
+    assert_eq!(date_sequence_at(&path, day, true).unwrap(), 1);
+    assert_eq!(date_sequence_at(&path, day, false).unwrap(), 2);
+    assert_eq!(date_sequence_at(&path, day, true).unwrap(), 2);
+    std::fs::write(&path, b"not JSON").unwrap();
+    assert!(date_sequence_at(&path, day, false).is_err());
+    assert!(date_sequence_at(&path, day, true).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"not JSON");
+    greycard_render::testing::remove_dir_retry(&root);
 }
 
 /// A frame already there is known without its probe, which reads most

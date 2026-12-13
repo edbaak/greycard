@@ -247,6 +247,18 @@ pub(crate) fn preview(
     let Some(item) = scan.items.first() else {
         return Preview::default();
     };
+    let mut first = first.clone();
+    if name.contains("{date-seq}") || subfolder.contains("{date-seq}") {
+        first.date_seq = match import::next_date_sequence(first.day) {
+            Ok(seq) => seq,
+            Err(e) => {
+                return Preview {
+                    text: tr!("Could not read the date sequence: {e}", e = e),
+                    ..Preview::default()
+                };
+            }
+        };
+    }
     let opts = Options {
         source: PathBuf::new(),
         destination: destination.map(Path::to_path_buf).unwrap_or_default(),
@@ -260,7 +272,7 @@ pub(crate) fn preview(
         verify: false,
     };
     let from = item_name(&item.file);
-    match import::relative(&opts, &item.file, first) {
+    match import::relative(&opts, &item.file, &first) {
         Err(e) => Preview {
             text: tr!("Not a pattern: {e}", e = e),
             ..Preview::default()
@@ -1145,6 +1157,7 @@ mod tests {
             name: "IMG_0001".into(),
             camera: "Canon EOS R6".into(),
             seq: 1,
+            date_seq: 1,
             folder: String::new(),
         }
     }
