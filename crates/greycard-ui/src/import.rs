@@ -498,6 +498,19 @@ fn numbered(path: &Path, n: usize, reserve: usize) -> PathBuf {
     path.with_file_name(format!("{}{suffix}{tail}", &stem[..cut]))
 }
 
+/// A stop heard while a frame was checked against what is there,
+/// before any of it was copied: the run stops rather than fails.
+#[derive(Debug)]
+struct Stopped;
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("import stopped")
+    }
+}
+
+impl std::error::Error for Stopped {}
+
 /// Stop after the frame in hand.
 #[derive(Debug, Default)]
 pub struct Job {
@@ -2088,8 +2101,9 @@ fn plan<'a>(
 /// Run the import over `scan`'s frames. When a pattern uses `{total}`,
 /// check duplicates first; otherwise retain the single-pass path.
 /// `progress` hears the check and each frame as it begins. Stops at the
-/// first error, which the report names; a cancel stops the preflight or
-/// takes effect before the next frame during copying.
+/// first error, which the report names; a cancel stops the preflight, or
+/// the duplicate check of a frame, or takes effect before the next frame
+/// during copying.
 pub fn run(
     opts: &Options,
     scan: &Scan,
@@ -2205,7 +2219,7 @@ pub fn run(
         progress(Progress::Importing(i, total, &name_of(&item.file)));
         let plan = planned.as_mut().and_then(Iterator::next);
         if let Err(e) = import_one(&mut run, item, i + 1, new_total, plan, job, &mut report) {
-            if job.is_canceled() {
+            if e.is::<Stopped>() {
                 report.canceled = true;
                 break;
             }
@@ -2248,10 +2262,20 @@ fn import_one(
     // probe, which for most raws reads the whole file: a frame already
     // there costs its head and tail off the card, not every byte.
     let checking = total.map(|_| job);
-    let there = match run.existing.holds(&mut card, checking)? {
-        Some(p) => Some(p),
-        None => run.in_library(&mut card, checking)?,
+    let there = match run.existing.holds(&mut card, checking) {
+        Ok(Some(p)) => Ok(Some(p)),
+        Ok(None) => run.in_library(&mut card, checking),
+        Err(e) => Err(e),
     };
+    // A stop heard in the check, before copying; an error once the copy
+    // begins is the error, Stop pressed or not.
+    let there = there.map_err(|e| {
+        if job.is_canceled() {
+            anyhow::Error::new(Stopped)
+        } else {
+            e
+        }
+    })?;
     if let Some(expected) = expected {
         anyhow::ensure!(
             expected == there.is_none(),

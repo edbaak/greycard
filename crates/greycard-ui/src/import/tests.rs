@@ -864,6 +864,42 @@ fn a_cancel_lands_the_frame_in_hand_and_leaves_no_partial_file() {
     no_temporaries(&root);
 }
 
+/// Stop pressed while a frame is checked against what is there stops
+/// the run; a copy that then fails (a full disk) is still the error.
+#[test]
+fn a_stop_during_the_check_stops_and_a_copy_error_is_still_the_error() {
+    let root = dir("stop-or-error");
+    let card = root.join("card/DCIM");
+    write(&card.join("01.CR3"), b"same");
+    let dest = root.join("photos");
+    write(&dest.join("old.CR3"), b"same");
+    let mut o = options(&card, &dest);
+    o.name = "{total}-{name}".into();
+    let job = Job::default();
+    let r = run(&o, &scan(&card).unwrap(), &job, |progress| {
+        if matches!(progress, Progress::Importing(0, _, _)) {
+            job.cancel();
+        }
+    });
+    assert!(r.canceled);
+    assert_eq!(r.error, None);
+
+    // The folder the frame goes in is a file: the copy cannot land.
+    write(&card.join("02.CR3"), b"new");
+    write(&dest.join("set"), b"in the way");
+    o.subfolder = "set".into();
+    let job = Job::default();
+    let r = run(&o, &scan(&card).unwrap(), &job, |progress| {
+        if matches!(progress, Progress::Importing(1, _, _)) {
+            job.cancel();
+        }
+    });
+    assert!(!r.canceled);
+    let (file, _) = r.error.expect("the copy's error is reported");
+    assert_eq!(file, card.join("02.CR3"));
+    greycard_render::testing::remove_dir_retry(&root);
+}
+
 /// A card that fails partway through a file: the error names the
 /// file, no file of that name is made, and the temporary is gone.
 #[test]
