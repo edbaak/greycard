@@ -2073,12 +2073,13 @@ mod tests {
             note.absolute_position().y + note.size().height
                 <= plate.absolute_position().y + plate.size().height
         );
-        assert_eq!(
-            plate.accessible_label().as_deref(),
-            Some(
-                "IMG.CR3 becomes photos/0001 of [total].CR3\nThe total is checked\nwhen import starts."
-            )
+        // The plate says the example and the note under it, as set.
+        let said = format!(
+            "{}\n{}",
+            app.get_import_preview(),
+            app.get_import_preview_note()
         );
+        assert_eq!(plate.accessible_label().as_deref(), Some(said.as_str()));
         let two_lines = note.size().height;
         app.set_import_preview_note(
             "The total is checked when import starts. The total is checked when import starts. The total is checked when import starts. The total is checked when import starts. The total is checked when import starts."
