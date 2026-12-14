@@ -473,29 +473,31 @@ fn write_date_sequences(path: &Path, sequences: &BTreeMap<String, u64>) -> Resul
     Ok(())
 }
 
+/// The value after `day`'s last one in `sequences`.
+fn next_date_sequence_in(sequences: &BTreeMap<String, u64>, day: Day) -> Result<u64> {
+    sequences
+        .get(&date_key(day))
+        .copied()
+        .unwrap_or_default()
+        .checked_add(1)
+        .context("the date sequence is exhausted")
+}
+
 /// Reserve the next value under the lock, or look at it without
 /// reserving for a preview. A preview can change before import starts.
 fn date_sequence_at(path: &Path, day: Day, reserve: bool) -> Result<u64> {
-    if !reserve
-        && !path
-            .try_exists()
-            .with_context(|| format!("checking {}", path.display()))?
-    {
-        return Ok(1);
+    if !reserve {
+        // The file is only ever replaced whole, so a read without the
+        // lock sees the counters before a reservation or after it,
+        // never half of one, and the preview never waits on another
+        // greycard's import.
+        return next_date_sequence_in(&read_date_sequences(path)?, day);
     }
     with_sequence_lock(path, || {
         let mut sequences = read_date_sequences(path)?;
-        let key = date_key(day);
-        let next = sequences
-            .get(&key)
-            .copied()
-            .unwrap_or_default()
-            .checked_add(1)
-            .context("the date sequence is exhausted")?;
-        if reserve {
-            sequences.insert(key, next);
-            write_date_sequences(path, &sequences)?;
-        }
+        let next = next_date_sequence_in(&sequences, day)?;
+        sequences.insert(date_key(day), next);
+        write_date_sequences(path, &sequences)?;
         Ok(next)
     })
 }

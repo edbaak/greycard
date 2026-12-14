@@ -251,22 +251,24 @@ pub(crate) fn preview(
         return Preview::default();
     };
     let mut first = first.clone();
+    let (mut subfolder, mut name) = (subfolder.to_string(), name.to_string());
     if name.contains("{date-seq}") || subfolder.contains("{date-seq}") {
-        first.date_seq = match import::next_date_sequence(first.day) {
-            Ok(seq) => seq,
+        match import::next_date_sequence(first.day) {
+            Ok(seq) => first.date_seq = seq,
+            // The import itself refuses an unreadable counter file and
+            // says why; the example only marks where the number goes.
             Err(e) => {
-                return Preview {
-                    text: tr!("Could not read the date sequence: {e}", e = e),
-                    ..Preview::default()
-                };
+                tracing::warn!("import: the preview's date sequence: {e:#}");
+                subfolder = subfolder.replace("{date-seq}", "[date-seq]");
+                name = name.replace("{date-seq}", "[date-seq]");
             }
-        };
+        }
     }
     let mut opts = Options {
         source: PathBuf::new(),
         destination: destination.map(Path::to_path_buf).unwrap_or_default(),
-        subfolder: subfolder.into(),
-        name: name.into(),
+        subfolder,
+        name,
         preset: None,
         backup: None,
         library: None,
@@ -275,7 +277,7 @@ pub(crate) fn preview(
         verify: false,
     };
     let from = item_name(&item.file);
-    let needs_total = subfolder.contains("{total}") || name.contains("{total}");
+    let needs_total = opts.subfolder.contains("{total}") || opts.name.contains("{total}");
     let relative = import::relative(&opts, &item.file, &first).and_then(|rel| {
         if !needs_total {
             return Ok(rel);

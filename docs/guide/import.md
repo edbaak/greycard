@@ -128,7 +128,9 @@ to different destinations:
 A frame recognized as already imported does not use a number; a number
 is reserved as a new frame starts copying, so a failed copy can leave a
 gap. The preview shows the next number but does not reserve it, so it
-may change before the import starts.
+may change before the import starts. The counters belong to this
+computer: on another one, or after its application data is cleared,
+each date starts again at `0001`.
 
 The date is the day the frame was taken, or the day the file was
 saved when the frame doesn't say. The time tokens use the same source,

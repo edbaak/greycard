@@ -517,6 +517,49 @@ fn date_sequence_continues_across_import_jobs_and_destinations() {
 }
 
 #[test]
+fn date_sequence_numbers_only_new_frames_beside_total_and_is_untouched_without_it() {
+    let root = dir("date-seq-total");
+    let card = root.join("card/DCIM");
+    let dest = root.join("photos");
+    let captured = std::time::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    for (name, body) in [
+        ("01.CR3", &b"already"[..]),
+        ("02.CR3", b"new one"),
+        ("03.CR3", b"new two"),
+    ] {
+        let file = card.join(name);
+        write(&file, body);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(captured))
+            .unwrap();
+    }
+    write(&dest.join("old.CR3"), b"already");
+    let sequence_file = root.join("counters.json");
+
+    // Without the token, the counters are neither read nor made.
+    let mut plain = options(&card, &root.join("plain"));
+    plain.name = "{seq} of {total}".into();
+    let report = go_with_sequence_path(&plain, &sequence_file);
+    assert_eq!((report.frames, report.error), (3, None));
+    assert!(!sequence_file.exists());
+
+    // The frame already there takes no number, and `{total}` counts
+    // the two new ones as it does alone.
+    let mut o = options(&card, &dest);
+    o.name = "{seq} of {total} {date-seq}".into();
+    let report = go_with_sequence_path(&o, &sequence_file);
+    assert_eq!(report.error, None);
+    assert_eq!((report.frames, report.already), (2, 1));
+    for name in ["0002 of 2 0001.CR3", "0003 of 2 0002.CR3"] {
+        assert!(dest.join(name).is_file(), "{name}");
+    }
+    greycard_render::testing::remove_dir_retry(&root);
+}
+
+#[test]
 fn total_counts_new_frames_including_duplicates_on_the_card() {
     for verify in [false, true] {
         let root = dir(if verify { "total-verify" } else { "total-fast" });
