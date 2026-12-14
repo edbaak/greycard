@@ -28,6 +28,8 @@ export component AdjustmentsList inherits Section {
     callback lit-changed();
     changed adjustment-names => { root.mask-lit = -1; root.lit-changed(); }
     callback new-mask();
+    in property <bool> has-frame;
+    callback quick-brush(int);
     callback delete-adjustment();
     in property <bool> ctrl-click-menu;
     // Whether the mask clipboard holds a mask, which the menu then
@@ -280,11 +282,35 @@ export component AdjustmentsList inherits Section {
     }
     // A little air between the masks and the button that adds one.
     Rectangle { height: Theme.space-1; }
-    new-mask-button := PanelButton {
-        // Masks list: the button that adds a mask, after its plus
-        text: @tr("Mask");
-        icon: @image-url("../icons/plus.svg");
-        clicked => { root.new-mask(); }
+    HorizontalLayout {
+        spacing: Theme.space-2;
+        new-mask-button := PanelButton {
+            // Masks list: the button that adds a mask, after its plus
+            text: @tr("Mask");
+            icon: @image-url("../icons/plus.svg");
+            clicked => { root.new-mask(); }
+        }
+        quick-brush-button := PanelButton {
+            text: @tr("Quick Brush");
+            icon: @image-url("../icons/plus.svg");
+            enabled: root.has-frame;
+            clicked => { quick-brush-menu.show({ x: 0, y: self.height }); }
+            quick-brush-menu := ContextMenuArea {
+                width: 0px;
+                height: 0px;
+                enabled: false;
+                Menu {
+                    MenuItem {
+                        title: @tr("Midtones (-)");
+                        activated => { root.quick-brush(0); }
+                    }
+                    MenuItem {
+                        title: @tr("Midtones (+)");
+                        activated => { root.quick-brush(1); }
+                    }
+                }
+            }
+        }
     }
 }
 

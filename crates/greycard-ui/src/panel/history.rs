@@ -564,6 +564,14 @@ fn take_current_settled_with(st: &mut State, app: &App, worker: &Worker, save: b
         st.develop.target = None;
     }
     show_edit(st, &edit, app, st.develop.target);
+    if let Some(brush) = st
+        .develop
+        .target
+        .and_then(|i| edit.adjustments.get(i))
+        .and_then(|a| a.quick_brush.as_ref())
+    {
+        crate::panel::mask::show_brush(app, brush);
+    }
     show_history(st, app);
     // The panel's edit is the state's whether or not the engine has
     // to develop again: `read_edit` takes from it all the panel does

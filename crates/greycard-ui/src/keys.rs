@@ -457,6 +457,14 @@ pub(crate) const TABLE: &[Group] = &[
                 &["Shift+M"],
                 marked::tr!("New mask with a Radial, placed by the next drag"),
             ),
+            line(
+                &["Ctrl+Shift+B"],
+                marked::tr!("Experimental darkening quick brush"),
+            ),
+            line(
+                &["Ctrl+Shift+L"],
+                marked::tr!("Experimental brightening quick brush"),
+            ),
             // The brush in hand's, as its sliders: the brackets size
             // Lightroom's brush, and Shift and one feather it. The
             // size is the brackets themselves with a brush or a patch

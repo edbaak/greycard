@@ -114,6 +114,35 @@ impl Op {
     }
 }
 
+/// The identity and next-stroke settings of a named quick brush.
+/// Strokes keep their own settings independently of these values.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QuickBrush {
+    pub id: String,
+    pub radius: f32,
+    pub feather: f32,
+    pub flow: f32,
+    #[serde(deserialize_with = "crate::meta::newer_loose")]
+    pub op: Op,
+    /// An unpainted mask in this editing session; never written.
+    #[serde(skip)]
+    pub fresh: bool,
+}
+
+impl Default for QuickBrush {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            radius: 0.05,
+            feather: 0.5,
+            flow: 1.0,
+            op: Op::Add,
+            fresh: false,
+        }
+    }
+}
+
 /// One stroke of the brush.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

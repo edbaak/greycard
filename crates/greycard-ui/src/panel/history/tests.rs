@@ -850,6 +850,27 @@ fn save(app: &App, state: &Rc<Shared>) {
     show_history(&st, app);
 }
 
+#[test]
+fn quick_brush_settings_follow_undo_and_redo() {
+    let app = crate::testing::window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    state.borrow_mut().develop.source_size = (400, 300);
+    state.borrow_mut().develop.image_size = (400, 300);
+    app.set_panel_tab("Masks".into());
+    app.invoke_darken_quick_brush();
+    app.invoke_place_pressed(300.0, 200.0, false);
+    app.invoke_place_released();
+    save(&app, &state);
+    app.set_brush_size(0.1);
+    save(&app, &state);
+
+    app.invoke_undo();
+    assert_eq!(app.get_brush_size(), 0.05);
+    app.invoke_redo();
+    assert_eq!(app.get_brush_size(), 0.1);
+}
+
 fn rows(app: &App) -> Vec<(String, bool)> {
     let rows = app.get_history_rows();
     (0..rows.row_count())

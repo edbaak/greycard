@@ -650,6 +650,7 @@ mod tests {
                 enabled: true,
                 mask,
                 look: Default::default(),
+                quick_brush: None,
                 opacity: 1.0,
             });
             st.sidecars[0].record(edit);

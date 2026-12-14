@@ -439,7 +439,8 @@ pub(crate) fn record_panel(st: &mut State, app: &App) -> bool {
     if !crate::rows::panel_is_frames(st, c) {
         return false;
     }
-    let edit = read_edit(app, &st.develop.edit, st.develop.target);
+    let mut edit = read_edit(app, &st.develop.edit, st.develop.target);
+    crate::panel::mask::discard_empty_brush(&mut edit);
     panel_state(st, edit).is_some_and(|edit| st.line_mut(c).is_some_and(|mut l| l.record(edit)))
 }
 
@@ -498,7 +499,7 @@ fn save_edit_rested(st: &mut State, edit: Edit) -> bool {
     save_edit_with(st, edit, true)
 }
 
-fn save_edit_with(st: &mut State, edit: Edit, rested: bool) -> bool {
+fn save_edit_with(st: &mut State, mut edit: Edit, rested: bool) -> bool {
     // In culling the panel is no frame's: it holds the last-developed
     // frame's edit, or the default for a run begun in culling, and the
     // selection moves on without loading it (`cull_select`). The panel
@@ -511,6 +512,7 @@ fn save_edit_with(st: &mut State, edit: Edit, rested: bool) -> bool {
     let Some(c) = st.current else {
         return false;
     };
+    crate::panel::mask::discard_empty_brush(&mut edit);
     let Some(edit) = panel_state(st, edit) else {
         return false;
     };
@@ -838,6 +840,17 @@ pub(crate) fn read_edit(app: &App, base: &Edit, target: Option<usize>) -> Edit {
     }
     edit.set_target_look(target, look);
     if let Some(a) = target.and_then(|i| edit.adjustments.get_mut(i)) {
+        let has_shapes = !a.mask.components.is_empty();
+        if let Some(brush) = &mut a.quick_brush {
+            if has_shapes {
+                brush.fresh = false;
+            }
+            brush.radius = app.get_brush_size().clamp(0.002, 0.5);
+            brush.feather = app.get_brush_feather().clamp(0.0, 1.0);
+            brush.flow = app.get_brush_flow().clamp(0.0, 1.0);
+            brush.op = greycard_edit::brush::Op::from_name(app.get_brush_op().as_str())
+                .unwrap_or_default();
+        }
         a.enabled = app.get_adjustment_enabled();
         a.mask.invert = app.get_mask_invert();
         a.mask.refine = app.get_mask_refine().clamp(0.0, 1.0);

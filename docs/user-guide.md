@@ -190,7 +190,7 @@ Editing:
 
 - [The Develop tab](guide/develop.md): every section of the panel
 - [Crop and retouch](guide/crop-and-retouch.md)
-- [Masks](guide/masks.md)
+- [Masks](guide/masks.md), including experimental Quick Brushes
 - [Scopes and color](guide/scopes-and-color.md)
 - [Presets, history and several frames](guide/presets-and-history.md):
   presets, snapshots, the history, versions of a frame, sync and paste
@@ -315,6 +315,8 @@ with a drag moves the picture; a tap of **Space** still zooms.
 | W | White balance from a neutral patch: the pipette |
 | M | New mask with a Linear, placed by the next drag |
 | Shift+M | New mask with a Radial, placed by the next drag |
+| Ctrl+Shift+B | Experimental Midtones (-) Quick Brush |
+| Ctrl+Shift+L | Experimental Midtones (+) Quick Brush |
 | [ ] | Brush size, smaller and bigger |
 | Shift+[ Shift+] | Brush feather, less and more |
 | Ctrl+[ Ctrl+] | Brush opacity, less and more |

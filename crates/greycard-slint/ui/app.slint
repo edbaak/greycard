@@ -2007,6 +2007,22 @@ export component App inherits Window {
     in-out property <float> brush-feather: 0.5;
     in-out property <float> brush-flow: 1.0;
     in-out property <string> brush-op: "Add";
+    in-out property <bool> brush-restoring: false;
+    changed brush-size => { if (!root.brush-restoring) { brush-save-delay.running = true; } }
+    changed brush-feather => { if (!root.brush-restoring) { brush-save-delay.running = true; } }
+    changed brush-flow => { if (!root.brush-restoring) { brush-save-delay.running = true; } }
+    changed brush-op => { if (!root.brush-restoring) { brush-save-delay.running = true; } }
+    brush-save-delay := Timer {
+        interval: 1ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.brush-settings-changed();
+        }
+    }
+    callback brush-settings-changed();
+    callback darken-quick-brush();
+    callback brighten-quick-brush();
     in-out property <float> brush-scale: 0;
     // The color pick's square: its side in the picture's pixels, one
     // of 5, 11, 21, and 41, and a picture pixel's side on the view.
@@ -4563,6 +4579,22 @@ export component App inherits Window {
                 }
                 return accept;
             }
+            if ((chord == "Ctrl+Shift+B" || chord == "Ctrl+Shift+L")
+                && !root.grid-open && !root.cull-mode && !root.frozen) {
+                if (!e.repeat && root.selected >= 0) {
+                    if (root.right-hidden) {
+                        root.right-hidden = false;
+                        root.panes-by-hand(false, true, false);
+                    }
+                    if (root.panel-tab != "Masks") { root.tab-chosen("Masks"); }
+                    if (chord == "Ctrl+Shift+B") {
+                        root.darken-quick-brush();
+                    } else {
+                        root.brighten-quick-brush();
+                    }
+                }
+                return accept;
+            }
             // H (or Q): Retouch panel, or collapse the right sidebar if active.
             if (!root.grid-open && !root.cull-mode && !root.frozen && chord == "H") {
                 if (!e.repeat && root.selected >= 0) { root.tool-chosen("remove"); }
@@ -4938,6 +4970,11 @@ export component App inherits Window {
                             if (root.adjustment-names.length > before) {
                                 root.mask-name-wanted = true;
                             }
+                        }
+                        has-frame: root.selected >= 0;
+                        quick-brush(which) => {
+                            if (which == 0) { root.darken-quick-brush(); }
+                            else { root.brighten-quick-brush(); }
                         }
                         delete-adjustment => { root.delete-adjustment(); }
                         ctrl-click-menu: root.ctrl-click-menu;

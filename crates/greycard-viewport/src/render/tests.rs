@@ -8769,9 +8769,10 @@ fn case_fields(case: &Case, seen: &mut Moved) {
     seen.mark("adjustments", !adjustments.is_empty());
     for a in adjustments {
         let Adjustment {
-            // Neither reaches a pixel (`develop_key_by`).
+            // None reaches a pixel (`develop_key_by`).
             id: _,
             name: _,
+            quick_brush: _,
             enabled,
             mask,
             look,

@@ -118,6 +118,11 @@ pub const LEVELS: &[Level] = &[
         name: "lens_blur",
         holds: |e| !e.lens_blur.is_default() && e.lens_blur.has_amount(),
     },
+    Level {
+        level: 21,
+        name: "adjustments.masking_brush",
+        holds: |e| e.adjustments.iter().any(|a| a.quick_brush.is_some()),
+    },
 ];
 
 /// A level a field outside every state holds: the meta, a line's
