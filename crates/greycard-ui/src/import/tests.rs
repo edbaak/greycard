@@ -32,7 +32,7 @@ fn options(card: &Path, dest: &Path) -> Options {
 }
 
 fn go(o: &Options) -> Report {
-    run(o, &scan(&o.source).unwrap(), &Job::default(), |_, _, _| {})
+    run(o, &scan(&o.source).unwrap(), &Job::default(), |_| {})
 }
 
 #[test]
@@ -82,7 +82,7 @@ fn go_with_sequence_path(o: &Options, path: &Path) -> Report {
         o,
         &scan(&o.source).unwrap(),
         &Job::default(),
-        |_, _, _| {},
+        |_| {},
         Some(path.to_path_buf()),
     )
 }
@@ -412,8 +412,10 @@ fn an_import_copies_verifies_and_backs_up_and_a_second_is_already_there() {
     check(&o).unwrap();
     let s = scan(&o.source).unwrap();
     let mut seen = Vec::new();
-    let r = run(&o, &s, &Job::default(), |i, n, name| {
-        seen.push((i, n, name.to_string()))
+    let r = run(&o, &s, &Job::default(), |progress| {
+        if let Progress::Importing(i, n, name) = progress {
+            seen.push((i, n, name.to_string()));
+        }
     });
     assert_eq!(r.error, None);
     assert_eq!((r.frames, r.files, r.backed_up), (2, 3, 3));
@@ -448,7 +450,7 @@ fn an_import_copies_verifies_and_backs_up_and_a_second_is_already_there() {
 
     // Again, under another pattern: nothing copied.
     o.name = "{name}".into();
-    let again = run(&o, &s, &Job::default(), |_, _, _| {});
+    let again = run(&o, &s, &Job::default(), |_| {});
     assert_eq!((again.frames, again.already, again.files), (0, 2, 0));
     assert!(!dest.join("set/IMG_0001.CR3").exists());
     assert!(
@@ -515,6 +517,57 @@ fn date_sequence_continues_across_import_jobs_and_destinations() {
 }
 
 #[test]
+fn total_counts_new_frames_including_duplicates_on_the_card() {
+    for verify in [false, true] {
+        let root = dir(if verify { "total-verify" } else { "total-fast" });
+        let card = root.join("card/DCIM");
+        let dest = root.join("photos");
+        let backup = root.join("backup");
+        write(&card.join("01.CR3"), b"already");
+        write(&card.join("02.CR3"), b"new one");
+        write(&card.join("02.JPG"), b"jpeg");
+        write(&card.join("03.CR3"), b"new one");
+        write(&card.join("04.CR3"), b"new two");
+        write(&dest.join("old.CR3"), b"already");
+        let mut o = options(&card, &dest);
+        o.name = "{seq} of {total}".into();
+        o.subfolder = "set-{total}".into();
+        o.backup = Some(backup.clone());
+        o.verify = verify;
+        let report = go(&o);
+        assert_eq!(report.error, None);
+        assert_eq!((report.frames, report.already), (2, 2));
+        for path in ["0002 of 2.CR3", "0002 of 2.JPG", "0004 of 2.CR3"] {
+            assert!(dest.join("set-2").join(path).is_file(), "{path}");
+            assert!(backup.join("set-2").join(path).is_file(), "{path}");
+        }
+        greycard_render::testing::remove_dir_retry(&root);
+    }
+}
+
+#[test]
+fn total_uses_the_selected_duplicate_comparison_within_the_card() {
+    let root = dir("total-card-verify");
+    let card = root.join("card/DCIM");
+    let body = vec![7; 3 * greycard_library::hash::HEAD];
+    let mut different_middle = body.clone();
+    different_middle[greycard_library::hash::HEAD + 1] = 8;
+    write(&card.join("01.CR3"), &body);
+    write(&card.join("02.CR3"), &different_middle);
+    for (verify, count) in [(false, 1), (true, 2)] {
+        let dest = root.join(if verify { "verified" } else { "fast" });
+        let mut o = options(&card, &dest);
+        o.name = "{seq} of {total}".into();
+        o.verify = verify;
+        let report = go(&o);
+        assert_eq!(report.error, None);
+        assert_eq!(report.frames, count);
+        assert!(dest.join(format!("0001 of {count}.CR3")).is_file());
+    }
+    greycard_render::testing::remove_dir_retry(&root);
+}
+
+#[test]
 fn date_sequence_starts_over_for_a_different_capture_day() {
     let root = dir("date-seq-days");
     let path = root.join("counters.json");
@@ -530,6 +583,24 @@ fn date_sequence_starts_over_for_a_different_capture_day() {
     assert_eq!(date_sequence_at(&path, day, true).unwrap(), 1);
     assert_eq!(date_sequence_at(&path, day, true).unwrap(), 2);
     assert_eq!(date_sequence_at(&path, next_day, true).unwrap(), 1);
+    greycard_render::testing::remove_dir_retry(&root);
+}
+
+#[test]
+fn total_excludes_a_frame_matching_an_earlier_companion() {
+    let root = dir("total-companion");
+    let card = root.join("card/DCIM");
+    write(&card.join("01/A.CR3"), b"raw");
+    write(&card.join("01/A.JPG"), b"camera jpeg");
+    write(&card.join("02/B.JPG"), b"camera jpeg");
+    let dest = root.join("photos");
+    let mut o = options(&card, &dest);
+    o.name = "{seq} of {total}".into();
+    let report = go(&o);
+    assert_eq!(report.error, None);
+    assert_eq!((report.frames, report.already), (1, 1));
+    assert!(dest.join("0001 of 1.CR3").is_file());
+    assert!(dest.join("0001 of 1.JPG").is_file());
     greycard_render::testing::remove_dir_retry(&root);
 }
 
@@ -560,6 +631,49 @@ fn date_sequence_reservations_from_concurrent_jobs_do_not_overlap() {
 }
 
 #[test]
+fn total_stops_if_a_companion_collision_changes_the_plan() {
+    let root = dir("total-companion-collision");
+    let card = root.join("card/DCIM");
+    write(&card.join("01/A.CR3"), b"raw");
+    write(&card.join("01/A.JPG"), b"camera jpeg");
+    write(&card.join("02/B.JPG"), b"camera jpeg");
+    let dest = root.join("photos");
+    write(&dest.join("0001 of 1.JPG"), b"another jpeg");
+    let mut o = options(&card, &dest);
+    o.name = "{seq} of {total}".into();
+    let report = go(&o);
+    assert!(report.error.is_some());
+    assert_eq!(report.frames, 1);
+    assert_eq!(
+        std::fs::read(dest.join("0001 of 1.JPG")).unwrap(),
+        b"another jpeg"
+    );
+    assert!(!dest.join("0002 of 1.JPG").exists());
+    greycard_render::testing::remove_dir_retry(&root);
+}
+
+#[test]
+fn total_preflight_can_stop_without_copying() {
+    let root = dir("total-cancel");
+    let card = root.join("card/DCIM");
+    let dest = root.join("photos");
+    write(&card.join("01.CR3"), b"first");
+    write(&card.join("02.CR3"), b"second");
+    let mut o = options(&card, &dest);
+    o.name = "{total}-{name}".into();
+    let job = Job::default();
+    let report = run(&o, &scan(&card).unwrap(), &job, |progress| {
+        if matches!(progress, Progress::Checking(1, _, _)) {
+            job.cancel();
+        }
+    });
+    assert!(report.canceled);
+    assert_eq!(report.frames, 0);
+    assert!(all(&dest).is_empty());
+    greycard_render::testing::remove_dir_retry(&root);
+}
+
+#[test]
 fn date_sequence_preview_does_not_reserve_and_bad_counters_are_not_replaced() {
     let root = dir("date-seq-preview");
     let path = root.join("counters.json");
@@ -580,6 +694,137 @@ fn date_sequence_preview_does_not_reserve_and_bad_counters_are_not_replaced() {
     assert!(date_sequence_at(&path, day, false).is_err());
     assert!(date_sequence_at(&path, day, true).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), b"not JSON");
+    greycard_render::testing::remove_dir_retry(&root);
+}
+
+#[test]
+fn total_verification_stops_when_canceled() {
+    let root = dir("total-hash-cancel");
+    let file = root.join("frame.CR3");
+    write(&file, b"frame");
+    let job = Job::default();
+    job.cancel();
+    assert!(hash_for_plan(&file, Some(&job)).is_err());
+    greycard_render::testing::remove_dir_retry(&root);
+}
+
+#[test]
+fn total_preflight_stops_if_a_source_changes_before_copying() {
+    let root = dir("total-changed");
+    let card = root.join("card/DCIM");
+    let dest = root.join("photos");
+    let file = card.join("01.CR3");
+    write(&file, b"before");
+    let mut o = options(&card, &dest);
+    o.name = "{total}-{name}".into();
+    let report = run(&o, &scan(&card).unwrap(), &Job::default(), |progress| {
+        if matches!(progress, Progress::Importing(0, _, _)) {
+            write(&file, b"changed size");
+        }
+    });
+    assert!(report.error.is_some());
+    assert_eq!(report.frames, 0);
+    assert!(all(&dest).is_empty());
+    greycard_render::testing::remove_dir_retry(&root);
+}
+
+#[test]
+fn total_preflight_stops_if_an_existing_match_changes() {
+    let root = dir("total-match-changed");
+    let card = root.join("card/DCIM");
+    let dest = root.join("photos");
+    write(&card.join("01.CR3"), b"same");
+    let existing = dest.join("old.CR3");
+    write(&existing, b"same");
+    let mut o = options(&card, &dest);
+    o.name = "{total}-{name}".into();
+    o.verify = true;
+    let report = run(&o, &scan(&card).unwrap(), &Job::default(), |progress| {
+        if matches!(progress, Progress::Importing(0, _, _)) {
+            write(&existing, b"changed size");
+        }
+    });
+    assert!(report.error.is_some());
+    assert_eq!(report.frames, 0);
+    assert_eq!(std::fs::read(&existing).unwrap(), b"changed size");
+    greycard_render::testing::remove_dir_retry(&root);
+}
+
+#[test]
+fn total_preflight_reports_a_missing_source_before_copying() {
+    let root = dir("total-unreadable");
+    let card = root.join("card/DCIM");
+    let dest = root.join("photos");
+    write(&card.join("01.CR3"), b"first");
+    let missing = card.join("02.CR3");
+    write(&missing, b"second");
+    let mut o = options(&card, &dest);
+    o.name = "{total}-{name}".into();
+    let report = run(&o, &scan(&card).unwrap(), &Job::default(), |progress| {
+        if matches!(progress, Progress::Checking(1, _, _)) {
+            std::fs::remove_file(&missing).unwrap();
+        }
+    });
+    assert!(report.error.is_some());
+    assert_eq!(report.frames, 0);
+    assert!(all(&dest).is_empty());
+    greycard_render::testing::remove_dir_retry(&root);
+}
+
+#[test]
+fn total_excludes_a_frame_found_in_the_library() {
+    let root = dir("total-library");
+    let library_folder = root.join("library");
+    write(&library_folder.join("old.CR3"), b"already indexed");
+    let db = root.join("library.sqlite");
+    greycard_library::Library::open(&db)
+        .unwrap()
+        .index_folder(&library_folder, &mut |_| {})
+        .unwrap();
+    let card = root.join("card/DCIM");
+    write(&card.join("01.CR3"), b"already indexed");
+    write(&card.join("02.CR3"), b"new frame");
+    let dest = root.join("photos");
+    let mut o = options(&card, &dest);
+    o.library = Some(db);
+    o.name = "{seq} of {total}".into();
+    let report = go(&o);
+    assert_eq!(report.error, None);
+    assert_eq!((report.frames, report.already), (1, 1));
+    assert!(dest.join("0002 of 1.CR3").is_file());
+    greycard_render::testing::remove_dir_retry(&root);
+}
+
+/// A folder in the destination that cannot be read (`lost+found` at a
+/// drive's root) is passed over, as the walk without `{total}` does:
+/// the import goes on, and the files it can read still count as there.
+#[cfg(unix)]
+#[test]
+fn total_passes_over_an_unreadable_folder_in_the_destination() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = dir("total-unreadable-folder");
+    let card = root.join("card/DCIM");
+    write(&card.join("01.CR3"), b"already");
+    write(&card.join("02.CR3"), b"new frame");
+    let dest = root.join("photos");
+    write(&dest.join("old.CR3"), b"already");
+    let locked = dest.join("lost+found");
+    write(&locked.join("lost.CR3"), b"lost");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // As root the folder still reads, and there is nothing to test.
+    if std::fs::read_dir(&locked).is_ok() {
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        greycard_render::testing::remove_dir_retry(&root);
+        return;
+    }
+    let mut o = options(&card, &dest);
+    o.name = "{seq} of {total}".into();
+    let report = go(&o);
+    // Restored before the asserts, so the cleanup always can.
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(report.error, None);
+    assert_eq!((report.frames, report.already), (1, 1));
+    assert!(dest.join("0002 of 1.CR3").is_file());
     greycard_render::testing::remove_dir_retry(&root);
 }
 
@@ -736,8 +981,8 @@ fn a_cancel_lands_the_frame_in_hand_and_leaves_no_partial_file() {
         &options(&card, &dest),
         &scan(&card).unwrap(),
         &job,
-        |i, _, _| {
-            if i == 1 {
+        |progress| {
+            if matches!(progress, Progress::Importing(1, _, _)) {
                 job.cancel();
             }
         },
@@ -752,6 +997,42 @@ fn a_cancel_lands_the_frame_in_hand_and_leaves_no_partial_file() {
     );
     assert!(r.line(&dest).starts_with("import stopped: 2 of 4 frames"));
     no_temporaries(&root);
+}
+
+/// Stop pressed while a frame is checked against what is there stops
+/// the run; a copy that then fails (a full disk) is still the error.
+#[test]
+fn a_stop_during_the_check_stops_and_a_copy_error_is_still_the_error() {
+    let root = dir("stop-or-error");
+    let card = root.join("card/DCIM");
+    write(&card.join("01.CR3"), b"same");
+    let dest = root.join("photos");
+    write(&dest.join("old.CR3"), b"same");
+    let mut o = options(&card, &dest);
+    o.name = "{total}-{name}".into();
+    let job = Job::default();
+    let r = run(&o, &scan(&card).unwrap(), &job, |progress| {
+        if matches!(progress, Progress::Importing(0, _, _)) {
+            job.cancel();
+        }
+    });
+    assert!(r.canceled);
+    assert_eq!(r.error, None);
+
+    // The folder the frame goes in is a file: the copy cannot land.
+    write(&card.join("02.CR3"), b"new");
+    write(&dest.join("set"), b"in the way");
+    o.subfolder = "set".into();
+    let job = Job::default();
+    let r = run(&o, &scan(&card).unwrap(), &job, |progress| {
+        if matches!(progress, Progress::Importing(1, _, _)) {
+            job.cancel();
+        }
+    });
+    assert!(!r.canceled);
+    let (file, _) = r.error.expect("the copy's error is reported");
+    assert_eq!(file, card.join("02.CR3"));
+    greycard_render::testing::remove_dir_retry(&root);
 }
 
 /// A card that fails partway through a file: the error names the
@@ -792,7 +1073,7 @@ fn a_read_error_leaves_nothing_behind() {
     // Gone between the scan and its copy, as a card pulled out.
     std::fs::remove_file(card.join("IMG_0001.CR3")).unwrap();
     s.items.swap(0, 1);
-    let r = run(&options(&card, &dest), &s, &Job::default(), |_, _, _| {});
+    let r = run(&options(&card, &dest), &s, &Job::default(), |_| {});
     assert_eq!(r.frames, 1);
     let (file, _) = r.error.clone().expect("the missing file stops it");
     assert_eq!(file, card.join("IMG_0001.CR3"));
@@ -1236,8 +1517,15 @@ fn the_rename_never_replaces_and_stale_temporaries_go() {
         ".IMG_0004.CR3.{}-2.greycard-import",
         std::process::id()
     ));
+    // This build's shape, as old and its process gone.
+    let stale_now = dest.join(format!(".~IMG_0005.CR3.{gone}-3.greycard-import"));
     let two_days = std::time::Duration::from_secs(2 * 24 * 60 * 60);
-    for (f, old) in [(&stale, true), (&fresh, false), (&running, true)] {
+    for (f, old) in [
+        (&stale, true),
+        (&fresh, false),
+        (&running, true),
+        (&stale_now, true),
+    ] {
         write(f, b"half");
         if old {
             std::fs::File::options()
@@ -1253,6 +1541,7 @@ fn the_rename_never_replaces_and_stale_temporaries_go() {
     write(&card.join("IMG_0003.CR3"), b"three");
     go(&options(&card, &dest));
     assert!(!stale.exists(), "old and its process gone");
+    assert!(!stale_now.exists(), "this build's shape too");
     assert!(fresh.exists(), "written within the day");
     #[cfg(unix)]
     assert!(running.exists(), "its process is running");
@@ -1284,7 +1573,7 @@ fn a_different_head_is_not_read_whole() {
     write(&card, &vec![2u8; 5000]);
     let mut existing = Existing::under(&dest, &|| false);
     let mut c = CardFile::new(&card, 5000);
-    assert_eq!(existing.holds(&mut c).unwrap(), None);
+    assert_eq!(existing.holds(&mut c, None).unwrap(), None);
     assert!(existing.wholes.is_empty());
     assert!(c.whole.is_none(), "the card file was not read whole");
 }
@@ -1940,7 +2229,7 @@ fn a_run_canceled_before_its_first_frame_copies_nothing() {
     let o = options(&root.join("card/DCIM"), &dest);
     let job = Job::default();
     job.cancel();
-    let r = run(&o, &scan(&o.source).unwrap(), &job, |_, _, _| {});
+    let r = run(&o, &scan(&o.source).unwrap(), &job, |_| {});
     assert_eq!((r.canceled, r.frames, r.files), (true, 0, 0), "{r:?}");
     assert!(!dest.join("IMG_0001.CR3").exists());
     greycard_render::testing::remove_dir_retry(&root);
@@ -1973,4 +2262,28 @@ fn a_frame_under_another_folder_of_the_destination_is_already_there() {
     assert!(!dest.join("2026-01-01/IMG_0001.CR3").exists());
     assert!(dest.join("2026-01-01/IMG_0002.CR3").exists());
     greycard_render::testing::remove_dir_retry(&root);
+}
+
+/// A temporary's name is never AppleDouble's `._`, a camera's
+/// `_DSC1234.NEF` included, and the process id is read from this build's
+/// shape and from the one 0.14 and before wrote.
+#[test]
+fn a_temporary_is_never_apple_double_s_and_both_shapes_read() {
+    let name = name_of(&temporary(Path::new("/card/_DSC1234.NEF")));
+    assert!(name.starts_with(".~_DSC1234.NEF."), "{name}");
+    assert!(!name.starts_with("._"), "{name}");
+    assert_eq!(temporary_pid(&name), Some(std::process::id()));
+    assert_eq!(
+        temporary_pid("._DSC1234.NEF.4242-0.greycard-import"),
+        Some(4242)
+    );
+    assert_eq!(
+        temporary_pid(".~_DSC1234.NEF.4242-0.greycard-import"),
+        Some(4242)
+    );
+    let backup = name_of(&temporary_ending(
+        Path::new("/nas/_DSC1234.NEF"),
+        crate::archive::TEMPORARY,
+    ));
+    assert!(backup.starts_with(".~_DSC1234.NEF."), "{backup}");
 }

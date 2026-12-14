@@ -84,6 +84,8 @@ pub struct Fields {
     pub camera: String,
     /// The frame's place in the run, from one.
     pub seq: usize,
+    /// The number of frames planned for the run.
+    pub total: usize,
     /// The frame's place among imports from this capture date, from one.
     pub date_seq: u64,
     /// The frame's folder under the import's source, its levels
@@ -92,7 +94,7 @@ pub struct Fields {
 }
 
 /// The tokens a pattern may hold, for the sheet's hint and the error.
-pub const TOKENS: [&str; 14] = [
+pub const TOKENS: [&str; 15] = [
     "{date}",
     "{yyyy}",
     "{mm}",
@@ -105,14 +107,15 @@ pub const TOKENS: [&str; 14] = [
     "{num}",
     "{camera}",
     "{seq}",
+    "{total}",
     "{date-seq}",
     "{folder}",
 ];
 
 /// The tokens an export's Name may hold.
-pub const EXPORT_TOKENS: [&str; 12] = [
-    "{name}", "{num}", "{seq}", "{date}", "{yyyy}", "{mm}", "{dd}", "{hours}", "{mins}", "{secs}",
-    "{ms}", "{camera}",
+pub const EXPORT_TOKENS: [&str; 13] = [
+    "{name}", "{num}", "{seq}", "{total}", "{date}", "{yyyy}", "{mm}", "{dd}", "{hours}", "{mins}",
+    "{secs}", "{ms}", "{camera}",
 ];
 
 /// What an empty `{folder}` or `{num}` takes with it from beside it: the
@@ -250,6 +253,7 @@ fn fill(
                 "ms" => format!("{:03}", f.milliseconds),
                 "name" => f.name.clone(),
                 "num" if !blank => number(&f.name).to_string(),
+                "total" => count.unwrap_or(f.total).to_string(),
                 "camera" if f.camera.trim().is_empty() => "Unknown camera".into(),
                 "camera" => f.camera.trim().to_string(),
                 // Its levels are `/` alone (`import::folder_under` joins
@@ -484,6 +488,7 @@ mod tests {
             name: "IMG_0042".into(),
             camera: "Canon EOS R5".into(),
             seq: 7,
+            total: 30,
             date_seq: 42,
             folder: String::new(),
         }
@@ -500,6 +505,8 @@ mod tests {
         assert_eq!(expand("{num}", &f).unwrap(), "0042");
         assert_eq!(expand("{camera}", &f).unwrap(), "Canon EOS R5");
         assert_eq!(expand("{seq}", &f).unwrap(), "0007");
+        assert_eq!(expand("{seq} of {total}", &f).unwrap(), "0007 of 30");
+        assert!(expand("{total:3}", &f).is_err());
         assert_eq!(expand("{date-seq}", &f).unwrap(), "0042");
         // Literal text between them, as it is.
         assert_eq!(
@@ -558,6 +565,7 @@ mod tests {
         assert_eq!(stem("{seq}", 9).unwrap(), "7");
         assert_eq!(stem("{seq}", 12).unwrap(), "07");
         assert_eq!(stem("{seq}", 100).unwrap(), "007");
+        assert_eq!(stem("{seq} of {total}", 12).unwrap(), "07 of 12");
         // From a start, as wide as the last or as typed.
         assert_eq!(stem("{seq:101}", 5).unwrap(), "107");
         assert_eq!(stem("{seq:95}", 10).unwrap(), "101");

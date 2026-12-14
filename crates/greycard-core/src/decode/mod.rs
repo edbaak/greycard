@@ -16,8 +16,11 @@ mod focus;
 mod pef;
 mod rating;
 pub mod rawler_backend;
+mod sequence;
 mod sparse;
 pub mod style;
+mod transparency;
+pub mod xmp_crop;
 
 pub(crate) use buffers::Filled;
 pub use buffers::{
@@ -27,6 +30,7 @@ pub use buffers::{
 #[cfg(feature = "testing")]
 pub use buffers::{hold_all_but, hold_budget, idle_pooled, pool_idle_buffer, take_in_line};
 pub use rating::CameraRating;
+pub use sequence::{Bracket, Sequence};
 
 /// One line for the log on the buffers a file's length the readers
 /// hold ([`buffers`]): out, pooled, the peak, those the decoder kept,
@@ -38,8 +42,9 @@ pub use rawler_backend::{
     CameraWhite, IndexRead, MosaicRead, Probe, RawMetadata, RawlerDecoder, inside_decoder,
 };
 pub use style::{
-    Adaptive, AdaptiveKind, CameraStyle, IfdFacts, Maker, MapFacts, dng_facts_stream,
-    exposure_lift_path, exposure_lift_stream, focal_length_35mm_path as focal_length_35mm,
+    Adaptive, AdaptiveKind, AdaptiveValue, CameraStyle, IfdFacts, Maker, MapFacts,
+    dng_facts_stream, exposure_lift_path, exposure_lift_stream,
+    focal_length_35mm_path as focal_length_35mm, style_debug_path, style_debug_stream,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use style::{LIFT_HEAD_READS, lift_heads_read_under};
@@ -430,9 +435,28 @@ pub fn camera_frame_path(path: impl AsRef<Path>) -> Result<Option<crate::raw::Ca
     Ok(frame.develops_at(size).then_some(frame))
 }
 
-/// The extensions of the raws [`camera_frame_path`] can find a frame in:
+/// What the camera says of the raw at `path`'s place in a sequence it
+/// shot ([`Sequence`]): an Olympus or OM System focus bracket's shot.
+/// `None` for any other file. Read from the maker note with no decode.
+pub fn sequence_path(path: impl AsRef<Path>) -> Result<Option<Sequence>> {
+    let path = path.as_ref();
+    if !may_have_sequence(path) {
+        return Ok(None);
+    }
+    rawler_backend::guarded(
+        || rawler_backend::half_copy_at(path),
+        || sequence::sequence_stream(std::io::BufReader::new(std::fs::File::open(path)?)),
+    )
+}
+
+/// The extensions of the raws [`sequence_path`] can find a shot in:
 /// Olympus's and OM System's. Another maker read later adds its own.
-const FRAMED_EXTENSIONS: [&str; 2] = ["orf", "ori"];
+const SEQUENCE_EXTENSIONS: [&str; 2] = ["orf", "ori"];
+
+/// The extensions of the raws [`camera_frame_path`] can find a frame in:
+/// Olympus's and OM System's, and a DNG with a transparency mask (a
+/// merged panorama's). Another maker read later adds its own.
+const FRAMED_EXTENSIONS: [&str; 3] = ["orf", "ori", "dng"];
 
 /// Whether the file at `path` may decode with a saturation level above
 /// its white ([`crate::raw::Levels::saturation`]), by its name alone: a
@@ -501,6 +525,15 @@ pub fn may_have_camera_frame(path: &Path) -> bool {
         .is_some_and(|e| FRAMED_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
 }
 
+/// Whether the file at `path` is of a kind [`sequence_path`] can find a
+/// shot in, by its name alone: what spares every other file a read of
+/// its head.
+pub fn may_have_sequence(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| SEQUENCE_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
 /// Where the camera focused, read from the file's head with no decode,
 /// as fractions of the picture its decode cuts to before the file's
 /// orientation turns it, with that orientation; `None` when the file
@@ -541,6 +574,15 @@ pub fn focus_point_path(
 
 /// How much of a file's head [`focus_point_path`] reads at once.
 const FOCUS_HEAD: u64 = 128 << 10;
+
+/// [`camera_frame_path`]'s read of a file held in memory, guarded, with
+/// no check against the decoder's size: what the fuzz target reads.
+/// None where nothing will read.
+pub fn camera_frame_bytes(bytes: &[u8]) -> Option<crate::raw::CameraFrame> {
+    rawler_backend::guarded(|| None, || style::frame_stream(std::io::Cursor::new(bytes)))
+        .ok()
+        .flatten()
+}
 
 /// [`focus_point_path`] on a file's bytes in memory, unguarded.
 pub fn focus_point_bytes(bytes: &[u8]) -> Result<Option<(crate::raw::FocusPoint, Orientation)>> {

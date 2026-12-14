@@ -153,6 +153,11 @@ pub enum Mosaic {
     Bayer,
     /// Fujifilm's 6x6 X-Trans at any phase.
     XTrans,
+    /// Any other pattern of red, green, and blue filters alone, with all
+    /// three in it: the 4x2 RGBGBGRG a converter writes for a Super CCD
+    /// body. Bilinear is the one demosaic that takes it, and the steps
+    /// that read a Bayer or X-Trans layout stand down.
+    OtherRgb,
     /// Any other pattern: no demosaic of the engine's takes it.
     Other,
 }
@@ -164,9 +169,18 @@ impl CfaPattern {
             Mosaic::XTrans
         } else if crate::develop::rcd::is_bayer(self) {
             Mosaic::Bayer
+        } else if self.has_every_rgb() {
+            Mosaic::OtherRgb
         } else {
             Mosaic::Other
         }
+    }
+
+    /// True when every filter is red, green, or blue and each of the
+    /// three is there.
+    fn has_every_rgb(&self) -> bool {
+        self.is_rgb()
+            && (0..3).all(|c| self.colors.iter().any(|color| color.rgb_index() == Some(c)))
     }
 }
 
@@ -868,6 +882,13 @@ pub struct Shot {
     /// whose pixels are its photosites ([`Shot::pixels_per_site()`]).
     /// What a radius set in the sensor's pixels is multiplied by.
     pub pixels_per_site: Option<f32>,
+    /// A picture another program merged from several frames, as its
+    /// DNG says: a transparency mask, or its XMP packet's
+    /// `aux:IsMergedPanorama` (`decode::transparency::dng_merged`). It
+    /// is in no one frame's geometry, so the lens profile its lens
+    /// names is not picked for it by itself (`greycard_lens::picked_correction`);
+    /// one picked by hand still is. Our own merges say so in their tag.
+    pub merged: bool,
 }
 
 /// What the frame was shot at, in words, for a display to show: the
@@ -1282,6 +1303,7 @@ mod tests {
             focus_point: None,
             exposure_lift: None,
             pixels_per_site: None,
+            merged: false,
         };
         let s = shot.summary("Canon", "Canon EOS R5");
         assert_eq!(s.camera, "Canon EOS R5 \u{b7} RF50mm F1.2 L USM");

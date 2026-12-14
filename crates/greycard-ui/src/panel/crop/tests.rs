@@ -982,6 +982,19 @@ fn a_tall_develop_shows_a_tall_crop_outline_on_screen() {
         h > 0.0 && (w / h - 1.5).abs() < 1e-2,
         "{w} by {h} on screen"
     );
+    // The Navigator previews the crop: the same 3:2 box, in fractions
+    // of the 4000 by 6000 picture, inside it.
+    let (x, y, nw, nh) = (
+        app.get_nav_crop_x(),
+        app.get_nav_crop_y(),
+        app.get_nav_crop_w(),
+        app.get_nav_crop_h(),
+    );
+    assert!(
+        ((nw * 4000.0) / (nh * 6000.0) - 1.5).abs() < 1e-2,
+        "{x} {y} {nw} {nh}"
+    );
+    assert!(x >= -1e-4 && y >= -1e-4 && x + nw <= 1.0001 && y + nh <= 1.0001);
 }
 
 /// The Portrait switch says whether the crop is tall, under
@@ -1640,6 +1653,50 @@ fn straighten_levels_the_dominant_line_once() {
     app.invoke_straightened();
     wait();
     assert_eq!(app.get_geo_angle(), 0.0);
+}
+
+/// A search that panics on its thread lets Auto level go: a press
+/// while a search holds it does nothing, and the next press after the
+/// panic levels the frame.
+#[test]
+fn a_search_that_panics_leaves_auto_level_working() {
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    let (w, h) = (600usize, 400usize);
+    {
+        let mut st = state.borrow_mut();
+        st.develop.source_size = (w as u32, h as u32);
+        st.develop.shown_size = (w as u32, h as u32);
+        st.develop.shown_turn = Some((0, crate::panel::edit::current_turn(&st)));
+    }
+    let (s, c) = 3.0f32.to_radians().sin_cos();
+    let picture: Vec<[f32; 3]> = (0..w * h)
+        .map(|i| {
+            let (x, y) = ((i % w) as f32 - 300.0, (i / w) as f32 - 200.0);
+            let v = 0.05 + 0.35 / (1.0 + (-(x * s + y * c) / 0.7).exp());
+            [v; 3]
+        })
+        .collect();
+    let press = || {
+        super::STRAIGHTEN_PICTURE.with(|p| *p.borrow_mut() = Some((picture.clone(), w)));
+        app.invoke_straightened();
+    };
+    super::STRAIGHTEN_PICTURE.with(|p| *p.borrow_mut() = Some((picture.clone(), w)));
+    let read = super::straighten_read(&state.borrow()).expect("a picture to read");
+    let busy = super::Straightening::take().expect("no search under way");
+    // Held: a press waits.
+    press();
+    assert_eq!(app.get_geo_angle(), 0.0);
+    super::STRAIGHTEN_PICTURE.with(|p| p.borrow_mut().take());
+    let searched = std::thread::spawn(move || {
+        let _land = super::straighten_job(busy, read, |_| panic!("the search failed"));
+    })
+    .join();
+    assert!(searched.is_err(), "the search panicked");
+    press();
+    let angle = app.get_geo_angle();
+    assert!((angle + 3.0).abs() < 0.1, "the next press levels: {angle}");
 }
 
 /// Under a keystone a line's angle on the screen depends on where

@@ -50,8 +50,9 @@ read from maker notes.
 From ExifTool (https://exiftool.org), under the same terms as Perl
 (GPL-1.0-or-later or the Artistic License), copyright Phil Harvey: the
 layouts of the makers' focus point, sensor area, and picture style
-tags (Canon.pm, FujiFilm.pm, Nikon.pm, Olympus.pm, Panasonic.pm, and
-Sony.pm). The reading code is greycard's own.
+tags (Canon.pm, FujiFilm.pm, MakerNotes.pm, Nikon.pm, Olympus.pm,
+Panasonic.pm, Pentax.pm, and Sony.pm). The reading code is greycard's
+own.
 
 From Pillow (https://python-pillow.org), Pillow's bilinear resampling
 (src/libImaging/Resample.c), used to size a picture for the people
@@ -162,10 +163,15 @@ coupler settings (runtime/params_builder.py), the spectral upsampling
 (utils/gamut_compression.py), the table lookups (utils/fast_interp.py,
 utils/fast_interp_lut.py, utils/lut.py), the density curves and DIR
 couplers (model/density_curves.py, model/develop.py,
-model/couplers.py, utils/morph_curves.py), and the filming, printing,
+model/couplers.py, utils/morph_curves.py), the filming, printing,
 and scanning stages (runtime/stages, runtime/services,
-runtime/params_schema.py, utils/conversions.py), in greycard-film. Its
-profiles are not part of greycard.
+runtime/params_schema.py, utils/conversions.py), the halation,
+scatter, and unsharp mask (model/diffusion.py), the grain
+(model/grain.py), the glare (model/glare.py), the Gaussian blurs and
+their exponential fit (utils/fast_gaussian_filter.py), the
+lognormal draw (utils/fast_stats.py), and the auto exposure meter
+(utils/autoexposure.py), in greycard-film. Its profiles
+are not part of greycard.
 
 From rawler (https://github.com/dnglab/dnglab), LGPL-2.1, copyright
 2026 Daniel Vogelbacher: a DNG's ProfileGainTableMap read and looked
