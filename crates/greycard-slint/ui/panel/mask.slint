@@ -29,7 +29,7 @@ export component AdjustmentsList inherits Section {
     changed adjustment-names => { root.mask-lit = -1; root.lit-changed(); }
     callback new-mask();
     in property <bool> has-frame;
-    callback quick-brush(int);
+    callback quick-brush(string);
     callback delete-adjustment();
     in property <bool> ctrl-click-menu;
     // Whether the mask clipboard holds a mask, which the menu then
@@ -301,12 +301,52 @@ export component AdjustmentsList inherits Section {
                 enabled: false;
                 Menu {
                     MenuItem {
+                        title: @tr("Exposure (-)");
+                        activated => { root.quick-brush("exposure-minus"); }
+                    }
+                    MenuItem {
+                        title: @tr("Exposure (+)");
+                        activated => { root.quick-brush("exposure-plus"); }
+                    }
+                    MenuItem {
+                        title: @tr("Highlights (-)");
+                        activated => { root.quick-brush("highlights-minus"); }
+                    }
+                    MenuItem {
+                        title: @tr("Highlights (+)");
+                        activated => { root.quick-brush("highlights-plus"); }
+                    }
+                    MenuItem {
                         title: @tr("Midtones (-)");
-                        activated => { root.quick-brush(0); }
+                        activated => { root.quick-brush("midtones-minus"); }
                     }
                     MenuItem {
                         title: @tr("Midtones (+)");
-                        activated => { root.quick-brush(1); }
+                        activated => { root.quick-brush("midtones-plus"); }
+                    }
+                    MenuItem {
+                        title: @tr("Shadows (-)");
+                        activated => { root.quick-brush("shadows-minus"); }
+                    }
+                    MenuItem {
+                        title: @tr("Shadows (+)");
+                        activated => { root.quick-brush("shadows-plus"); }
+                    }
+                    MenuItem {
+                        title: @tr("Saturation (-)");
+                        activated => { root.quick-brush("saturation-minus"); }
+                    }
+                    MenuItem {
+                        title: @tr("Saturation (+)");
+                        activated => { root.quick-brush("saturation-plus"); }
+                    }
+                    MenuItem {
+                        title: @tr("Clarity (-)");
+                        activated => { root.quick-brush("clarity-minus"); }
+                    }
+                    MenuItem {
+                        title: @tr("Clarity (+)");
+                        activated => { root.quick-brush("clarity-plus"); }
                     }
                 }
             }

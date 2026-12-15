@@ -5,11 +5,7 @@ a darker sky, a warmer lamp. You build masks on the **Masks** tab.
 Each mask has its own shapes and its own sliders, and the global edit
 on the **Develop** tab stays under all of them.
 
-## Quick Brushes (experimental)
-
-For testing only, use disposable image copies and sidecars. The
-prototype does not back up or migrate sidecars; discard test sidecars
-when finished.
+## Quick Brushes
 
 A Quick Brush creates a named mask with an adjustment already set, so
 you can start painting straight away.
@@ -19,15 +15,25 @@ you can start painting straight away.
 
    | Quick Brush | Starting adjustment | Shortcut |
    |---|---|---|
+   | **Exposure (-)** | **Exposure** -1 EV | — |
+   | **Exposure (+)** | **Exposure** +1 EV | — |
+   | **Highlights (-)** | **Highlights** -2 EV | — |
+   | **Highlights (+)** | **Highlights** +2 EV | — |
    | **Midtones (-)** | **Midtones** -2 EV | **Ctrl+Shift+B** |
    | **Midtones (+)** | **Midtones** +2 EV | **Ctrl+Shift+L** |
+   | **Shadows (-)** | **Shadows** -2 EV | — |
+   | **Shadows (+)** | **Shadows** +2 EV | — |
+   | **Saturation (-)** | **Saturation** -50% | — |
+   | **Saturation (+)** | **Saturation** +50% | — |
+   | **Clarity (-)** | **Clarity** -50 | — |
+   | **Clarity (+)** | **Clarity** +50 | — |
 
    On a Mac, use **Cmd** instead of **Ctrl**.
 3. Paint over the picture. **Show mask** starts off so you can see
    the adjustment; switch it on, or press **O**, to see the red mask.
 4. Change the brush's **Size**, **Feather**, **Opacity**, or operation
    as needed. These changes apply to later strokes, not ones already
-   painted. Change the mask's **Midtones** or other local sliders to
+   painted. Change the mask's adjustment or other local sliders to
    adjust the whole painted area, including earlier strokes.
 
 Each Quick Brush has at most one associated mask per image. To return
@@ -41,8 +47,6 @@ A newly created Quick Brush mask with no stroke is removed when you
 leave it. A duplicate or pasted mask that would have the same brush
 association stays as an ordinary mask.
 
-These two brushes are experimental. User-defined brushes and controls
-for saving new defaults are not available yet.
 
 Masks made by the earlier Brightness prototype are not associated with
 the new Midtones brushes. Delete those test masks if they are no longer
@@ -95,8 +99,8 @@ type is kept.
 **Show mask** paints the mask red over the picture, stronger where it
 acts more, and as strong as its **Opacity** lets it act. A mask with
 no edit yet shows its red: **Show mask** turns on when you choose it
-or give it a shape, and while you are drawing a shape. The experimental
-quick brush starts with it off instead.
+or give it a shape, and while you are drawing a shape. A Quick Brush
+starts with it off instead.
 
 The first move of a slider in the mask's own sections turns **Show
 mask** off, so you see the edit rather than the red; reset them and

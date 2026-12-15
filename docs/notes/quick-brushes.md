@@ -134,13 +134,14 @@ The first stage still needs a discoverable way to choose and manage brushes.
 
 ### First prototype
 
-Test-drive built-in **Midtones (-)** and **Midtones (+)** brushes,
-activated from **+ Quick Brush** or temporary shortcuts, before implementing
-the collection or its management interface. They use local **Midtones** adjustments:
-greycard measures this in EV and it is not the same control or scale
-as Capture One's Brightness. They start at -2 and +2 EV and use
-Ctrl+Shift+B and Ctrl+Shift+L (Cmd instead of Ctrl on a Mac), respectively;
-the settings and shortcuts are provisional.
+Test-drive built-in **Midtones**, **Exposure**, **Highlights**, **Shadows**,
+**Saturation**, and **Clarity** brushes, each with a minus and a plus, from
+**+ Quick Brush** before implementing user-defined brushes or their management
+interface. The Midtones brushes start at -2 and +2 EV and use Ctrl+Shift+B
+and Ctrl+Shift+L (Cmd instead of Ctrl on a Mac), respectively. Midtones is
+not the same control or scale as Capture One's Brightness. The other starting
+values are Exposure ±1 EV, Highlights and Shadows ±2 EV, Saturation ±50%,
+and Clarity ±50. These settings and shortcuts are provisional.
 
 **Testing only:** use disposable image copies and sidecars in a test
 environment. The prototype will not add sidecar backup or migration
@@ -229,7 +230,7 @@ individual-brush shortcuts.
   build up the effect of a brush. greycard appears to have something similar
   with it's opacity setting, but the user would have to lift a brush and then
   brush again to get the same effect, which is not the same as how someone
-  would e.g. use a charcoal to create a painting.   
+  would e.g. use a charcoal to create a painting.
 
 ## Checks for the eventual implementation
 

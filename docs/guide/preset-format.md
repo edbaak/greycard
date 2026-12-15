@@ -486,7 +486,7 @@ These rows include optional fields accepted by the reader, even where
 the writer leaves them out. Frame-only geometry, retouch, learned
 denoising, and frame metadata are not preset controls.
 
-An experimental quick-brush association may be carried with a mask.
+A quick-brush association may be carried with a mask.
 `masking_brush.id` identifies the brush; `radius`, `feather`, `flow`,
 and `op` hold its next-stroke settings. They do not change strokes
 already recorded in the mask.

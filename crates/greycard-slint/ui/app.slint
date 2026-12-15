@@ -2023,6 +2023,7 @@ export component App inherits Window {
     callback brush-settings-changed();
     callback darken-quick-brush();
     callback brighten-quick-brush();
+    callback select-quick-brush(string);
     in-out property <float> brush-scale: 0;
     // The color pick's square: its side in the picture's pixels, one
     // of 5, 11, 21, and 41, and a picture pixel's side on the view.
@@ -4972,10 +4973,7 @@ export component App inherits Window {
                             }
                         }
                         has-frame: root.selected >= 0;
-                        quick-brush(which) => {
-                            if (which == 0) { root.darken-quick-brush(); }
-                            else { root.brighten-quick-brush(); }
-                        }
+                        quick-brush(which) => { root.select-quick-brush(which); }
                         delete-adjustment => { root.delete-adjustment(); }
                         ctrl-click-menu: root.ctrl-click-menu;
                         mask-held: root.mask-held;
