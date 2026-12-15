@@ -16,3 +16,9 @@ operation in view. Before the first stroke creates the shape row, the
 icon sits beside those operations. The settings are non-modal:
 painting outside them does not require dismissing them. The separate
 layout keeps the settings in the mask section.
+
+The combined layout puts shape choices in an Add a shape menu instead
+of a grid, with the join mode still visible above it when a mask has
+shapes. Model downloads are marked in the menu; People and Landscape
+continue to offer their own choices. The separate layout keeps its
+shape buttons.

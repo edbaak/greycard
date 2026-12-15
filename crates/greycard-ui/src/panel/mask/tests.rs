@@ -330,6 +330,162 @@ fn combined_panel_keeps_the_mask_list_on_global_and_for_quick_brushes() {
 }
 
 #[test]
+fn combined_shape_menu_preserves_shape_choices_and_modes() {
+    use slint::platform::PointerEventButton;
+
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 1000.0));
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    app.set_combined_masks(true);
+    app.invoke_combined_masks_changed();
+    app.invoke_new_mask();
+    app.global::<crate::MaskModels>().set_subject_missing(true);
+    app.set_depth_offered(false);
+    settle_layout(&app);
+    assert_eq!(
+        crate::testing::count_id(&app, "AdjustmentsSection::shape-subject"),
+        0
+    );
+    assert_eq!(app.get_component_names().row_count(), 0);
+    let open = || {
+        crate::testing::click_id(&app, "AdjustmentsSection::compact-shape-button");
+        crate::testing::menu_entries(&app)
+    };
+    let (at, size) = crate::testing::by_id(&app, "AdjustmentsSection::compact-shape-button");
+    click(&app, at.x + size.width - 8.0, at.y + size.height / 2.0);
+    let entries = crate::testing::menu_entries(&app);
+    for label in [
+        "Linear",
+        "Radial",
+        "Brush",
+        "Subject (download)",
+        "Background (download)",
+        "Sky",
+        "Landscape",
+        "Object",
+        "People",
+        "Luminance",
+        "Color",
+    ] {
+        assert!(
+            entries.iter().any(|e| e.accessible_label().is_some_and(
+                |s| s.as_str() == label || s.as_str() == format!("{label} (download)")
+            )),
+            "missing {label}"
+        );
+    }
+    assert!(
+        !entries
+            .iter()
+            .any(|e| e.accessible_label().as_deref() == Some("Depth"))
+    );
+    let luminance = entries
+        .iter()
+        .find(|e| e.accessible_label().as_deref() == Some("Luminance"))
+        .unwrap();
+    luminance.mock_single_click(PointerEventButton::Left);
+    assert_eq!(app.get_component_kind(), "Luminance");
+    assert_eq!(
+        state.borrow().develop.edit.adjustments[0].mask.components[0].mode,
+        Mode::Add
+    );
+    settle_layout(&app);
+    assert_eq!(app.get_component_names().row_count(), 1);
+    let (at, size) = crate::testing::by_id(&app, "AdjustmentsSection::shape-mode-row");
+    click(&app, at.x + size.width / 2.0, at.y + size.height / 2.0);
+    assert_eq!(app.get_shape_mode(), "Subtract");
+    app.set_depth_offered(true);
+    let entries = open();
+    let depth = entries
+        .iter()
+        .find(|e| e.accessible_label().as_deref() == Some("Depth"))
+        .expect("Depth when offered");
+    depth.mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        state.borrow().develop.edit.adjustments[0].mask.components[1].mode,
+        Mode::Subtract
+    );
+    assert_eq!(app.get_component_kind(), "Depth");
+}
+
+#[test]
+fn combined_shape_menu_opens_people_and_landscape_choices() {
+    use slint::platform::PointerEventButton;
+    use std::cell::RefCell;
+
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 1000.0));
+    let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    app.set_combined_masks(true);
+    app.invoke_combined_masks_changed();
+    app.invoke_new_mask();
+    settle_layout(&app);
+    app.set_shape_mode("Intersect".into());
+
+    let picked = Rc::new(RefCell::new(Vec::new()));
+    let parts = picked.clone();
+    app.on_add_part(move |part, mode| {
+        parts
+            .borrow_mut()
+            .push((part.to_string(), mode.to_string()))
+    });
+    let finds = picked.clone();
+    app.on_find_landscape(move |mode| {
+        finds
+            .borrow_mut()
+            .push(("Landscape".into(), mode.to_string()))
+    });
+    let lands = picked.clone();
+    app.on_add_landscape(move |kind| {
+        lands
+            .borrow_mut()
+            .push((kind.to_string(), "offered".into()))
+    });
+    app.on_landscape_menu_wanted(|| true);
+
+    let choose = |name: &str| {
+        crate::testing::click_id(&app, "AdjustmentsSection::compact-shape-button");
+        let entry = crate::testing::menu_entries(&app)
+            .into_iter()
+            .find(|e| {
+                e.accessible_label().is_some_and(|label| {
+                    label.as_str() == name || label.as_str() == format!("{name} (download)")
+                })
+            })
+            .unwrap_or_else(|| panic!("no {name}"));
+        entry.mock_single_click(PointerEventButton::Left);
+    };
+    choose("People");
+    settle_layout(&app);
+    let whole = crate::testing::menu_entries(&app)
+        .into_iter()
+        .find(|e| e.accessible_label().as_deref() == Some("Whole person"))
+        .expect("People's menu");
+    whole.mock_single_click(PointerEventButton::Left);
+    assert_eq!(
+        picked.borrow()[0],
+        ("Whole person".into(), "Intersect".into())
+    );
+
+    choose("Landscape");
+    assert_eq!(picked.borrow()[1], ("Landscape".into(), "Intersect".into()));
+    app.set_landscape_offers(ModelRc::new(VecModel::from(vec!["Water 17%".into()])));
+    app.set_landscape_kinds(ModelRc::new(VecModel::from(vec!["Water".into()])));
+    app.set_landscape_menu_shown(true);
+    settle_layout(&app);
+    let water = crate::testing::menu_entries(&app)
+        .into_iter()
+        .find(|e| e.accessible_label().as_deref() == Some("Water 17%"))
+        .expect("Landscape's result menu");
+    water.mock_single_click(PointerEventButton::Left);
+    assert_eq!(picked.borrow()[2], ("Water".into(), "offered".into()));
+}
+
+#[test]
 fn quick_brush_menu_selects_and_reactivates_brushes() {
     use slint::platform::PointerEventButton;
 

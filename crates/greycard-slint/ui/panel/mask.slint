@@ -357,6 +357,38 @@ export component AdjustmentsList inherits Section {
     }
 }
 
+component PeopleMenu inherits ContextMenuArea {
+    in property <string> shape-mode;
+    callback add-part(string, string);
+
+    width: 0px;
+    height: 0px;
+    enabled: false;
+    Menu {
+        MenuItem { title: @tr("Whole person"); activated => { root.add-part("Whole person", root.shape-mode); } }
+        MenuSeparator { }
+        MenuItem { title: @tr("Face"); enabled: false; }
+        MenuItem { title: @tr("Face"); activated => { root.add-part("Face", root.shape-mode); } }
+        MenuItem { title: @tr("Facial skin"); activated => { root.add-part("Facial skin", root.shape-mode); } }
+        MenuItem { title: @tr("Eyebrows"); activated => { root.add-part("Eyebrows", root.shape-mode); } }
+        MenuItem { title: @tr("Eyes"); activated => { root.add-part("Eyes", root.shape-mode); } }
+        MenuItem { title: @tr("Iris"); activated => { root.add-part("Iris", root.shape-mode); } }
+        MenuItem { title: @tr("Lips"); activated => { root.add-part("Lips", root.shape-mode); } }
+        MenuItem { title: @tr("Teeth"); activated => { root.add-part("Teeth", root.shape-mode); } }
+        MenuSeparator { }
+        MenuItem { title: @tr("Body"); enabled: false; }
+        MenuItem { title: @tr("Skin"); activated => { root.add-part("Skin", root.shape-mode); } }
+        MenuItem { title: @tr("Hair"); activated => { root.add-part("Hair", root.shape-mode); } }
+        MenuItem { title: @tr("Hands"); activated => { root.add-part("Hands", root.shape-mode); } }
+        MenuSeparator { }
+        MenuItem { title: @tr("Clothing"); enabled: false; }
+        MenuItem { title: @tr("clothing" => "Top"); activated => { root.add-part("Top", root.shape-mode); } }
+        MenuItem { title: @tr("Bottoms"); activated => { root.add-part("Bottoms", root.shape-mode); } }
+        MenuItem { title: @tr("Shoes"); activated => { root.add-part("Shoes", root.shape-mode); } }
+        MenuItem { title: @tr("All clothing"); activated => { root.add-part("All clothing", root.shape-mode); } }
+    }
+}
+
 export component BrushSettings inherits VerticalLayout {
     forward-focus: brush-size-slider;
     in-out property <float> brush-size;
@@ -1177,7 +1209,7 @@ export component AdjustmentsSection inherits Section {
             // the shapes list and the chosen one's own settings (so
             // the order reads mask, shapes, the chosen shape's
             // settings, then how to add another).
-            Text {
+            if !root.combined-masks: Text {
                 text: @tr("Add a shape");
                 color: Theme.text-secondary;
                 font-size: Theme.font-xs;
@@ -1193,6 +1225,13 @@ export component AdjustmentsSection inherits Section {
                     // always Add, so the row that picks among them for
                     // a second one is not shown to ask a question a
                     // first shape has no answer to.
+                    if root.combined-masks && root.component-names.length > 0: Text {
+                        text: @tr("Next shape mode");
+                        color: Theme.text-secondary;
+                        font-size: Theme.font-xs;
+                        vertical-alignment: center;
+                        height: Theme.control-height - Theme.space-2;
+                    }
                     if root.component-names.length > 0: shape-mode-row := Segmented {
                         // The panel's Tab is the window's: no stop here.
                         tab-stop: false;
@@ -1203,7 +1242,97 @@ export component AdjustmentsSection inherits Section {
                         labels: [@tr("Add"), @tr("Subtract"), @tr("Intersect")];
                         current <=> root.shape-mode;
                     }
-                    HorizontalLayout {
+                    if root.combined-masks: compact-shape-button := PanelButton {
+                        text: @tr("Add a shape");
+                        icon: @image-url("../icons/plus.svg");
+                        has-menu: true;
+                        clicked => {
+                            root.menu-opening();
+                            shape-menu.show({ x: 0, y: self.height });
+                        }
+                        menu(x, y) => {
+                            root.menu-opening();
+                            shape-menu.show({ x: 0, y: self.height });
+                        }
+                        Timer {
+                            interval: 1ms;
+                            running: root.parts-menu-shown;
+                            triggered => {
+                                root.parts-menu-shown = false;
+                                root.menu-opening();
+                                compact-parts-menu.show({ x: 0, y: compact-shape-button.height });
+                            }
+                        }
+                        Timer {
+                            interval: 1ms;
+                            running: root.landscape-menu-shown;
+                            triggered => {
+                                root.landscape-menu-shown = false;
+                                if (root.landscape-menu-wanted()) {
+                                    root.menu-opening();
+                                    compact-landscape-menu.show({ x: 0, y: compact-shape-button.height });
+                                }
+                            }
+                        }
+                        shape-menu := ContextMenuArea {
+                            width: 0px;
+                            height: 0px;
+                            enabled: false;
+                            Menu {
+                                MenuItem { title: @tr("Linear"); activated => { root.add-shape("Linear", root.shape-mode); } }
+                                MenuItem { title: @tr("Radial"); activated => { root.add-shape("Radial", root.shape-mode); } }
+                                MenuItem {
+                                    title: root.component-kind == "Brush" ? @tr("Paint") : @tr("Brush");
+                                    activated => { root.add-shape("Brush", root.shape-mode); }
+                                }
+                                MenuSeparator { }
+                                MenuItem {
+                                    title: MaskModels.subject-missing ? @tr("{} (download)", @tr("Subject")) : @tr("Subject");
+                                    activated => { root.add-shape("Subject", root.shape-mode); }
+                                }
+                                MenuItem {
+                                    title: MaskModels.subject-missing ? @tr("{} (download)", @tr("Background")) : @tr("Background");
+                                    activated => { root.add-shape("Background", root.shape-mode); }
+                                }
+                                MenuItem {
+                                    title: MaskModels.sky-missing ? @tr("{} (download)", @tr("Sky")) : @tr("Sky");
+                                    activated => { root.add-shape("Sky", root.shape-mode); }
+                                }
+                                MenuItem {
+                                    title: MaskModels.sky-missing ? @tr("{} (download)", @tr("Landscape")) : @tr("Landscape");
+                                    activated => { root.find-landscape(root.shape-mode); }
+                                }
+                                MenuItem {
+                                    title: MaskModels.object-missing ? @tr("{} (download)", @tr("Object")) : @tr("Object");
+                                    activated => { root.add-shape("Object", root.shape-mode); }
+                                }
+                                MenuItem {
+                                    title: MaskModels.people-missing ? @tr("{} (download)", @tr("People")) : @tr("People");
+                                    activated => { root.parts-menu-shown = true; }
+                                }
+                                MenuSeparator { }
+                                MenuItem { title: @tr("Luminance"); activated => { root.add-shape("Luminance", root.shape-mode); } }
+                                MenuItem { title: @tr("Color"); activated => { root.add-shape("Color", root.shape-mode); } }
+                                if root.depth-offered: MenuItem { title: @tr("Depth"); activated => { root.add-shape("Depth", root.shape-mode); } }
+                            }
+                        }
+                        compact-parts-menu := PeopleMenu {
+                            shape-mode: root.shape-mode;
+                            add-part(part, mode) => { root.add-part(part, mode); }
+                        }
+                        compact-landscape-menu := ContextMenuArea {
+                            width: 0px;
+                            height: 0px;
+                            enabled: false;
+                            Menu {
+                                for offer[i] in root.landscape-offers: MenuItem {
+                                    title: offer;
+                                    activated => { root.add-landscape(root.landscape-kinds[i]); }
+                                }
+                            }
+                        }
+                    }
+                    if !root.combined-masks: HorizontalLayout {
                         spacing: Theme.space-2;
                         PanelButton {
                             // Add a shape: the kinds
@@ -1227,7 +1356,7 @@ export component AdjustmentsSection inherits Section {
                             clicked => { root.add-shape("Brush", root.shape-mode); }
                         }
                     }
-                    HorizontalLayout {
+                    if !root.combined-masks: HorizontalLayout {
                         spacing: Theme.space-2;
                         shape-subject := PanelButton {
                             text: @tr("Subject");
@@ -1244,7 +1373,7 @@ export component AdjustmentsSection inherits Section {
                             clicked => { root.add-shape("Background", root.shape-mode); }
                         }
                     }
-                    HorizontalLayout {
+                    if !root.combined-masks: HorizontalLayout {
                         spacing: Theme.space-2;
                         // On a chosen sky, clicks that correct it.
                         PanelButton {
@@ -1292,7 +1421,7 @@ export component AdjustmentsSection inherits Section {
                             }
                         }
                     }
-                    HorizontalLayout {
+                    if !root.combined-masks: HorizontalLayout {
                         spacing: Theme.space-2;
                         PanelButton {
                             text: root.component-kind == "Object" ? @tr("picker" => "Pick") : @tr("Object");
@@ -1323,37 +1452,13 @@ export component AdjustmentsSection inherits Section {
                                 root.menu-opening();
                                 parts-menu.show({ x: 0, y: self.height });
                             }
-                            parts-menu := ContextMenuArea {
-                                width: 0px;
-                                height: 0px;
-                                enabled: false;
-                                Menu {
-                                    MenuItem { title: @tr("Whole person"); activated => { root.add-part("Whole person", root.shape-mode); } }
-                                    MenuSeparator { }
-                                    MenuItem { title: @tr("Face"); enabled: false; }
-                                    MenuItem { title: @tr("Face"); activated => { root.add-part("Face", root.shape-mode); } }
-                                    MenuItem { title: @tr("Facial skin"); activated => { root.add-part("Facial skin", root.shape-mode); } }
-                                    MenuItem { title: @tr("Eyebrows"); activated => { root.add-part("Eyebrows", root.shape-mode); } }
-                                    MenuItem { title: @tr("Eyes"); activated => { root.add-part("Eyes", root.shape-mode); } }
-                                    MenuItem { title: @tr("Iris"); activated => { root.add-part("Iris", root.shape-mode); } }
-                                    MenuItem { title: @tr("Lips"); activated => { root.add-part("Lips", root.shape-mode); } }
-                                    MenuItem { title: @tr("Teeth"); activated => { root.add-part("Teeth", root.shape-mode); } }
-                                    MenuSeparator { }
-                                    MenuItem { title: @tr("Body"); enabled: false; }
-                                    MenuItem { title: @tr("Skin"); activated => { root.add-part("Skin", root.shape-mode); } }
-                                    MenuItem { title: @tr("Hair"); activated => { root.add-part("Hair", root.shape-mode); } }
-                                    MenuItem { title: @tr("Hands"); activated => { root.add-part("Hands", root.shape-mode); } }
-                                    MenuSeparator { }
-                                    MenuItem { title: @tr("Clothing"); enabled: false; }
-                                    MenuItem { title: @tr("clothing" => "Top"); activated => { root.add-part("Top", root.shape-mode); } }
-                                    MenuItem { title: @tr("Bottoms"); activated => { root.add-part("Bottoms", root.shape-mode); } }
-                                    MenuItem { title: @tr("Shoes"); activated => { root.add-part("Shoes", root.shape-mode); } }
-                                    MenuItem { title: @tr("All clothing"); activated => { root.add-part("All clothing", root.shape-mode); } }
-                                }
+                            parts-menu := PeopleMenu {
+                                shape-mode: root.shape-mode;
+                                add-part(part, mode) => { root.add-part(part, mode); }
                             }
                         }
                     }
-                    HorizontalLayout {
+                    if !root.combined-masks: HorizontalLayout {
                         spacing: Theme.space-2;
                         PanelButton {
                             text: @tr("Luminance");

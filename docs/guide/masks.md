@@ -90,7 +90,7 @@ With a mask chosen, you see, top to bottom:
 1. **MASK**, headed with the mask's name: its name field, **Show
    mask**, **Invert**, **Refine edge**, and **Opacity**, then **Shapes**, one row
    per shape in the mask, the chosen shape's settings when it has
-   any, and **Add a shape**, the buttons that add another shape.
+   any, and **Add a shape**, where you add another shape.
 2. **The mask's own sliders:** **WHITE BALANCE**, **LIGHT**,
    **COLOR**, **CURVES**, **COLOR MIXER**, **COLOR GRADING**,
    **TINT**, **DETAIL**, and **GRAIN**, each headed with the mask's name
@@ -161,9 +161,10 @@ its kind, such as "+ Radial".
 
 ## Adding shapes
 
-Click **New mask**, then a button under **Add a shape**. The first
-shape always adds. From the second on, the row above the buttons sets
-how the next shape joins:
+Click **New mask**, then choose a shape under **Add a shape**. In the
+combined layout, **Add a shape** opens a menu; **(download)** marks a
+shape whose model is not yet installed. The first shape always adds.
+From the second on, the row above sets how the next shape joins:
 
 | Mode | The mask becomes |
 |---|---|
@@ -175,7 +176,7 @@ Intersect is how you limit one shape to a place, such as a
 **Luminance** shape that only reaches the top of the frame: add a
 **Linear**, then a **Luminance** with **Intersect**.
 
-Press **Esc** to put a drawing tool down, or click its button again.
+Press **Esc** to put a drawing tool down, or choose it again.
 With no tool in hand, **Esc** hides a Linear or Radial shape's handles
 so you can see the picture. With them away, a drag over the shape
 pans the picture; click its row, or its mask's row, to bring them
