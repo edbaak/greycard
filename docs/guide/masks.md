@@ -31,7 +31,7 @@ you can start painting straight away.
    On a Mac, use **Cmd** instead of **Ctrl**.
 3. Paint over the picture. **Show mask** starts off so you can see
    the adjustment; switch it on, or press **O**, to see the red mask.
-4. Change the brush's **Size**, **Feather**, **Opacity**, or operation
+4. Change the brush's **Size**, **Feather**, **Opacity**, **Flow**, or operation
    as needed. These changes apply to later strokes, not ones already
    painted. Change the mask's adjustment or other local sliders to
    adjust the whole painted area, including earlier strokes.
@@ -205,7 +205,8 @@ Click **Brush** and paint. While a brush is chosen, the button reads
 |---|---|
 | **Size** | the brush's radius, as a share of the picture's width; the scroll wheel changes it too, one step a click, and a touchpad scroll by as many steps as the same distance on a wheel |
 | **Feather** | how much of the radius fades; Shift and the scroll wheel change it too, the same way |
-| **Opacity** | the most one stroke lays down, however often it passes over a spot; lift and stroke again to build up |
+| **Opacity** | the most one stroke adds or takes away at a spot |
+| **Flow** | how much each brush application contributes, from 1% to 100%; lower values build more gradually |
 | **Add**, **Subtract**, **Erase** | add to the mask by the opacity, take from it by the opacity, or clear what the brush itself did, completely, under the brush |
 
 **Subtract** takes away from the whole mask under the stroke, whatever
@@ -214,6 +215,12 @@ Subject, or Luminance shape cuts it. **Erase** clears only the brush's
 own strokes, added or subtracted. Choosing **Subtract** in **Add a
 shape** for a new brush puts this row on **Subtract** until the brush
 is put down.
+
+With Flow below 100%, moving over the same spot builds coverage without
+lifting the brush, up to that stroke's Opacity. Lifting and starting a
+new stroke can build it further. The brush samples along its path, so
+holding it still does not continue to build coverage. Feather controls
+how much each application contributes near the edge.
 
 Press the **middle button** during a stroke to make it a straight
 line from where it began to where you let go. Or click once, then

@@ -6,14 +6,16 @@
 //! a painted mask is one thing at any export size. While a stroke is
 //! under way only its new points are stamped.
 //!
-//! A brush is a map on the mask before it, texel by texel: each stroke
-//! sends the mask `m` under it to `m + k(1 - m)` (Add) or `m(1 - k)`
-//! (Subtract), `k` its coverage times its flow, and an erase moves the
-//! map back toward leaving `m` alone. Any run of those is
+//! A legacy brush is a map on the mask before it, texel by texel:
+//! each stroke sends the mask `m` under it to `m + k(1 - m)` (Add) or
+//! `m(1 - k)` (Subtract), and an erase moves the map back toward
+//! leaving `m` alone. Any run of those is
 //! `m(1 - p - c) + p` for two planes, the paint `p` and the cut `c`,
 //! which is what the raster keeps. The paint is what one plane held
 //! before there was a cut, to the bit, so a brush joined by its mode
-//! as any shape is reads its paint alone.
+//! as any shape is reads its paint alone. Flow strokes add their
+//! accumulated coverage with a ceiling of one, so their map is the
+//! minimum of affine lines rather than one affine line.
 
 use serde::{Deserialize, Serialize};
 
@@ -76,10 +78,10 @@ const _: () = assert!(RASTER_WIDTH.is_multiple_of(256) && WIDE_RASTER_WIDTH.is_m
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
-    /// Adds to the mask by its flow, feathered.
+    /// Adds to the mask, feathered.
     #[default]
     Add,
-    /// Takes from the mask by its flow, feathered, whatever the shapes
+    /// Takes from the mask, feathered, whatever the shapes
     /// before the brush gave there: on a brush that paints on the mask
     /// (`Component::paints_on_mask`, joined by Add and not inverted).
     /// On any other brush it takes paint away, and its cut is not read:
@@ -87,9 +89,9 @@ pub enum Op {
     /// the inversion makes it more mask.
     Subtract,
     /// Clears the brush's own paint and cut over the whole radius,
-    /// hard-edged, whatever the flow.
+    /// hard-edged, whatever the opacity or Flow.
     Erase,
-    /// Clears the brush's own paint and cut by the flow, feathered: an
+    /// Clears the brush's own paint and cut by its opacity, feathered: an
     /// erase that is not hard. What a Subtract stroke did before the
     /// schema's version 8, when it lifted the brush's paint and took
     /// nothing from the shapes before it; a sidecar from then reads its
@@ -123,6 +125,9 @@ pub struct QuickBrush {
     pub radius: f32,
     pub feather: f32,
     pub flow: f32,
+    /// Flow for future strokes; `flow` above is the brush opacity.
+    #[serde(skip_serializing_if = "is_full_flow")]
+    pub dab_flow: f32,
     #[serde(deserialize_with = "crate::meta::newer_loose")]
     pub op: Op,
     /// An unpainted mask in this editing session; never written.
@@ -137,10 +142,15 @@ impl Default for QuickBrush {
             radius: 0.05,
             feather: 0.5,
             flow: 1.0,
+            dab_flow: 1.0,
             op: Op::Add,
             fresh: false,
         }
     }
+}
+
+fn is_full_flow(flow: &f32) -> bool {
+    *flow == 1.0
 }
 
 /// One stroke of the brush.
@@ -154,6 +164,9 @@ pub struct Stroke {
     pub feather: f32,
     /// How much the stroke lays down or takes away, 0 to 1.
     pub flow: f32,
+    /// Flow per dab, or none for an opacity-only legacy stroke.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dab_flow: Option<f32>,
     #[serde(deserialize_with = "crate::meta::newer_loose")]
     pub op: Op,
 }
@@ -179,6 +192,7 @@ impl Default for Stroke {
             radius: 0.05,
             feather: 0.5,
             flow: 1.0,
+            dab_flow: None,
             op: Op::Add,
         }
     }
@@ -200,16 +214,187 @@ impl Stroke {
         self.radius == other.radius
             && self.feather == other.feather
             && self.flow == other.flow
+            && self.dab_flow == other.dab_flow
             && self.op == other.op
             && other.points.starts_with(&self.points)
     }
 }
 
+/// The unquantized contribution of one continuous Flow stroke.
+#[derive(Clone)]
+struct StrokeCoverage {
+    width: usize,
+    height: usize,
+    aspect: f32,
+    radius: f32,
+    feather: f32,
+    opacity: f32,
+    flow: f32,
+    values: Vec<f32>,
+    last: Option<(f32, f32)>,
+    carry: f32,
+}
+
+impl StrokeCoverage {
+    fn new(
+        width: usize,
+        height: usize,
+        aspect: f32,
+        radius: f32,
+        feather: f32,
+        opacity: f32,
+        flow: f32,
+    ) -> Self {
+        assert!(width > 0 && height > 0 && aspect.is_finite() && aspect > 0.0);
+        Self {
+            width,
+            height,
+            aspect,
+            radius: (radius.max(1e-4) * width as f32).max(0.5),
+            feather: feather.clamp(0.0, 1.0),
+            opacity: opacity.clamp(0.0, 1.0),
+            flow: flow.clamp(0.01, 1.0),
+            values: vec![0.0; width * height],
+            last: None,
+            carry: 0.0,
+        }
+    }
+
+    #[cfg(test)]
+    fn push(&mut self, point: Pos) {
+        self.push_with(point, |_, _, _| {})
+    }
+
+    fn push_with(&mut self, point: Pos, mut changed: impl FnMut(usize, f32, f32)) {
+        let b = (
+            point[0] * self.width as f32,
+            point[1] / self.aspect * self.height as f32,
+        );
+        let spacing = (self.radius * 0.2).max(0.5);
+        if let Some(a) = self.last {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let length = dx.hypot(dy);
+            let mut distance = self.carry;
+            // A point on a dab boundary can round just short of it.
+            while distance <= length + 1e-4 && length > 0.0 {
+                let at = distance.min(length);
+                let center = (a.0 + dx * at / length, a.1 + dy * at / length);
+                self.dab_with(center, &mut changed);
+                distance += spacing;
+            }
+            self.carry = distance - length;
+        } else {
+            self.dab_with(b, &mut changed);
+            self.carry = spacing;
+        }
+        self.last = Some(b);
+    }
+
+    #[cfg(test)]
+    fn values(&self) -> &[f32] {
+        &self.values
+    }
+
+    #[cfg(test)]
+    fn dab(&mut self, center: (f32, f32)) {
+        self.dab_with(center, &mut |_, _, _| {})
+    }
+
+    fn dab_with(&mut self, center: (f32, f32), changed: &mut impl FnMut(usize, f32, f32)) {
+        let x0 = (center.0 - self.radius).floor().max(0.0) as usize;
+        let y0 = (center.1 - self.radius).floor().max(0.0) as usize;
+        let x1 = ((center.0 + self.radius).ceil().max(0.0) as usize).min(self.width);
+        let y1 = ((center.1 + self.radius).ceil().max(0.0) as usize).min(self.height);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for y in y0..y1 {
+            let dy = y as f32 + 0.5 - center.1;
+            for x in x0..x1 {
+                let dx = x as f32 + 0.5 - center.0;
+                let d = dx.hypot(dy) / self.radius;
+                let weight = 1.0 - smoothstep(1.0 - self.feather, 1.0, d);
+                let value = &mut self.values[y * self.width + x];
+                let old = *value;
+                let new = (old + self.opacity * self.flow * weight).min(self.opacity);
+                if new > old {
+                    *value = new;
+                    changed(y * self.width + x, old, new);
+                }
+            }
+        }
+    }
+}
+
+/// A brush containing Flow strokes maps the coverage beneath it to the
+/// minimum of these affine lines. A new line is needed only if a legacy
+/// Lift follows Flow; the usual case has the legacy map and one ceiling.
+#[derive(Clone)]
+struct FlowRaster {
+    lines: Vec<Vec<[f32; 2]>>,
+}
+
+impl FlowRaster {
+    fn from_legacy(paint: &[u8], cut: &[u8]) -> Self {
+        let line = paint
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let p = f32::from(*p) / 255.0;
+                let c = cut.get(i).map_or(0.0, |v| f32::from(*v) / 255.0);
+                [(1.0 - p - c).max(0.0), p]
+            })
+            .collect();
+        Self {
+            lines: vec![line, vec![[0.0, 1.0]; paint.len()]],
+        }
+    }
+
+    fn begin_lift(&mut self) {
+        self.lines.push(vec![[0.0, 1.0]; self.lines[0].len()]);
+    }
+
+    fn change(&mut self, i: usize, op: Op, additive: bool, old: f32, new: f32) -> f32 {
+        if op == Op::Erase {
+            let last = self.lines.len() - 1;
+            for (n, line) in self.lines.iter_mut().enumerate() {
+                line[i] = if n == last { [0.0, 1.0] } else { [1.0, 0.0] };
+            }
+        } else if additive && op == Op::Add {
+            let delta = new - old;
+            for line in &mut self.lines {
+                line[i][1] = (line[i][1] + delta).min(1.0);
+            }
+        } else {
+            let left = (1.0 - new) / (1.0 - old);
+            let last = self.lines.len() - 1;
+            for (n, line) in self.lines.iter_mut().enumerate() {
+                if op == Op::Lift && n == last {
+                    continue;
+                }
+                let [a, b] = &mut line[i];
+                *a *= left;
+                *b *= left;
+                match op {
+                    Op::Add => *b += 1.0 - left,
+                    Op::Lift => *a += 1.0 - left,
+                    Op::Subtract => {}
+                    Op::Erase => unreachable!(),
+                }
+            }
+        }
+        self.lines
+            .iter()
+            .map(|line| line[i][1])
+            .fold(1.0, f32::min)
+            .clamp(0.0, 1.0)
+    }
+}
+
 /// The strokes painted: a texel is the finished strokes composited,
 /// with the stroke under way over them. Covers u in 0 to 1 and v in
-/// 0 to `aspect`. Two planes, the paint and the cut (the module's
-/// doc); the cut is made only once a Subtract stroke lands, so a
-/// brush that never took anything away, and a model's mask, keep one.
+/// 0 to `aspect`. An opacity-only brush has paint and cut planes;
+/// a brush with Flow also has the lines of its map (the module's doc).
 #[derive(Clone)]
 pub struct Raster {
     pub width: usize,
@@ -225,6 +410,8 @@ pub struct Raster {
     cut: Vec<u8>,
     /// The finished strokes' cut alone; empty with `cut`.
     cut_base: Vec<u8>,
+    flow_map: Option<FlowRaster>,
+    flow_cover: Option<StrokeCoverage>,
     /// The strokes as painted so far.
     done: Vec<Stroke>,
     /// The distance to the next stamp along the stroke under way.
@@ -260,6 +447,8 @@ impl Raster {
             cover: vec![0; width * height],
             cut: Vec::new(),
             cut_base: Vec::new(),
+            flow_map: None,
+            flow_cover: None,
             done: Vec::new(),
             carry: 0.0,
             version: 0,
@@ -279,6 +468,8 @@ impl Raster {
             cover: vec![0; width * height],
             cut: Vec::new(),
             cut_base: Vec::new(),
+            flow_map: None,
+            flow_cover: None,
             data,
             done: Vec::new(),
             carry: 0.0,
@@ -303,15 +494,90 @@ impl Raster {
         (!self.cut.is_empty()).then_some(&self.cut[..])
     }
 
+    /// The affine lines whose minimum is the brush's map on the mask
+    /// beneath it, when it has Flow strokes.
+    pub fn flow_lines(&self) -> Option<&[Vec<[f32; 2]>]> {
+        self.flow_map.as_ref().map(|map| map.lines.as_slice())
+    }
+
+    /// Apply a Flow brush's map to the mask below it at (u, v).
+    pub fn flow_at(&self, u: f32, v: f32, below: f32) -> Option<f32> {
+        let map = self.flow_map.as_ref()?;
+        let x = (u * self.width as f32 - 0.5).clamp(0.0, (self.width - 1) as f32);
+        let y = (v / self.aspect * self.height as f32 - 0.5).clamp(0.0, (self.height - 1) as f32);
+        let (x0, y0) = (x.floor() as usize, y.floor() as usize);
+        let (x1, y1) = ((x0 + 1).min(self.width - 1), (y0 + 1).min(self.height - 1));
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let sample = |line: &Vec<[f32; 2]>, x: usize, y: usize| {
+            let [a, b] = line[y * self.width + x];
+            a * below + b
+        };
+        Some(
+            map.lines
+                .iter()
+                .map(|line| {
+                    let top = sample(line, x0, y0) * (1.0 - fx) + sample(line, x1, y0) * fx;
+                    let bottom = sample(line, x0, y1) * (1.0 - fx) + sample(line, x1, y1) * fx;
+                    top * (1.0 - fy) + bottom * fy
+                })
+                .fold(1.0, f32::min)
+                .clamp(0.0, 1.0),
+        )
+    }
+
+    /// Apply this brush to the coverage beneath it.
+    pub fn composite(&self, u: f32, v: f32, below: f32) -> f32 {
+        self.flow_at(u, v, below).unwrap_or_else(|| {
+            let paint = self.at(u, v);
+            below + paint - below * paint - self.cut_at(u, v) * below
+        })
+    }
+
     /// Whether the raster shows `strokes` already, so `update` would
     /// change nothing: the strokes painted, and after them only strokes
     /// with no points yet. A caller sharing the raster asks this first,
     /// so it neither copies it nor gives it a new identity for nothing.
     pub fn is_at(&self, strokes: &[Stroke]) -> bool {
-        strokes.starts_with(&self.done)
+        if strokes.starts_with(&self.done)
             && strokes[self.done.len()..]
                 .iter()
                 .all(|s| s.points.is_empty())
+        {
+            return true;
+        }
+        let Some(coverage) = &self.flow_cover else {
+            return false;
+        };
+        let n = self.done.len();
+        if n == 0
+            || n > strokes.len()
+            || self.done[..n - 1] != strokes[..n - 1]
+            || !self.done[n - 1].continues(&strokes[n - 1])
+            || strokes[n..].iter().any(|s| !s.points.is_empty())
+        {
+            return false;
+        }
+        let points = &strokes[n - 1].points;
+        let from = self.done[n - 1].points.len();
+        if from == 0 {
+            return false;
+        }
+        let mut left = coverage.carry;
+        for pair in points[from - 1..].windows(2) {
+            let px = |p: Pos| {
+                (
+                    p[0] * self.width as f32,
+                    p[1] / self.aspect * self.height as f32,
+                )
+            };
+            let (a, b) = (px(pair[0]), px(pair[1]));
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            left -= dx.hypot(dy);
+            if left <= 1e-4 {
+                return false;
+            }
+        }
+        true
     }
 
     /// Bring the raster to `strokes`: the points added since the last
@@ -323,6 +589,12 @@ impl Raster {
         // repaint of that one would then paint over its old self.
         if self.is_at(strokes) {
             return false;
+        }
+        if strokes.iter().any(|s| s.dab_flow.is_some()) {
+            return self.update_flow(strokes);
+        }
+        if self.flow_map.is_some() {
+            self.clear_strokes();
         }
         let n = self.done.len();
         // Only the stroke under way changed, other than by growing (a
@@ -392,11 +664,94 @@ impl Raster {
         changed
     }
 
+    fn clear_strokes(&mut self) {
+        self.data.fill(0);
+        self.base.fill(0);
+        self.cover.fill(0);
+        self.cut.clear();
+        self.cut_base.clear();
+        self.flow_map = None;
+        self.flow_cover = None;
+        self.done.clear();
+        self.carry = 0.0;
+    }
+
+    fn update_flow(&mut self, strokes: &[Stroke]) -> bool {
+        let n = self.done.len();
+        let continues = self.flow_map.is_some()
+            && n <= strokes.len()
+            && self.done[..n.saturating_sub(1)] == strokes[..n.saturating_sub(1)]
+            && (n == 0 || self.done[n - 1].continues(&strokes[n - 1]));
+        if !continues {
+            self.clear_strokes();
+            let first = strokes
+                .iter()
+                .position(|s| s.dab_flow.is_some())
+                .expect("Flow stroke");
+            self.update(&strokes[..first]);
+            self.done = strokes[..first].to_vec();
+            self.flow_map = Some(FlowRaster::from_legacy(&self.data, &self.cut));
+        }
+
+        let n = self.done.len();
+        if n > 0
+            && n > strokes
+                .iter()
+                .position(|s| s.dab_flow.is_some())
+                .unwrap_or(n)
+        {
+            let from = self.done[n - 1].points.len();
+            if from < strokes[n - 1].points.len() {
+                self.flow_stroke_from(&strokes[n - 1], from);
+            }
+        }
+        for stroke in &strokes[n..] {
+            self.cover.fill(0);
+            self.carry = 0.0;
+            self.flow_cover = match (stroke.dab_flow, stroke.op) {
+                (Some(flow), Op::Add | Op::Subtract) => Some(StrokeCoverage::new(
+                    self.width,
+                    self.height,
+                    self.aspect,
+                    stroke.radius,
+                    stroke.feather,
+                    stroke.flow,
+                    flow,
+                )),
+                _ => None,
+            };
+            if stroke.op == Op::Lift {
+                self.flow_map.as_mut().expect("Flow map").begin_lift();
+            }
+            if !stroke.points.is_empty() {
+                self.flow_stroke_from(stroke, 0);
+            }
+        }
+        self.done = strokes.to_vec();
+        self.version += 1;
+        true
+    }
+
+    fn flow_stroke_from(&mut self, stroke: &Stroke, from: usize) {
+        if let Some(coverage) = &mut self.flow_cover {
+            let map = self.flow_map.as_mut().expect("Flow map");
+            let data = &mut self.data;
+            for &point in &stroke.points[from..] {
+                coverage.push_with(point, |i, old, new| {
+                    let value = map.change(i, stroke.op, true, old, new);
+                    data[i] = (value * 255.0).round() as u8;
+                });
+            }
+        } else {
+            self.stamp_from(stroke, from);
+        }
+    }
+
     /// Stamp the stroke's points from index `from`, along its line at
     /// a sixth of the radius, carrying the spacing across the points.
     fn stamp_from(&mut self, stroke: &Stroke, from: usize) {
         // The first cut makes the plane; only a Subtract adds to it.
-        if stroke.op == Op::Subtract && self.cut.is_empty() {
+        if stroke.op == Op::Subtract && self.cut.is_empty() && self.flow_map.is_none() {
             self.cut = vec![0; self.data.len()];
             self.cut_base = vec![0; self.data.len()];
         }
@@ -450,6 +805,14 @@ impl Raster {
                 let i = y * self.width + x;
                 let s = (s * 255.0).round() as u8;
                 if s <= self.cover[i] {
+                    continue;
+                }
+                if let Some(map) = &mut self.flow_map {
+                    let old = f32::from(self.cover[i]) / 255.0 * flow;
+                    let new = f32::from(s) / 255.0 * flow;
+                    self.cover[i] = s;
+                    let value = map.change(i, op, false, old, new);
+                    self.data[i] = (value * 255.0).round() as u8;
                     continue;
                 }
                 self.cover[i] = s;
@@ -572,6 +935,165 @@ impl Raster16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flow_dabs_accumulate_to_the_strokes_opacity_without_rounding() {
+        let mut full = StrokeCoverage::new(100, 100, 1.0, 0.1, 0.0, 1.0, 1.0);
+        full.push([0.505, 0.505]);
+        assert_eq!(full.values()[5050], 1.0);
+
+        let mut one_percent = StrokeCoverage::new(100, 100, 1.0, 0.1, 0.0, 1.0, 0.01);
+        one_percent.push([0.505, 0.505]);
+        assert!((one_percent.values()[5050] - 0.01).abs() < 1e-6);
+
+        let mut ten_percent = StrokeCoverage::new(100, 100, 1.0, 0.1, 0.0, 1.0, 0.1);
+        for _ in 0..5 {
+            ten_percent.dab((50.5, 50.5));
+        }
+        assert!((ten_percent.values()[5050] - 0.5).abs() < 1e-6);
+        for _ in 0..5 {
+            ten_percent.dab((50.5, 50.5));
+        }
+        assert!((ten_percent.values()[5050] - 1.0).abs() < 1e-6);
+
+        let mut coverage = StrokeCoverage::new(100, 100, 1.0, 0.1, 0.0, 0.3, 0.15);
+        for n in 1..=8 {
+            coverage.dab((50.5, 50.5));
+            let expected = (n as f32 * 0.045).min(0.3);
+            assert!((coverage.values()[5050] - expected).abs() < 1e-6);
+        }
+        let mut low = StrokeCoverage::new(100, 100, 1.0, 0.1, 0.0, 0.01, 0.01);
+        for _ in 0..100 {
+            low.dab((50.5, 50.5));
+        }
+        assert!((low.values()[5050] - 0.01).abs() < 1e-6);
+
+        let mut soft = StrokeCoverage::new(100, 100, 1.0, 0.1, 1.0, 1.0, 0.2);
+        soft.push([0.505, 0.505]);
+        assert!((soft.values()[5055] - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn flow_sampling_tracks_distance_not_pointer_events_or_time() {
+        let make = || StrokeCoverage::new(100, 100, 1.0, 0.1, 0.5, 1.0, 0.01);
+        let mut coarse = make();
+        coarse.push([0.3, 0.505]);
+        coarse.push([0.7, 0.505]);
+        let mut fine = make();
+        for x in 30..=70 {
+            fine.push([x as f32 / 100.0, 0.505]);
+        }
+
+        for (a, b) in coarse.values().iter().zip(fine.values()) {
+            assert!((a - b).abs() < 1e-5, "{a} {b}");
+        }
+        let before = fine.values()[5050];
+        fine.push([0.7, 0.505]);
+        assert_eq!(fine.values()[5050], before);
+        assert!(before > 0.01, "overlapping dabs accumulate");
+        fine.push([0.3, 0.505]);
+        assert!(
+            fine.values()[5050] > before,
+            "a return pass builds coverage"
+        );
+    }
+
+    #[test]
+    fn flow_brush_maps_additive_coverage_over_existing_masks() {
+        let aspect = 0.05;
+        let at = [0.5, 0.025];
+        let mut stroke = dab(at, 0.02, 0.0, 0.3, Op::Add);
+        stroke.dab_flow = Some(1.0);
+        let mut r = Raster::of(std::slice::from_ref(&stroke), aspect);
+        assert!((r.flow_at(at[0], at[1], 0.2).unwrap() - 0.5).abs() < 1e-5);
+        assert_eq!(r.flow_at(at[0], at[1], 0.9), Some(1.0));
+        r.update(&[stroke.clone(), stroke.clone()]);
+        assert!((r.flow_at(at[0], at[1], 0.2).unwrap() - 0.8).abs() < 1e-5);
+        r.update(std::slice::from_ref(&stroke));
+        assert!((r.flow_at(at[0], at[1], 0.2).unwrap() - 0.5).abs() < 1e-5);
+
+        let erase = dab(at, 0.02, 0.5, 0.2, Op::Erase);
+        r.update(&[stroke.clone(), erase, stroke]);
+        assert!((r.flow_at(at[0], at[1], 0.2).unwrap() - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn flow_incremental_stroke_matches_replay() {
+        let aspect = 0.05;
+        let stroke = Stroke {
+            points: vec![[0.4, 0.025], [0.5, 0.025], [0.4, 0.025]],
+            dab_flow: Some(0.01),
+            ..Stroke::new(Op::Add, 0.02, 0.5, 0.3)
+        };
+        let mut live = Raster::new(aspect);
+        for n in 1..=stroke.points.len() {
+            live.update(&[Stroke {
+                points: stroke.points[..n].to_vec(),
+                ..stroke.clone()
+            }]);
+        }
+        let replay = Raster::of(&[stroke], aspect);
+        assert_eq!(live.data(), replay.data());
+        assert_eq!(live.flow_lines(), replay.flow_lines());
+        assert!(live.at(0.45, 0.025) > 0.0);
+    }
+
+    #[test]
+    fn flow_skips_uploads_until_the_next_dab_without_losing_the_path() {
+        let aspect = 0.05;
+        let mut stroke = Stroke {
+            points: vec![[0.4, 0.025]],
+            dab_flow: Some(0.1),
+            ..Stroke::new(Op::Add, 0.05, 0.5, 0.5)
+        };
+        let mut live = Raster::of(&[stroke.clone()], aspect);
+        let version = live.version;
+        stroke.points.push([0.403, 0.025]);
+        stroke.points.push([0.403, 0.028]);
+        stroke.points.push([0.406, 0.028]);
+        assert!(live.is_at(&[stroke.clone()]));
+        assert!(!live.update(&[stroke.clone()]));
+        assert_eq!(live.version, version);
+        stroke.points.push([0.406, 0.031]);
+        assert!(!live.is_at(&[stroke.clone()]));
+        assert!(live.update(&[stroke.clone()]));
+        let replay = Raster::of(&[stroke], aspect);
+        assert_eq!(live.flow_lines(), replay.flow_lines());
+    }
+
+    #[test]
+    fn flow_strokes_follow_legacy_strokes_and_preserve_local_erase() {
+        let aspect = 0.05;
+        let at = [0.5, 0.025];
+        let legacy = dab(at, 0.02, 0.0, 0.5, Op::Add);
+        let mut flow = dab(at, 0.02, 0.0, 0.3, Op::Add);
+        flow.dab_flow = Some(1.0);
+        let lift = dab(at, 0.02, 0.0, 0.5, Op::Lift);
+        let erase = dab(at, 0.02, 0.0, 1.0, Op::Erase);
+        let strokes = vec![legacy, flow.clone(), lift, flow.clone()];
+        let raster = Raster::of(&strokes, aspect);
+        // Legacy Add on 0.2 gives 0.6, Flow adds 0.3, Lift moves
+        // halfway back to 0.2, and the next Flow adds 0.3.
+        let value = raster.flow_at(at[0], at[1], 0.2).unwrap();
+        assert!((value - 0.85).abs() < 0.003, "{value}");
+        let mut all = strokes;
+        all.push(erase);
+        let mut raster = raster;
+        raster.update(&all);
+        assert!((raster.flow_at(at[0], at[1], 0.2).unwrap() - 0.2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn missing_dab_flow_is_a_legacy_stroke() {
+        let legacy: Stroke = serde_json::from_str(r#"{"flow":0.3}"#).unwrap();
+        assert_eq!(legacy.dab_flow, None);
+        let mut flow = legacy.clone();
+        flow.dab_flow = Some(1.0);
+        let round_trip: Stroke =
+            serde_json::from_str(&serde_json::to_string(&flow).unwrap()).unwrap();
+        assert_eq!(round_trip, flow);
+        assert_ne!(round_trip, legacy);
+    }
 
     /// A 16-bit raster reads its ends exactly, between texels as the
     /// eight-bit one does, and splits into bytes that make it again.

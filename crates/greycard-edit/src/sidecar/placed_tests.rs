@@ -48,6 +48,7 @@ pub(crate) fn everything() -> Edit {
                         radius: 0.03,
                         feather: 0.5,
                         flow: 1.0,
+                        dab_flow: None,
                         op: Default::default(),
                     }],
                 }),

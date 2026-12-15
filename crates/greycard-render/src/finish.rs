@@ -580,13 +580,12 @@ impl Local {
         }
         let raster = |i: usize| self.rasters.get(i).and_then(|r| r.as_ref());
         let depth = self.depth.as_ref().map(|d| d.0.at(u, v));
-        self.mask.at_cut(
+        self.mask.at_composed(
             u,
             v,
-            sample,
-            depth,
+            (sample, depth),
             |i, u, v| raster(i).map_or(0.0, |r| r.0.at(u, v)),
-            |i, u, v| raster(i).map_or(0.0, |r| r.0.cut_at(u, v)),
+            |i, u, v, acc, _| raster(i).map_or(acc, |r| r.0.composite(u, v, acc)),
         )
     }
 

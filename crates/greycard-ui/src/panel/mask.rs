@@ -58,6 +58,7 @@ pub(crate) fn show_brush(app: &App, brush: &QuickBrush) {
     app.set_brush_size(brush.radius);
     app.set_brush_feather(brush.feather);
     app.set_brush_flow(brush.flow);
+    app.set_brush_dab_flow(brush.dab_flow);
     app.set_brush_op(brush.op.name().into());
     app.set_brush_restoring(false);
 }
@@ -333,6 +334,9 @@ pub(crate) fn stroke_from(app: &App, at: (f32, f32)) -> Stroke {
         app.get_brush_feather().clamp(0.0, 1.0),
         app.get_brush_flow().clamp(0.0, 1.0),
     );
+    if matches!(stroke.op, Op::Add | Op::Subtract) {
+        stroke.dab_flow = Some(app.get_brush_dab_flow().clamp(0.01, 1.0));
+    }
     stroke.points.push([at.0, at.1]);
     stroke
 }
@@ -1800,7 +1804,7 @@ fn touched(raster: RasterRef) -> RasterRef {
         static KEPT: std::cell::RefCell<Option<(RasterRef, RasterRef)>> =
             const { std::cell::RefCell::new(None) };
     }
-    if raster.0.cut().is_none() {
+    if raster.0.cut().is_none() && raster.0.flow_lines().is_none() {
         return raster;
     }
     KEPT.with(|kept| {
@@ -1810,13 +1814,30 @@ fn touched(raster: RasterRef) -> RasterRef {
         {
             return both.clone();
         }
-        let data = raster
-            .0
-            .data()
-            .iter()
-            .zip(raster.0.cut().unwrap_or_default())
-            .map(|(&paint, &cut)| paint.max(cut))
-            .collect();
+        let data = if let Some(lines) = raster.0.flow_lines() {
+            raster
+                .0
+                .data()
+                .iter()
+                .enumerate()
+                .map(|(i, &paint)| {
+                    let at_one = lines
+                        .iter()
+                        .map(|line| line[i][0] + line[i][1])
+                        .fold(1.0, f32::min);
+                    let cut = ((1.0 - at_one).clamp(0.0, 1.0) * 255.0).round() as u8;
+                    paint.max(cut)
+                })
+                .collect()
+        } else {
+            raster
+                .0
+                .data()
+                .iter()
+                .zip(raster.0.cut().expect("a cut raster"))
+                .map(|(&paint, &cut)| paint.max(cut))
+                .collect()
+        };
         let both = RasterRef(Arc::new(Raster::from_data(
             raster.0.aspect,
             raster.0.width,
@@ -1954,6 +1975,7 @@ fn activate_quick_brush(app: &App, state: &Shared, id: &str) {
         radius: QUICK_BRUSH_SIZE,
         feather: QUICK_BRUSH_FEATHER,
         flow: QUICK_BRUSH_OPACITY,
+        dab_flow: 1.0,
         op: QUICK_BRUSH_OPERATION,
         fresh: true,
     };

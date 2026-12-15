@@ -223,6 +223,36 @@ fn quick_brush_starts_without_the_overlay_but_can_show_it() {
 }
 
 #[test]
+fn ordinary_brush_records_flow_for_each_new_stroke() {
+    let app = window(1);
+    app.set_brush_flow(0.4);
+    app.set_brush_dab_flow(0.0);
+    let first = stroke_from(&app, (0.5, 0.3));
+    assert_eq!(first.flow, 0.4);
+    assert_eq!(first.dab_flow, Some(0.01));
+
+    app.set_brush_dab_flow(0.2);
+    app.set_brush_op("Subtract".into());
+    let second = stroke_from(&app, (0.5, 0.3));
+    assert_eq!(second.dab_flow, Some(0.2));
+    assert_eq!(first.dab_flow, Some(0.01));
+
+    app.set_brush_op("Erase".into());
+    assert_eq!(stroke_from(&app, (0.5, 0.3)).dab_flow, None);
+}
+
+#[test]
+fn a_flow_subtract_shows_its_touched_area() {
+    let mut stroke = Stroke::new(Op::Subtract, 0.02, 0.0, 0.5);
+    stroke.dab_flow = Some(1.0);
+    stroke.points.push([0.5, 0.025]);
+    let raster = RasterRef(Arc::new(Raster::of(&[stroke], 0.05)));
+    assert_eq!(raster.0.at(0.5, 0.025), 0.0);
+    let visible = touched(raster);
+    assert!((visible.0.at(0.5, 0.025) - 0.5).abs() < 0.01);
+}
+
+#[test]
 fn quick_brush_reactivation_keeps_the_image_settings() {
     let app = window(1);
     let (state, _worker) = crate::testing::state_for(&app, Vec::new());
@@ -240,6 +270,7 @@ fn quick_brush_reactivation_keeps_the_image_settings() {
     app.set_brush_size(0.08);
     app.set_brush_feather(0.3);
     app.set_brush_flow(0.7);
+    app.set_brush_dab_flow(0.2);
     app.set_brush_op("Subtract".into());
     app.set_adjustment_name("Darkened".into());
     app.invoke_target_changed(0);
@@ -256,6 +287,7 @@ fn quick_brush_reactivation_keeps_the_image_settings() {
     assert_eq!(app.get_brush_size(), 0.08);
     assert_eq!(app.get_brush_feather(), 0.3);
     assert_eq!(app.get_brush_flow(), 0.7);
+    assert_eq!(app.get_brush_dab_flow(), 0.2);
     assert_eq!(app.get_brush_op(), "Subtract");
     let Shape::Brush { strokes } = &edit.adjustments[0].mask.components[0].shape else {
         panic!("the painted brush was not retained");
@@ -277,6 +309,8 @@ fn quick_brush_reactivation_keeps_the_image_settings() {
     assert_eq!(strokes.len(), 2);
     assert_eq!(strokes[1].radius, 0.08);
     assert_eq!(strokes[1].op, Op::Subtract);
+    assert_eq!(strokes[0].dab_flow, Some(1.0));
+    assert_eq!(strokes[1].dab_flow, Some(0.2));
 
     app.set_brush_feather(0.6);
     let edit = {
@@ -285,7 +319,7 @@ fn quick_brush_reactivation_keeps_the_image_settings() {
     };
     let mut sidecar = greycard_edit::Sidecar::default();
     assert!(sidecar.record(edit.clone()));
-    assert_eq!(sidecar.floors().write, 21);
+    assert_eq!(sidecar.floors().write, 22);
     let read = greycard_edit::Sidecar::from_json(&sidecar.to_json(), &Edit::default()).unwrap();
     assert_eq!(read.current(), &edit);
     app.invoke_target_changed(0);
@@ -294,6 +328,7 @@ fn quick_brush_reactivation_keeps_the_image_settings() {
     app.invoke_darken_quick_brush();
     assert_eq!(app.get_brush_size(), 0.08, "the reopened image's setting");
     assert_eq!(app.get_brush_feather(), 0.6);
+    assert_eq!(app.get_brush_dab_flow(), 0.2);
     assert_eq!(app.get_midtones(), -1.25);
 }
 

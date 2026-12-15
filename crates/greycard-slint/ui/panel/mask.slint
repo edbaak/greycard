@@ -413,6 +413,7 @@ export component AdjustmentsSection inherits Section {
     in-out property <float> brush-size;
     in-out property <float> brush-feather;
     in-out property <float> brush-flow;
+    in-out property <float> brush-dab-flow;
     in-out property <string> brush-op;
     in-out property <string> shape-mode;
     callback add-shape(string, string);
@@ -1104,6 +1105,18 @@ export component AdjustmentsSection inherits Section {
                     value <=> root.brush-flow;
                     scale: 100;
                     text: round(root.brush-flow * 100) + "%";
+                    changed(v) => { }
+                }
+                brush-dab-flow-slider := EditSlider {
+                    label: @tr("Flow");
+                    minimum: 0.01;
+                    maximum: 1;
+                    default: 1;
+                    step: 0.01;
+                    steps: Steps.percent;
+                    value <=> root.brush-dab-flow;
+                    scale: 100;
+                    text: round(root.brush-dab-flow * 100) + "%";
                     changed(v) => { }
                 }
                 Segmented {

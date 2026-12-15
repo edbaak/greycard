@@ -349,7 +349,8 @@ guided filter; it is a setting, not a stored refined raster.
 Points and radii are pairs of numbers in units of the developed
 picture's width, in both directions. A `pick` has `pos` and a
 `positive` boolean. A brush stroke has `points`, `radius` (Size) in the
-same units, `feather` and `flow` (Opacity) from `0` to `1`, and `op`:
+same units, `feather` and `flow` (Opacity) from `0` to `1`,
+`dab_flow` (Flow) from `0.01` to `1`, and `op`:
 `add`, `subtract`, `erase`, or `lift` (what Subtract did in older files).
 Other `group` and `route` strings are kept on write, but the shape
 counts as unknown to this build.
@@ -368,7 +369,10 @@ and `opacity: 1`. Its mask defaults to no components, `invert: false`,
 and `refine: 0`. A component defaults to `enabled: true`,
 `invert: false`, `mode: "add"`, and a linear shape from `[0,0]` to
 `[0,1]`. A stroke defaults to no points, `radius: 0.05`,
-`feather: 0.5`, `flow: 1`, and `op: "add"`. A sky's omitted `picks`
+`feather: 0.5`, `flow: 1`, `dab_flow: null`, and `op: "add"`. A
+missing or null `dab_flow` retains the earlier opacity-only stroke
+behavior; new Flow strokes record their own value, including `1`.
+A sky's omitted `picks`
 and an omitted `person` are respectively an empty array and `null`.
 Other shape fields shown in the table are required for that kind; a
 known `kind` missing a required field causes the whole preset to be
@@ -394,6 +398,7 @@ to `null`, meaning the global settings; their controls run from 0.5 to
 Mask `opacity` (Opacity), `refine` (Refine edge), radial `feather`,
 brush `feather`, and brush `flow` (Opacity) have controls from 0 to 1.
 Brush `radius` (Size) runs from 0.002 to 0.5 of the picture width.
+Brush `dab_flow` (Flow) runs from 0.01 to 1.
 Luminance and depth endpoints run from 0 to 1, with feathers from 0
 to 0.5. Color-mask hue runs from 0 to 360 degrees, width from 0 to
 180 degrees, hue feather from 0 to 90 degrees, chroma from 0 to 0.2,
@@ -487,14 +492,15 @@ the writer leaves them out. Frame-only geometry, retouch, learned
 denoising, and frame metadata are not preset controls.
 
 A quick-brush association may be carried with a mask.
-`masking_brush.id` identifies the brush; `radius`, `feather`, `flow`,
-and `op` hold its next-stroke settings. They do not change strokes
+`masking_brush.id` identifies the brush; `radius`, `feather`, `flow`
+(Opacity), `dab_flow` (Flow, default `1`), and `op` hold its
+next-stroke settings. They do not change strokes
 already recorded in the mask.
 
 | Object | Fields |
 |---|---|
 | `adjustments[]` | `enabled`, `id`, `look`, `mask`, `masking_brush`, `name`, `opacity` |
-| `adjustments[].masking_brush` | `feather`, `flow`, `id`, `op`, `radius` |
+| `adjustments[].masking_brush` | `dab_flow`, `feather`, `flow`, `id`, `op`, `radius` |
 | `adjustments[].look` | `color`, `curves`, `detail`, `grading`, `grain`, `light`, `mixer`, `tint`, `white_balance` |
 | `adjustments[].look.color` | `enabled`, `saturation`, `vibrance` |
 | `adjustments[].look.curves` | `blue`, `blue_yellow`, `enabled`, `green`, `parametric`, `red`, `red_green`, `rgb` |
@@ -517,7 +523,7 @@ already recorded in the mask.
 | `adjustments[].mask.components[]` | `enabled`, `invert`, `mode`, `shape` |
 | `adjustments[].mask.components[].shape{background}` | `kind` |
 | `adjustments[].mask.components[].shape{brush}` | `kind`, `strokes` |
-| `adjustments[].mask.components[].shape{brush}.strokes[]` | `feather`, `flow`, `op`, `points`, `radius` |
+| `adjustments[].mask.components[].shape{brush}.strokes[]` | `dab_flow`, `feather`, `flow`, `op`, `points`, `radius` |
 | `adjustments[].mask.components[].shape{color}` | `chroma`, `chroma_feather`, `hue`, `hue_feather`, `kind`, `width` |
 | `adjustments[].mask.components[].shape{depth}` | `far`, `far_feather`, `kind`, `near`, `near_feather` |
 | `adjustments[].mask.components[].shape{landscape}` | `group`, `kind` |

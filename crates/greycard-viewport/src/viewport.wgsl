@@ -1570,6 +1570,17 @@ fn mask_at(l: Local, uv: vec2<f32>, sample: vec3<f32>) -> f32 {
     var acc = 0.0;
     for (var i = 0u; i < l.shapes_count; i = i + 1u) {
         let sh = shapes[l.shapes_start + i];
+        if (sh.kind == 8u) {
+            let v = uv.y / sh.b.x;
+            var value = 1.0;
+            for (var j = 0u; j < u32(sh.a.x); j = j + 1u) {
+                let slope = raster_at(sh.wide, sh.layer + 1u + 2u * j, sh.b.yz, uv.x, v);
+                let bias = raster_at(sh.wide, sh.layer + 2u + 2u * j, sh.b.yz, uv.x, v);
+                value = min(value, slope * acc + bias);
+            }
+            acc = clamp(value, 0.0, 1.0);
+            continue;
+        }
         if (sh.kind == 6u) {
             // Its paint adds and its cut takes away, as `Mask::at_cut`.
             let v = uv.y / sh.b.x;

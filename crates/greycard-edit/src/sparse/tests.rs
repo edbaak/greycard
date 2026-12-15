@@ -690,6 +690,9 @@ fn a_state_written_again_is_made_again_only_when_it_changed() {
 /// not an object written in a state.
 pub(super) const SHAPES: &str = "\
 brush.rs: done: Vec<Stroke>,
+brush.rs: flow_cover: Option<StrokeCoverage>,
+brush.rs: flow_map: Option<FlowRaster>,
+brush.rs: lines: Vec<Vec<[f32; 2]>>,
 brush.rs: pub points: Vec<Pos>,
 camera.rs: #[serde(default, from = \"Read\")] pub struct Camera
 camera.rs: enum Row: struct variant Heading

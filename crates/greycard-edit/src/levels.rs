@@ -123,6 +123,21 @@ pub const LEVELS: &[Level] = &[
         name: "adjustments.masking_brush",
         holds: |e| e.adjustments.iter().any(|a| a.quick_brush.is_some()),
     },
+    Level {
+        level: 22,
+        name: "brush.dab_flow",
+        holds: |e| {
+            e.adjustments.iter().any(|a| {
+                a.quick_brush.as_ref().is_some_and(|b| b.dab_flow != 1.0)
+                    || a.mask.components.iter().any(|c| match &c.shape {
+                        crate::mask::Shape::Brush { strokes } => {
+                            strokes.iter().any(|s| s.dab_flow.is_some())
+                        }
+                        _ => false,
+                    })
+            })
+        },
+    },
 ];
 
 /// A level a field outside every state holds: the meta, a line's
@@ -214,6 +229,37 @@ pub fn write_floor<'a>(edits: impl IntoIterator<Item = &'a Edit>) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flow_strokes_and_quick_brush_settings_raise_the_floor() {
+        use crate::brush::{QuickBrush, Stroke};
+        use crate::mask::{Component, Shape};
+        let mut edit = Edit::default();
+        let mut adjustment = crate::Adjustment::default();
+        adjustment.mask.components.push(Component {
+            shape: Shape::Brush {
+                strokes: vec![Stroke {
+                    dab_flow: Some(1.0),
+                    ..Stroke::default()
+                }],
+            },
+            ..Component::default()
+        });
+        edit.adjustments.push(adjustment);
+        assert_eq!(write_floor([&edit]), 22);
+        let Shape::Brush { strokes } = &mut edit.adjustments[0].mask.components[0].shape else {
+            unreachable!();
+        };
+        strokes[0].dab_flow = None;
+        assert_eq!(write_floor([&edit]), VERSION);
+        edit.adjustments[0].quick_brush = Some(QuickBrush {
+            dab_flow: 0.1,
+            ..QuickBrush::default()
+        });
+        assert_eq!(write_floor([&edit]), 22);
+        edit.adjustments[0].quick_brush.as_mut().unwrap().dab_flow = 1.0;
+        assert_eq!(write_floor([&edit]), 21);
+    }
 
     /// The levels run strictly up from the schema's next, by one, so
     /// none is ever skipped or given twice, and the highest is known.

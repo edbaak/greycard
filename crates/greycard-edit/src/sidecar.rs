@@ -3130,6 +3130,7 @@ mod before_versions {
             radius: 0.031,
             feather: 0.5,
             flow: 1.0,
+            dab_flow: None,
             op,
         };
         let pick = |x, positive| Pick {

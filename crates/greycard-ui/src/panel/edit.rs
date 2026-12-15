@@ -848,6 +848,7 @@ pub(crate) fn read_edit(app: &App, base: &Edit, target: Option<usize>) -> Edit {
             brush.radius = app.get_brush_size().clamp(0.002, 0.5);
             brush.feather = app.get_brush_feather().clamp(0.0, 1.0);
             brush.flow = app.get_brush_flow().clamp(0.0, 1.0);
+            brush.dab_flow = app.get_brush_dab_flow().clamp(0.01, 1.0);
             brush.op = greycard_edit::brush::Op::from_name(app.get_brush_op().as_str())
                 .unwrap_or_default();
         }
