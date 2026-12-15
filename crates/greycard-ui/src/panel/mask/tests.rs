@@ -117,7 +117,8 @@ fn quick_brush_menu_creates_each_new_adjustment() {
     state.borrow_mut().develop.image_size = (400, 300);
     app.set_panel_tab("Masks".into());
 
-    let cases: [(&str, fn(&mut Look)); 10] = [
+    type BrushCase = (&'static str, fn(&mut Look));
+    let cases: [BrushCase; 10] = [
         ("Exposure (-)", |look| look.light.exposure = -1.0),
         ("Exposure (+)", |look| look.light.exposure = 1.0),
         ("Highlights (-)", |look| look.light.tone.highlights = -2.0),
