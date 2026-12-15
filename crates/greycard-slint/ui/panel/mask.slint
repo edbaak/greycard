@@ -414,6 +414,7 @@ export component AdjustmentsSection inherits Section {
     in-out property <float> brush-feather;
     in-out property <float> brush-flow;
     in-out property <float> brush-dab-flow;
+    in property <float> brush-dab-flow-default: 1;
     in-out property <string> brush-op;
     in-out property <string> shape-mode;
     callback add-shape(string, string);
@@ -1111,7 +1112,7 @@ export component AdjustmentsSection inherits Section {
                     label: @tr("Flow");
                     minimum: 0.01;
                     maximum: 1;
-                    default: 1;
+                    default: root.brush-dab-flow-default;
                     step: 0.01;
                     steps: Steps.percent;
                     value <=> root.brush-dab-flow;

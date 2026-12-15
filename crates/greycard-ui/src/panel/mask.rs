@@ -34,6 +34,7 @@ const BRIGHTEN_BRUSH: &str = "midtones-plus";
 const QUICK_BRUSH_SIZE: f32 = 0.05;
 const QUICK_BRUSH_FEATHER: f32 = 0.5;
 const QUICK_BRUSH_OPACITY: f32 = 1.0;
+const QUICK_BRUSH_FLOW: f32 = 0.03;
 const QUICK_BRUSH_OPERATION: Op = Op::Add;
 const QUICK_BRUSH_MIDTONES_MINUS: f32 = -2.0;
 const QUICK_BRUSH_MIDTONES_PLUS: f32 = 2.0;
@@ -54,6 +55,11 @@ pub(crate) fn discard_empty_brush(edit: &mut Edit) -> Option<usize> {
 
 /// Put a named brush's next-stroke settings back on the panel.
 pub(crate) fn show_brush(app: &App, brush: &QuickBrush) {
+    if !app.get_quick_brush_active() {
+        app.set_ordinary_brush_dab_flow(app.get_brush_dab_flow());
+    }
+    app.set_quick_brush_active(true);
+    app.set_brush_dab_flow_default(QUICK_BRUSH_FLOW);
     app.set_brush_restoring(true);
     app.set_brush_size(brush.radius);
     app.set_brush_feather(brush.feather);
@@ -61,6 +67,14 @@ pub(crate) fn show_brush(app: &App, brush: &QuickBrush) {
     app.set_brush_dab_flow(brush.dab_flow);
     app.set_brush_op(brush.op.name().into());
     app.set_brush_restoring(false);
+}
+
+fn show_ordinary_brush(app: &App) {
+    if app.get_quick_brush_active() {
+        app.set_quick_brush_active(false);
+        app.set_brush_dab_flow_default(1.0);
+        app.set_brush_dab_flow(app.get_ordinary_brush_dab_flow());
+    }
 }
 
 /// The ellipse a round shape's two radii make as the view shows them:
@@ -798,6 +812,10 @@ pub(crate) fn bake_locals(
                         return None;
                     };
                     live.insert((a.id, i));
+                    // The view can draw before the picture's size is known.
+                    if aspect == 0.0 {
+                        return None;
+                    }
                     let raster = rasters
                         .entry((a.id, i))
                         .and_modify(|r| {
@@ -1975,7 +1993,7 @@ fn activate_quick_brush(app: &App, state: &Shared, id: &str) {
         radius: QUICK_BRUSH_SIZE,
         feather: QUICK_BRUSH_FEATHER,
         flow: QUICK_BRUSH_OPACITY,
-        dab_flow: 1.0,
+        dab_flow: QUICK_BRUSH_FLOW,
         op: QUICK_BRUSH_OPERATION,
         fresh: true,
     };
@@ -2107,6 +2125,8 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                 app.invoke_add_shape("Brush".into(), "Add".into());
                 app.set_show_mask(false);
                 app.invoke_show_mask_toggled();
+            } else {
+                show_ordinary_brush(&app);
             }
             app.window().request_redraw();
         });
@@ -2145,6 +2165,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                 if st.develop.target.is_some() {
                     let edit = read_edit(&app, &st.develop.edit, st.develop.target);
                     st.develop.edit = edit;
+                    show_ordinary_brush(&app);
                     if discard_empty_brush(&mut st.develop.edit).is_some() {
                         st.develop.fresh_mask = None;
                     }
@@ -2199,6 +2220,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             }
             let edit = read_edit(&app, &st.develop.edit, st.develop.target);
             st.develop.edit = edit;
+            show_ordinary_brush(&app);
             if discard_empty_brush(&mut st.develop.edit).is_some() {
                 st.develop.fresh_mask = None;
             }
@@ -2246,6 +2268,16 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             let Some(index) = st.develop.target else {
                 return;
             };
+            if kind == "Brush"
+                && st
+                    .develop
+                    .edit
+                    .adjustments
+                    .get(index)
+                    .is_some_and(|a| a.quick_brush.is_none())
+            {
+                show_ordinary_brush(&app);
+            }
             offer_again(&mut st, kind.as_str());
             if app.get_placing() == kind && app.get_placing_into() {
                 st.develop.placing = None;
