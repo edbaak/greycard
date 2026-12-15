@@ -1807,9 +1807,10 @@ fn arm_range_pick(app: &App, state: &Shared, kind: &str) {
 /// mask is on. Its weight is the one the view already computes for
 /// every mask, so a hover asks for no develop.
 pub(crate) fn shown_mask(app: &App, target: Option<usize>) -> Option<usize> {
-    let lit = usize::try_from(app.get_mask_lit())
-        .ok()
-        .filter(|_| app.get_panel_tab() == "Masks");
+    let lit = usize::try_from(app.get_mask_lit()).ok().filter(|_| {
+        app.get_panel_tab() == "Masks"
+            || (app.get_combined_masks() && app.get_panel_tab() == "Develop")
+    });
     lit.or(target.filter(|_| app.get_show_mask()))
 }
 
@@ -2081,6 +2082,9 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                 return;
             };
             let mut st = state.borrow_mut();
+            if app.get_combined_masks() && app.get_panel_tab() == "Develop" {
+                depth_offered_now(&mut st, &app);
+            }
             // A brush, an object or a sky left in hand keeps taking
             // strokes and picks into the mask it was armed for
             // (`placing.index`), not whichever this switches to: put
@@ -2210,6 +2214,9 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                 return;
             };
             let mut st = state.borrow_mut();
+            if app.get_combined_masks() && app.get_panel_tab() == "Develop" {
+                depth_offered_now(&mut st, &app);
+            }
             let mut without_empty = st.develop.edit.clone();
             discard_empty_brush(&mut without_empty);
             if without_empty.adjustments.len() >= MAX_LOCALS {

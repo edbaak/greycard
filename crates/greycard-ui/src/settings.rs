@@ -105,6 +105,8 @@ pub struct Settings {
     /// others of its tab. Off by default. Written as the switch is
     /// flipped.
     pub one_section: bool,
+    /// Show global and mask adjustments together in the Develop panel.
+    pub combined_masks: bool,
     /// Whether the panels' arrows, shown or put away, show only under
     /// the pointer, as all three do once everything is away. Off by
     /// default.
@@ -898,6 +900,7 @@ impl Default for Settings {
             section_orders: Default::default(),
             shares: Default::default(),
             one_section: false,
+            combined_masks: false,
             quiet_arrows: false,
             grid_cell: crate::grid::CELL,
             grid_wheel: true,
@@ -1520,6 +1523,7 @@ mod tests {
             section_orders: Default::default(),
             shares: [("presets".to_string(), 1.5), ("history".to_string(), 0.5)].into(),
             one_section: true,
+            combined_masks: true,
             quiet_arrows: true,
             grid_cell: 256.0,
             grid_wheel: false,

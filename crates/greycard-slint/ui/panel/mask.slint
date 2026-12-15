@@ -158,6 +158,8 @@ export component AdjustmentsList inherits Section {
                 for name[i] in root.adjustment-names: mask-item := Rectangle {
                     accessible-role: button;
                     accessible-label: name;
+                    accessible-checkable: true;
+                    accessible-checked: on;
                     // Its key, for automation: its place, 0 Global.
                     accessible-id: i;
                     // A press while a menu is up is nothing, as a
@@ -453,9 +455,10 @@ export component AdjustmentsSection inherits Section {
     // Set by New mask: the new mask's name takes the keys, so a name
     // can be typed at once. Let go once taken.
     in-out property <bool> name-wanted: false;
+    in property <bool> show-owner: true;
 
     title: @tr("MASK");
-    owner: root.adjustment-names[root.target];
+    owner: root.show-owner ? root.adjustment-names[root.target] : "";
     icon: @image-url("../icons/layers.svg");
     collapsed <=> root.collapsed-mask;
     if root.target > 0: VerticalLayout {

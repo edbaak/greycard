@@ -1151,6 +1151,8 @@ pub(crate) fn show_edit(st: &State, edit: &Edit, app: &App, target: Option<usize
     // A chosen adjustment is edited on the Masks tab.
     if target.is_some() {
         app.set_panel_tab("Masks".into());
+    } else if app.get_combined_masks() && app.get_panel_tab() == "Masks" {
+        app.set_panel_tab("Develop".into());
     }
     app.set_adjustment_on(ModelRc::new(VecModel::from(
         edit.adjustments

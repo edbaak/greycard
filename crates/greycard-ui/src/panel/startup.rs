@@ -637,6 +637,7 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
     crate::panel::crop::overlay::show(&app, &remembered);
     crate::panel::crop::show_aspects(&app, &remembered.crop_saved_aspects);
     app.set_one_section(remembered.one_section);
+    app.set_combined_masks(remembered.combined_masks);
     app.set_quiet_arrows(remembered.quiet_arrows);
     app.set_filter_bar(remembered.filter_bar);
     let (text_open, attribute_open, metadata_open) =
@@ -2765,6 +2766,7 @@ fn merged(
         folder_tree_subfolders,
         profiles_all_cameras,
         one_section,
+        combined_masks,
         quiet_arrows,
         exported,
         edit_in,
@@ -2850,6 +2852,7 @@ fn merged(
     settings.shared.copyright = copyright;
     settings.shared.models_folder = models_folder;
     settings.one_section = one_section;
+    settings.combined_masks = combined_masks;
     settings.quiet_arrows = quiet_arrows;
     settings.exported = exported;
     settings.edit_in = edit_in;
@@ -3165,6 +3168,7 @@ pub(crate) fn remember(app: &App) -> settings::Settings {
         shares: crate::panel::shares::read(app),
         // Written as the switch is flipped; the caller keeps the file's.
         one_section: false,
+        combined_masks: false,
         // Written as the switch is flipped; the caller keeps the file's.
         quiet_arrows: false,
         grid_cell: app.get_grid_cell(),

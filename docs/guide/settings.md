@@ -98,6 +98,12 @@ pane's sections are not touched. Turning it on folds nothing until the
 next section opens. A section you open by its title is scrolled into
 view as the others fold: all of it if it fits, else from its title.
 
+#### Combine Develop and Masks
+
+Off by default. On, the Develop panel shows the mask list above its
+sections. Choose **Global** or a mask there to edit it; the separate
+Masks button is put away. See [Masks](masks.md).
+
 #### Hide panel arrows until hovered
 
 Off by default. Each panel has a small arrow on the edge of the

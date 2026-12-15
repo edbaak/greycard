@@ -5,6 +5,12 @@ a darker sky, a warmer lamp. You build masks on the **Masks** tab.
 Each mask has its own shapes and its own sliders, and the global edit
 on the **Develop** tab stays under all of them.
 
+In **Settings > Interface**, turn on **Combine Develop and Masks** to
+choose **Global** or a mask from the list on the Develop panel instead.
+The sections below edit the chosen row. Turn it off to return to the
+separate Develop and Masks tabs. The instructions below name the
+separate Masks tab; in the combined layout, use the list on Develop.
+
 ## Quick Brushes
 
 A Quick Brush creates a named mask with an adjustment already set, so

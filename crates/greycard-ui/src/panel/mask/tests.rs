@@ -34,6 +34,136 @@ use std::cell::Cell;
 use slint::Model;
 
 #[test]
+fn combined_panel_switches_between_global_and_mask_without_losing_edits() {
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 1000.0));
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    app.set_combined_masks(true);
+    app.invoke_combined_masks_changed();
+    assert_eq!(app.get_panel_tab(), "Develop");
+    assert!(
+        app.get_develop_tools()
+            .iter()
+            .all(|tool| tool.id != "masks")
+    );
+
+    app.set_exposure(0.5);
+    app.invoke_new_mask();
+    assert_eq!(app.get_panel_tab(), "Masks");
+    assert_eq!(app.get_target(), 1);
+    {
+        let st = state.borrow();
+        crate::sidebars::show_tool_dots(&st, &app, &st.develop.edit);
+        let edit = app
+            .get_develop_tools()
+            .iter()
+            .position(|tool| tool.id == "edit")
+            .unwrap();
+        assert_eq!(app.get_develop_tool_dots().row_data(edit), Some(true));
+    }
+    app.set_exposure(-1.0);
+    settle_layout(&app);
+    assert_eq!(
+        crate::testing::keyed(&app, MASK_ROW, 1)
+            .unwrap()
+            .accessible_checked(),
+        Some(true)
+    );
+    let (at, size) = mask_row(&app, 0)[0];
+    click(&app, at.x + size.width / 2.0, at.y + size.height / 2.0);
+    assert_eq!(app.get_panel_tab(), "Develop");
+    assert_eq!(app.get_exposure(), 0.5);
+    assert_eq!(
+        crate::testing::keyed(&app, MASK_ROW, 0)
+            .unwrap()
+            .accessible_checked(),
+        Some(true)
+    );
+
+    settle_layout(&app);
+    app.set_panel_scroll(-100.0);
+    let (at, size) = mask_row(&app, 1)[0];
+    click(&app, at.x + size.width / 2.0, at.y + size.height / 2.0);
+    assert_eq!(app.get_panel_tab(), "Masks");
+    assert_eq!(app.get_panel_scroll(), -100.0);
+    assert_eq!(app.get_exposure(), -1.0);
+    assert_eq!(state.borrow().develop.target, Some(0));
+    app.set_combined_masks(false);
+    app.invoke_combined_masks_changed();
+    assert!(
+        app.get_develop_tools()
+            .iter()
+            .any(|tool| tool.id == "masks")
+    );
+    assert_eq!(app.get_panel_tab(), "Masks");
+    assert_eq!(app.get_exposure(), -1.0);
+}
+
+#[test]
+fn combined_panel_stays_on_global_when_shortcuts_cannot_add_a_mask() {
+    use slint::platform::{Key, WindowEvent};
+
+    let app = window(1);
+    let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    app.set_grid_open(false);
+    app.set_combined_masks(true);
+    app.invoke_combined_masks_changed();
+    for _ in 0..MAX_LOCALS {
+        app.invoke_new_mask();
+    }
+    app.invoke_target_changed(0);
+    crate::testing::press(&app, "m");
+    assert_eq!(app.get_panel_tab(), "Develop");
+    assert_eq!(app.get_target(), 0);
+
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    crate::testing::press(&app, "b");
+    app.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+    app.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    assert_eq!(app.get_panel_tab(), "Develop");
+    assert_eq!(app.get_target(), 0);
+}
+
+#[test]
+fn combined_panel_keeps_the_mask_list_on_global_and_for_quick_brushes() {
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    state.borrow_mut().develop.source_size = (400, 300);
+    state.borrow_mut().develop.image_size = (400, 300);
+    app.set_combined_masks(true);
+    app.invoke_combined_masks_changed();
+    crate::testing::settle(&app);
+    assert!(!mask_row(&app, 0).is_empty());
+
+    app.invoke_select_quick_brush("exposure-minus".into());
+    assert_eq!(app.get_panel_tab(), "Masks");
+    assert_eq!(app.get_placing(), "Brush");
+    assert_eq!(app.get_brush_dab_flow(), 0.03);
+    app.invoke_place_pressed(300.0, 200.0, false);
+    app.invoke_place_released();
+    app.invoke_target_changed(0);
+    crate::testing::settle(&app);
+    assert!(!mask_row(&app, 0).is_empty());
+    assert_eq!(state.borrow().develop.edit.adjustments.len(), 1);
+    app.invoke_select_quick_brush("exposure-minus".into());
+    assert_eq!(app.get_placing(), "Brush");
+    assert_eq!(state.borrow().develop.edit.adjustments.len(), 1);
+}
+
+#[test]
 fn quick_brush_menu_selects_and_reactivates_brushes() {
     use slint::platform::PointerEventButton;
 

@@ -159,6 +159,20 @@ pub(crate) fn show_tool_dots(st: &crate::State, app: &App, edit: &greycard_edit:
         }
         None => Vec::new(),
     };
+    let combined = app.get_combined_masks();
+    let masks_edited = combined
+        && DEVELOP_TOOLS
+            .iter()
+            .zip(&dots)
+            .any(|(tool, dot)| tool.id == "masks" && *dot);
+    let dots: Vec<bool> = DEVELOP_TOOLS
+        .iter()
+        .zip(dots)
+        .filter_map(|(tool, dot)| {
+            (!(combined && tool.id == "masks"))
+                .then_some(dot || (tool.id == "edit" && masks_edited))
+        })
+        .collect();
     use slint::Model;
     if app.get_develop_tool_dots().iter().ne(dots.iter().copied()) {
         app.set_develop_tool_dots(ModelRc::new(VecModel::from(dots)));
@@ -169,7 +183,12 @@ pub(crate) fn show_tool_dots(st: &crate::State, app: &App, edit: &greycard_edit:
 pub(crate) fn show(app: &App) {
     app.set_module_entries(model(MODULES));
     app.set_module_foot(model(MODULE_FOOT));
-    app.set_develop_tools(model(DEVELOP_TOOLS));
+    let tools: Vec<Entry> = DEVELOP_TOOLS
+        .iter()
+        .copied()
+        .filter(|tool| !app.get_combined_masks() || tool.id != "masks")
+        .collect();
+    app.set_develop_tools(model(&tools));
     app.set_develop_tool_foot(model(DEVELOP_TOOL_FOOT));
     app.set_library_tools(model(LIBRARY_TOOLS));
     app.set_cull_tools(model(CULL_TOOLS));
