@@ -4558,7 +4558,7 @@ fn shift_and_the_wheel_feather_the_brush() {
     let feather = || app.get_brush_feather();
     let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
     let slider = || {
-        ElementHandle::find_by_element_id(&app, "AdjustmentsSection::brush-feather-slider")
+        ElementHandle::find_by_element_id(&app, "BrushSettings::brush-feather-slider")
             .next()
             .expect("the Feather slider is on screen")
             .accessible_value()

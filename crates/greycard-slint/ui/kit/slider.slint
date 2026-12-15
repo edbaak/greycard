@@ -215,6 +215,7 @@ export global Steps {
 // other key is the window's, as if nothing had the focus: a rating, a
 // flag, an undo.
 export component EditSlider inherits Rectangle {
+    forward-focus: fs;
     in property <string> label;
     in property <string> text;
     in property <float> minimum: 0;

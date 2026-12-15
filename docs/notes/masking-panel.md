@@ -9,3 +9,10 @@ identifies the target, so section headings need no mask-name prefix.
 The separate Develop and Masks layout remains the default. The
 preference changes the presentation, not a picture's edit or the way
 its masks are rendered.
+
+In the combined layout, a brush's settings open beside the panel,
+from an icon in its shape row, leaving its Add, Subtract, and Erase
+operation in view. Before the first stroke creates the shape row, the
+icon sits beside those operations. The settings are non-modal:
+painting outside them does not require dismissing them. The separate
+layout keeps the settings in the mask section.

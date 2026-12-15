@@ -207,6 +207,12 @@ Pressing the **middle button** during the drag does the same.
 Click **Brush** and paint. While a brush is chosen, the button reads
 **Paint**, and new strokes go into the same brush.
 
+In the combined layout, the **Brush settings** icon beside the chosen
+brush opens Size, Feather, Opacity, and Flow beside the panel. Before
+the first stroke, the icon is beside Add, Subtract, and Erase. You can
+paint while the controls are open; close them with the icon, the cross,
+or **Esc**. In the separate layout the controls stay in the Masks tab.
+
 | Setting | Does |
 |---|---|
 | **Size** | the brush's radius, as a share of the picture's width; the scroll wheel changes it too, one step a click, and a touchpad scroll by as many steps as the same distance on a wheel |

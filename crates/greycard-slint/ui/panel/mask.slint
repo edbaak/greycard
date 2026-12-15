@@ -6,6 +6,7 @@
 
 import { Theme, LabelColumn } from "../theme.slint";
 import { Tips, TipArea, Section, EditSlider, Steps, Toggle, PanelButton, Segmented, Typing, ScrollPane, ButtonKeys, TextField, MaskModels } from "../controls.slint";
+import { IconButton } from "../kit/mod.slint";
 
 // The list: Global, then each mask with its switch, the chosen one
 // with its bin; then New mask. It never scrolls with the sections
@@ -356,6 +357,66 @@ export component AdjustmentsList inherits Section {
     }
 }
 
+export component BrushSettings inherits VerticalLayout {
+    forward-focus: brush-size-slider;
+    in-out property <float> brush-size;
+    in-out property <float> brush-feather;
+    in-out property <float> brush-flow;
+    in-out property <float> brush-dab-flow;
+    in property <float> brush-dab-flow-default: 1;
+
+    spacing: Theme.space-2;
+    brush-size-slider := EditSlider {
+        label: @tr("Size");
+        minimum: 0.002;
+        maximum: 0.5;
+        default: 0.05;
+        step: 0.001;
+        steps: Steps.thousandths;
+        value <=> root.brush-size;
+        scale: 100;
+        text: round(root.brush-size * 1000) / 10 + "%";
+        changed(v) => { }
+    }
+    brush-feather-slider := EditSlider {
+        label: @tr("Feather");
+        minimum: 0;
+        maximum: 1;
+        default: 0.5;
+        step: 0.01;
+        steps: Steps.percent;
+        value <=> root.brush-feather;
+        scale: 100;
+        text: round(root.brush-feather * 100) + "%";
+        changed(v) => { }
+    }
+    brush-opacity-slider := EditSlider {
+        // Brush: the slider
+        label: @tr("Opacity");
+        minimum: 0;
+        maximum: 1;
+        default: 1;
+        step: 0.01;
+        steps: Steps.percent;
+        value <=> root.brush-flow;
+        scale: 100;
+        text: round(root.brush-flow * 100) + "%";
+        changed(v) => { }
+    }
+    brush-dab-flow-slider := EditSlider {
+        label: @tr("Flow");
+        minimum: 0.01;
+        maximum: 1;
+        default: root.brush-dab-flow-default;
+        step: 0.01;
+        steps: Steps.percent;
+        value <=> root.brush-dab-flow;
+        scale: 100;
+        text: round(root.brush-dab-flow * 100) + "%";
+        changed(v) => { }
+    }
+}
+
 // The chosen mask: its name and its own switches, one block: then its
 // shapes as a list under it, each a row that says its kind, has its
 // own invert and reaches its settings by being chosen; then, once,
@@ -456,6 +517,9 @@ export component AdjustmentsSection inherits Section {
     // can be typed at once. Let go once taken.
     in-out property <bool> name-wanted: false;
     in property <bool> show-owner: true;
+    in property <bool> combined-masks: false;
+    in property <bool> brush-settings-open: false;
+    callback brush-settings-asked(length);
 
     title: @tr("MASK");
     owner: root.show-owner ? root.adjustment-names[root.target] : "";
@@ -663,6 +727,13 @@ export component AdjustmentsSection inherits Section {
                                     mouse-cursor: MouseCursor.pointer;
                                     clicked => { root.retry-shape(i); }
                                 }
+                            }
+                            if root.combined-masks && on && root.component-kind == "Brush" && root.placing == "Brush": brush-settings-button := IconButton {
+                                icon: @image-url("../icons/sliders-horizontal.svg");
+                                label: @tr("Brush settings");
+                                focusable: true;
+                                quiet: !root.brush-settings-open;
+                                clicked => { root.brush-settings-asked(self.absolute-position.y); }
                             }
                             // The shape's own invert, beside it here
                             // rather than only in the card below for
@@ -1074,64 +1145,32 @@ export component AdjustmentsSection inherits Section {
             // shape's own settings while a brush is chosen.
             if root.placing == "Brush": VerticalLayout {
                 spacing: Theme.space-2;
-                brush-size-slider := EditSlider {
-                    label: @tr("Size");
-                    minimum: 0.002;
-                    maximum: 0.5;
-                    default: 0.05;
-                    step: 0.001;
-                    steps: Steps.thousandths;
-                    value <=> root.brush-size;
-                    scale: 100;
-                    text: round(root.brush-size * 1000) / 10 + "%";
-                    changed(v) => { }
+                if !root.combined-masks: BrushSettings {
+                    brush-size <=> root.brush-size;
+                    brush-feather <=> root.brush-feather;
+                    brush-flow <=> root.brush-flow;
+                    brush-dab-flow <=> root.brush-dab-flow;
+                    brush-dab-flow-default: root.brush-dab-flow-default;
                 }
-                brush-feather-slider := EditSlider {
-                    label: @tr("Feather");
-                    minimum: 0;
-                    maximum: 1;
-                    default: 0.5;
-                    step: 0.01;
-                    steps: Steps.percent;
-                    value <=> root.brush-feather;
-                    scale: 100;
-                    text: round(root.brush-feather * 100) + "%";
-                    changed(v) => { }
-                }
-                brush-opacity-slider := EditSlider {
-                    // Brush: the slider
-                    label: @tr("Opacity");
-                    minimum: 0;
-                    maximum: 1;
-                    default: 1;
-                    step: 0.01;
-                    steps: Steps.percent;
-                    value <=> root.brush-flow;
-                    scale: 100;
-                    text: round(root.brush-flow * 100) + "%";
-                    changed(v) => { }
-                }
-                brush-dab-flow-slider := EditSlider {
-                    label: @tr("Flow");
-                    minimum: 0.01;
-                    maximum: 1;
-                    default: root.brush-dab-flow-default;
-                    step: 0.01;
-                    steps: Steps.percent;
-                    value <=> root.brush-dab-flow;
-                    scale: 100;
-                    text: round(root.brush-dab-flow * 100) + "%";
-                    changed(v) => { }
-                }
-                Segmented {
-                    // The panel's Tab is the window's: no stop here.
-                    tab-stop: false;
-                    name: @tr("Brush");
-                    options: ["Add", "Subtract", "Erase"];
-                    // Brush: what a stroke does
-                    labels: [@tr("Add"), @tr("Subtract"), @tr("Erase")];
-                    icon: @image-url("../icons/brush.svg");
-                    current <=> root.brush-op;
+                HorizontalLayout {
+                    spacing: Theme.space-2;
+                    Segmented {
+                        // The panel's Tab is the window's: no stop here.
+                        tab-stop: false;
+                        name: @tr("Brush");
+                        options: ["Add", "Subtract", "Erase"];
+                        // Brush: what a stroke does
+                        labels: [@tr("Add"), @tr("Subtract"), @tr("Erase")];
+                        icon: @image-url("../icons/brush.svg");
+                        current <=> root.brush-op;
+                    }
+                    if root.combined-masks && root.component-kind != "Brush": brush-settings-pending-button := IconButton {
+                        icon: @image-url("../icons/sliders-horizontal.svg");
+                        label: @tr("Brush settings");
+                        focusable: true;
+                        quiet: !root.brush-settings-open;
+                        clicked => { root.brush-settings-asked(self.absolute-position.y); }
+                    }
                 }
             }
             // Add a shape: the row it joins as, then its kind. Under

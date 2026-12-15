@@ -33,6 +33,172 @@ use std::cell::Cell;
 
 use slint::Model;
 
+fn click_brush_settings(app: &App) {
+    let id = if crate::testing::count_id(app, "AdjustmentsSection::brush-settings-button") > 0 {
+        "AdjustmentsSection::brush-settings-button"
+    } else {
+        "AdjustmentsSection::brush-settings-pending-button"
+    };
+    crate::testing::click_id(app, id);
+}
+
+#[test]
+fn combined_brush_settings_are_non_modal_and_escape_keeps_the_brush() {
+    use i_slint_backend_testing::ElementHandle;
+    use slint::platform::Key;
+
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 1000.0));
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    {
+        let mut st = state.borrow_mut();
+        st.develop.source_size = (400, 300);
+        st.develop.image_size = (400, 300);
+        st.develop.zoom = 1.0;
+    }
+    app.set_combined_masks(true);
+    app.invoke_combined_masks_changed();
+    app.invoke_select_quick_brush("exposure-minus".into());
+    settle_layout(&app);
+    assert_eq!(
+        crate::testing::count_id(&app, "BrushSettings::brush-dab-flow-slider"),
+        0
+    );
+    assert_eq!(
+        crate::testing::count_id(&app, "AdjustmentsSection::brush-settings-pending-button"),
+        1
+    );
+    click_brush_settings(&app);
+    assert!(app.get_brush_settings_open());
+    crate::testing::settle(&app);
+    let size_before = app.get_brush_size();
+    crate::testing::press(&app, Key::RightArrow);
+    assert!(app.get_brush_size() > size_before);
+
+    let slider = ElementHandle::find_by_element_id(&app, "BrushSettings::brush-dab-flow-slider")
+        .next()
+        .expect("Flow in the popover");
+    let (at, size) = crate::testing::bounds_of(&slider);
+    click(&app, at.x + 8.0, at.y + size.height / 2.0);
+    crate::testing::press(&app, Key::RightArrow);
+    assert!(app.get_brush_dab_flow() > 0.03);
+    click(&app, at.x + size.width - 8.0, at.y + size.height / 2.0);
+    assert!(app.global::<crate::Typing>().get_editing());
+    crate::testing::press(&app, Key::Escape);
+    assert!(!app.global::<crate::Typing>().get_editing());
+    assert!(app.get_brush_settings_open());
+    crate::testing::press(&app, Key::Escape);
+    assert!(!app.get_brush_settings_open());
+    assert_eq!(app.get_placing(), "Brush");
+
+    click_brush_settings(&app);
+    assert!(app.get_brush_settings_open());
+    let base = ElementHandle::find_by_element_type_name(&app, "Viewport")
+        .next()
+        .expect("the viewport")
+        .absolute_position();
+    let point = shown_at(&app, &state, base, 0.1, 0.5);
+    let card = ElementHandle::find_by_element_id(&app, "App::brush-settings-card")
+        .next()
+        .expect("the brush settings card");
+    let (card_at, card_size) = crate::testing::bounds_of(&card);
+    assert!(
+        point.0 < card_at.x
+            || point.0 >= card_at.x + card_size.width
+            || point.1 < card_at.y
+            || point.1 >= card_at.y + card_size.height,
+        "picture point {point:?} is in the card at {card_at:?} {card_size:?}"
+    );
+    click(&app, point.0, point.1);
+    assert!(app.get_brush_settings_open());
+    let st = state.borrow();
+    let Shape::Brush { strokes } = &st.develop.edit.adjustments[0].mask.components[0].shape else {
+        panic!("the Quick Brush shape");
+    };
+    assert_eq!(
+        strokes.len(),
+        1,
+        "painting passes through outside the popover"
+    );
+    assert_eq!(strokes[0].dab_flow, Some(app.get_brush_dab_flow()));
+    drop(st);
+    crate::testing::settle(&app);
+    assert_eq!(
+        crate::testing::count_id(&app, "AdjustmentsSection::brush-settings-pending-button"),
+        0
+    );
+    let (settings_at, settings_size) =
+        crate::testing::by_id(&app, "AdjustmentsSection::brush-settings-button");
+    let (invert_at, _) = crate::testing::by_id(&app, "AdjustmentsSection::invert-button");
+    assert!(settings_at.x + settings_size.width <= invert_at.x);
+    assert!((settings_at.y - invert_at.y).abs() < 1.0);
+    crate::testing::press(&app, Key::Escape);
+    assert!(!app.get_brush_settings_open());
+    assert_eq!(app.get_placing(), "Brush");
+    click_brush_settings(&app);
+    assert!(app.get_brush_settings_open());
+}
+
+#[test]
+fn brush_settings_follow_the_active_brush_and_leave_the_legacy_layout_unchanged() {
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 1000.0));
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    state.borrow_mut().develop.source_size = (400, 300);
+    state.borrow_mut().develop.image_size = (400, 300);
+    app.set_combined_masks(true);
+    app.invoke_combined_masks_changed();
+    app.invoke_new_mask();
+    app.invoke_add_shape("Brush".into(), "Add".into());
+    settle_layout(&app);
+    click_brush_settings(&app);
+    assert!(app.get_brush_settings_open());
+    assert_eq!(app.get_brush_dab_flow(), 1.0);
+    click_brush_settings(&app);
+    assert!(!app.get_brush_settings_open());
+    click_brush_settings(&app);
+    crate::testing::settle(&app);
+    let close = i_slint_backend_testing::ElementHandle::find_by_element_id(
+        &app,
+        "App::brush-settings-close",
+    )
+    .next()
+    .expect("the popover close button");
+    let (at, size) = crate::testing::bounds_of(&close);
+    click(&app, at.x + size.width / 2.0, at.y + size.height / 2.0);
+    assert!(!app.get_brush_settings_open());
+    click_brush_settings(&app);
+    app.invoke_target_changed(0);
+    crate::testing::settle(&app);
+    assert!(!app.get_brush_settings_open());
+
+    app.invoke_target_changed(1);
+    app.invoke_add_shape("Brush".into(), "Add".into());
+    settle_layout(&app);
+    click_brush_settings(&app);
+    assert!(app.get_brush_settings_open());
+    app.set_combined_masks(false);
+    app.invoke_combined_masks_changed();
+    crate::testing::settle(&app);
+    assert!(!app.get_brush_settings_open());
+    assert_eq!(
+        crate::testing::count_id(&app, "AdjustmentsSection::brush-settings-button"),
+        0
+    );
+    assert_eq!(
+        crate::testing::count_id(&app, "AdjustmentsSection::brush-settings-pending-button"),
+        0
+    );
+    assert_eq!(
+        crate::testing::count_id(&app, "BrushSettings::brush-dab-flow-slider"),
+        1
+    );
+}
+
 #[test]
 fn combined_panel_switches_between_global_and_mask_without_losing_edits() {
     let app = window(1);
@@ -364,7 +530,7 @@ fn ordinary_and_quick_brushes_keep_separate_flow_settings() {
         slint::platform::update_timers_and_animations();
         i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(600));
         slint::platform::update_timers_and_animations();
-        let (at, size) = crate::testing::by_id(&app, "AdjustmentsSection::brush-dab-flow-slider");
+        let (at, size) = crate::testing::by_id(&app, "BrushSettings::brush-dab-flow-slider");
         click(&app, at.x + 30.0, at.y + size.height / 2.0);
         click(&app, at.x + 30.0, at.y + size.height / 2.0);
     };

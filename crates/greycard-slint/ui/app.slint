@@ -16,7 +16,7 @@ export { Typing, TypedNumber, SliderKeys, SliderHold, ButtonKeys, Names, Lists, 
 import { CacheLine, GridHead, GridPlace, StripPlace, StripSpan, LightroomRoot, ReportLine, Pt, ScopeMark, WheelPoint, WheelGuide, Thumb, ThumbCell, MaskBox, MaskPick, PersonBox, CompareTile, FacetChip, RootChip, CollectionChip, CollectionChoice, CollectionHeld, SortMenu, RecentFolder, FolderRow, FolderTile, HistoryRow, SectionResets, LookRow, ProfileRow, MatchGroup, CarryRow, PresetRow, KeyRow, BindRow, ModelLine, KeywordChip, Fact, Renamed, PathLine, PartLine, FrameTexts, FrameMarks, QueueRow, Panes, TabPanes, SidebarEntry, JobRow } from "structs.slint";
 import { CullSection } from "panel/cull.slint";
 import { BesidePane } from "panel/beside.slint";
-import { AdjustmentsList, AdjustmentsSection } from "panel/mask.slint";
+import { AdjustmentsList, AdjustmentsSection, BrushSettings } from "panel/mask.slint";
 import { CameraSection, LookSection } from "panel/assets.slint";
 import { PresetsSection, PresetWords } from "panel/presets.slint";
 export { PresetWords }
@@ -429,7 +429,7 @@ export component App inherits Window {
     /// The frames the strip shows now, first and last, so their
     /// pictures are made before the rest of the folder's.
     callback strip-range(int, int);
-    changed selected => { root.strip-reveal(); root.grid-reveal(); root.handles-down = false; }
+    changed selected => { root.strip-reveal(); root.grid-reveal(); root.handles-down = false; root.brush-settings-open = false; }
     /// Scroll the strip the least that brings the selected frame into
     /// view, leaving the padding beside it. Called when the selection
     /// moves and when the strip is first laid out or refilled.
@@ -1653,7 +1653,7 @@ export component App inherits Window {
         Typing.close-all();
         root.look-list-gone();
     }
-    changed target => { Typing.close-all(); root.handles-down = false; }
+    changed target => { Typing.close-all(); root.handles-down = false; root.brush-settings-open = false; }
     changed curve-mode => { Typing.close-all(); }
     changed culling => { Typing.close-all(); }
     callback tab-changed(string);
@@ -2032,6 +2032,14 @@ export component App inherits Window {
         }
     }
     callback brush-settings-changed();
+    in-out property <bool> brush-settings-open: false;
+    property <bool> brush-settings-esc-held: false;
+    property <length> brush-settings-y;
+    property <bool> brush-settings-available: root.combined-masks && root.placing == "Brush"
+        && root.target > 0 && root.shown-tab == "Masks" && !root.grid-open && !root.right-hidden;
+    changed brush-settings-available => {
+        if (!root.brush-settings-available) { root.brush-settings-open = false; }
+    }
     callback darken-quick-brush();
     callback brighten-quick-brush();
     callback select-quick-brush(string);
@@ -4029,6 +4037,16 @@ export component App inherits Window {
             if (chord == "Esc" && root.archive-rejects-open) { root.archive-rejects-answered(0); return accept; }
             if (chord == "Esc" && root.match-open && !root.match-running) { root.match-close(); return accept; }
             if (chord == "Esc" && root.sync-open) { root.sync-open = false; return accept; }
+            if (chord == "Esc" && e.repeat && root.brush-settings-esc-held) { return accept; }
+            if (!e.repeat) { root.brush-settings-esc-held = false; }
+            if (chord == "Esc" && root.brush-settings-open && !root.sheet-open()) {
+                if (!e.repeat) {
+                    root.brush-settings-esc-held = true;
+                    root.brush-settings-open = false;
+                    keys.focus();
+                }
+                return accept;
+            }
             if (chord == "Esc" && (root.placing != "" || root.picking != "")) { root.stop-placing(); return accept; }
             // A preset's removal asked and not answered: Esc is its
             // Cancel.
@@ -5236,6 +5254,12 @@ export component App inherits Window {
                                 }
                                 if section == "mask" && root.shown-tab == "Masks" && root.target > 0: mask-section := AdjustmentsSection {
                                     show-owner: !root.combined-masks;
+                                    combined-masks: root.combined-masks;
+                                    brush-settings-open: root.brush-settings-open;
+                                    brush-settings-asked(y) => {
+                                        root.brush-settings-y = y;
+                                        root.brush-settings-open = !root.brush-settings-open;
+                                    }
                                     shape-lit <=> root.shape-lit;
                                     shape-lit-changed => { root.lit-changed(); }
                                     reorderable: develop-stack.movable;
@@ -7272,6 +7296,60 @@ export component App inherits Window {
         dots: root.fold-view == "develop" ? root.develop-tool-dots : [];
         lit: root.tool-lit;
         chosen(id) => { root.tool-chosen(id); keys.focus(); }
+    }
+    if root.brush-settings-open && root.brush-settings-available: brush-settings-card := Rectangle {
+        width: min(340px, root.width - 2 * Theme.space-2);
+        height: brush-settings-layout.preferred-height;
+        x: max(Theme.space-2, root.width - root.edge-r - root.right-w - self.width - Theme.space-2);
+        y: clamp(root.brush-settings-y, root.top-h + Theme.space-2,
+            max(root.top-h + Theme.space-2, root.height - root.strip-h - self.height - Theme.space-2));
+        background: Theme.raised;
+        border-color: Theme.border-strong;
+        border-width: 1px;
+        border-radius: Theme.radius-md;
+        drop-shadow-blur: 12px;
+        drop-shadow-color: #00000060;
+        TouchArea { }
+        FocusScope {
+            capture-key-pressed(e) => {
+                if (e.text == Key.Escape && !Typing.editing && !root.sheet-open()) {
+                    root.brush-settings-esc-held = true;
+                    root.brush-settings-open = false;
+                    keys.focus();
+                    return accept;
+                }
+                return reject;
+            }
+            brush-settings-layout := VerticalLayout {
+                padding: Theme.space-3;
+                spacing: Theme.space-2;
+                HorizontalLayout {
+                    Text {
+                        text: @tr("Brush settings");
+                        color: Theme.text;
+                        font-size: Theme.font-sm;
+                        font-weight: Theme.weight-semibold;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    brush-settings-close := PanelButton {
+                        icon: @image-url("icons/x.svg");
+                        words: @tr("Close brush settings");
+                        width: Theme.control-height;
+                        horizontal-stretch: 0;
+                        clicked => { root.brush-settings-open = false; keys.focus(); }
+                    }
+                }
+                BrushSettings {
+                    init => { self.focus(); }
+                    brush-size <=> root.brush-size;
+                    brush-feather <=> root.brush-feather;
+                    brush-flow <=> root.brush-flow;
+                    brush-dab-flow <=> root.brush-dab-flow;
+                    brush-dab-flow-default: root.brush-dab-flow-default;
+                }
+            }
+        }
     }
     top-bar := TopBar {
         x: 0;
