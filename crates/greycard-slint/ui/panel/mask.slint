@@ -18,6 +18,7 @@ import { IconButton } from "../kit/mod.slint";
 // holds a mask, its paste.
 export component AdjustmentsList inherits Section {
     in-out property <[string]> adjustment-names;
+    in-out property <string> adjustment-name;
     in-out property <int> target;
     in-out property <[bool]> adjustment-on;
     in-out property <bool> collapsed-adjustments;
@@ -44,6 +45,10 @@ export component AdjustmentsList inherits Section {
     callback copy-masks();
     callback paste-mask();
     callback focus-keys();
+    callback renamed();
+    in property <bool> combined-masks;
+    in-out property <bool> name-wanted;
+    property <bool> renaming;
     callback menu-done();
     pure callback menu-shown() -> bool;
     // The row the menu was asked on.
@@ -92,17 +97,24 @@ export component AdjustmentsList inherits Section {
     // the rows (a delete, an undo, another photo), of the list's own
     // height, and when the list is built again on coming back to the
     // tab.
-    function reveal-target() {
-        if (root.target * root.pitch < -list.content-y) {
-            list.content-y = -root.target * root.pitch;
-        } else if ((root.target + 1) * root.pitch > -list.content-y + list.height) {
-            list.content-y = list.height - (root.target + 1) * root.pitch;
+    function reveal-row(i: int) {
+        if (i * root.pitch < -list.content-y) {
+            list.content-y = -i * root.pitch;
+        } else if ((i + 1) * root.pitch > -list.content-y + list.height) {
+            list.content-y = list.height - (i + 1) * root.pitch;
         }
         list.content-y = min(0px, max(list.content-y, list.height - rows.preferred-height));
     }
+    function reveal-target() { root.reveal-row(root.target); }
     property <length> rows-height: rows.preferred-height;
     property <length> view-height: list.height;
-    changed target => { root.reveal-target(); }
+    changed target => { root.renaming = false; root.reveal-target(); }
+    changed combined-masks => {
+        if (!root.combined-masks && root.renaming) {
+            root.focus-keys();
+            root.renaming = false;
+        }
+    }
     changed rows-height => { root.reveal-target(); }
     changed view-height => { root.reveal-target(); }
     init => {
@@ -111,6 +123,18 @@ export component AdjustmentsList inherits Section {
         // Built again on coming back to the tab: no row under the
         // pointer yet.
         root.mask-lit = -1;
+    }
+    Timer {
+        interval: 1ms;
+        running: root.combined-masks && root.name-wanted;
+        triggered => {
+            root.name-wanted = false;
+            if (root.target > 0) {
+                root.collapsed-adjustments = false;
+                root.reveal-target();
+                root.renaming = true;
+            }
+        }
     }
     frame := Rectangle {
         border-radius: Theme.radius-md;
@@ -125,6 +149,14 @@ export component AdjustmentsList inherits Section {
             height: 0px;
             enabled: false;
             Menu {
+                if root.combined-masks && root.menu-row > 0: MenuItem {
+                    title: @tr("Rename mask");
+                    activated => {
+                        root.menu-done();
+                        if (root.menu-row != root.target) { root.target-changed(root.menu-row); }
+                        root.name-wanted = true;
+                    }
+                }
                 if root.menu-row > 0: MenuItem {
                     title: @tr("Duplicate mask");
                     activated => { root.duplicate-mask(root.menu-row - 1); root.menu-done(); }
@@ -145,7 +177,10 @@ export component AdjustmentsList inherits Section {
         }
         list := ScrollPane {
             // A row scrolled from under a resting pointer takes its word along.
-            changed content-y => { Tips.show("", 0, 0); }
+            changed content-y => {
+                Tips.show("", 0, 0);
+                if (root.renaming) { root.focus-keys(); }
+            }
             x: 1px;
             y: 1px;
             width: parent.width - 2px;
@@ -177,8 +212,28 @@ export component AdjustmentsList inherits Section {
                     property <bool> on-switch;
                     height: Theme.control-height;
                     border-radius: Theme.radius-sm;
+                    border-width: row-focus.has-focus ? 1px : 0;
+                    border-color: Theme.focus-ring;
                     background: on ? Theme.raised : (row.has-hover ? Theme.hover : transparent);
                     animate background { duration: Theme.quick; }
+                    row-focus := FocusScope {
+                        enabled: root.combined-masks;
+                        focus-gained(reason) => {
+                            if (reason == FocusReason.tab-navigation) { root.reveal-row(i); }
+                        }
+                        key-pressed(e) => {
+                            if (e.text == " " || e.text == Key.Return) {
+                                root.target-changed(i);
+                                return accept;
+                            }
+                            if (e.text == Key.F2 && i > 0) {
+                                if (i != root.target) { root.target-changed(i); }
+                                root.name-wanted = true;
+                                return accept;
+                            }
+                            return ButtonKeys.pass(e) ? accept : reject;
+                        }
+                    }
                     // The row's switch and bin inside it, so the row
                     // keeps its hover over them; the switch takes the
                     // mask's overlay down while the pointer is on it,
@@ -212,6 +267,12 @@ export component AdjustmentsList inherits Section {
                         clicked => {
                             if (self.skip) { return; }
                             root.target-changed(i);
+                            if (root.combined-masks) { row-focus.focus(); }
+                        }
+                        double-clicked => {
+                            if (root.combined-masks && i > 0 && !self.skip) {
+                                root.name-wanted = true;
+                            }
                         }
                         HorizontalLayout {
                             padding-left: Theme.space-2;
@@ -280,6 +341,34 @@ export component AdjustmentsList inherits Section {
                         }
                     }
                 }
+            }
+        }
+        if root.combined-masks && root.renaming && root.target > 0: list-name-field := TextField {
+            x: 2px + Theme.space-2 + 14px + Theme.space-2;
+            y: 2px + root.target * root.pitch + list.content-y;
+            width: max(48px, frame.width - self.x - Theme.control-height - Theme.scrollbar-band);
+            height: Theme.control-height;
+            text <=> root.adjustment-name;
+            name: @tr("Mask name");
+            property <bool> focus-wanted: true;
+            Timer {
+                interval: 1ms;
+                running: list-name-field.focus-wanted;
+                triggered => {
+                    list-name-field.focus-wanted = false;
+                    list-name-field.focus();
+                    list-name-field.select-all();
+                }
+            }
+            edited(t) => { root.renamed(); }
+            accepted(t) => { Typing.done += 1; }
+            key-pressed(e) => {
+                if (e.text == Key.Escape) { Typing.done += 1; return accept; }
+                return reject;
+            }
+            changed has-focus => {
+                Typing.box-focus(self.has-focus);
+                if (!self.has-focus) { root.renaming = false; }
             }
         }
     }
@@ -555,23 +644,11 @@ export component AdjustmentsSection inherits Section {
 
     title: @tr("MASK");
     owner: root.show-owner ? root.adjustment-names[root.target] : "";
+    hint: root.combined-masks && root.adjustment-name != "" ? "·  " + root.adjustment-name : "";
     icon: @image-url("../icons/layers.svg");
     collapsed <=> root.collapsed-mask;
     if root.target > 0: VerticalLayout {
         spacing: Theme.space-2;
-        // A turn later, not in the press: the target's change closes
-        // whatever field was open and hands the keys back, which would
-        // take them from the name again. The placeholder's name is
-        // selected so typing replaces it.
-        Timer {
-            interval: 1ms;
-            running: root.name-wanted;
-            triggered => {
-                root.name-wanted = false;
-                name-field.focus();
-                name-field.select-all();
-            }
-        }
         Rectangle {
             border-radius: Theme.radius-md;
             background: Theme.base;
@@ -580,7 +657,16 @@ export component AdjustmentsSection inherits Section {
             VerticalLayout {
                 padding: Theme.space-2;
                 spacing: Theme.space-2;
-                name-field := TextField {
+                if !root.combined-masks: name-field := TextField {
+                    Timer {
+                        interval: 1ms;
+                        running: root.name-wanted;
+                        triggered => {
+                            root.name-wanted = false;
+                            name-field.focus();
+                            name-field.select-all();
+                        }
+                    }
                     text <=> root.adjustment-name;
                     placeholder-text: @tr("Name");
                     // Spoken by a screen reader: the mask's name field
@@ -1474,7 +1560,7 @@ export component AdjustmentsSection inherits Section {
                             text: @tr("Depth");
                             icon: @image-url("../icons/layers.svg");
                             clicked => { root.add-shape("Depth", root.shape-mode); }
-                        }
+                    }
                     }
                 }
             }

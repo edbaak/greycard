@@ -330,6 +330,142 @@ fn combined_panel_keeps_the_mask_list_on_global_and_for_quick_brushes() {
 }
 
 #[test]
+fn combined_mask_names_are_edited_in_the_list() {
+    use crate::testing::{press, settle, type_text};
+    use slint::platform::Key;
+
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 1000.0));
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    app.set_combined_masks(true);
+    app.invoke_combined_masks_changed();
+
+    for (index, name) in [(1, "Sky"), (2, "Face")] {
+        crate::testing::click_id(&app, "AdjustmentsList::new-mask-button");
+        settle(&app);
+        assert_eq!(app.get_target(), index);
+        assert_eq!(
+            crate::testing::count_id(&app, "AdjustmentsList::list-name-field"),
+            1
+        );
+        assert!(app.global::<crate::Typing>().get_boxes() > 0);
+        type_text(&app, name);
+        assert_eq!(app.get_adjustment_name(), name);
+        assert_eq!(
+            app.get_adjustment_names().row_data(index as usize).unwrap(),
+            name
+        );
+        press(&app, Key::Return);
+        settle(&app);
+        assert_eq!(
+            crate::testing::count_id(&app, "AdjustmentsList::list-name-field"),
+            0
+        );
+    }
+
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(600));
+    slint::platform::update_timers_and_animations();
+    let (at, size) = mask_row(&app, 1)[0];
+    let point = (at.x + 55.0, at.y + size.height / 2.0);
+    click(&app, point.0, point.1);
+    click(&app, point.0, point.1);
+    settle(&app);
+    assert_eq!(app.get_target(), 1);
+    assert_eq!(
+        crate::testing::count_id(&app, "AdjustmentsList::list-name-field"),
+        1
+    );
+    type_text(&app, "Clouds");
+    assert_eq!(app.get_adjustment_name(), "Clouds");
+    press(&app, Key::Return);
+    settle(&app);
+    assert_eq!(app.get_adjustment_names().row_data(1).unwrap(), "Clouds");
+
+    let (at, size) = mask_row(&app, 2)[0];
+    click(&app, at.x + 55.0, at.y + size.height / 2.0);
+    settle(&app);
+    press(&app, Key::F2);
+    settle(&app);
+    assert_eq!(
+        crate::testing::count_id(&app, "AdjustmentsList::list-name-field"),
+        1
+    );
+    type_text(&app, "Portrait");
+    press(&app, Key::Return);
+    settle(&app);
+    app.invoke_target_changed(1);
+    assert_eq!(app.get_adjustment_name(), "Clouds");
+    app.invoke_target_changed(2);
+    assert_eq!(app.get_adjustment_name(), "Portrait");
+    assert_eq!(state.borrow().develop.edit.adjustments[0].name, "Clouds");
+    let (at, size) = mask_row(&app, 1)[0];
+    crate::testing::click_with(
+        &app,
+        slint::platform::PointerEventButton::Right,
+        at.x + 55.0,
+        at.y + size.height / 2.0,
+    );
+    let rename = crate::testing::menu_entries(&app)
+        .into_iter()
+        .find(|e| e.accessible_label().as_deref() == Some("Rename mask"))
+        .expect("rename in the mask menu");
+    rename.mock_single_click(slint::platform::PointerEventButton::Left);
+    settle(&app);
+    assert_eq!(app.get_target(), 1);
+    assert_eq!(
+        crate::testing::count_id(&app, "AdjustmentsList::list-name-field"),
+        1
+    );
+    type_text(&app, "Skyline");
+    press(&app, Key::Escape);
+    settle(&app);
+    assert_eq!(app.get_adjustment_name(), "Skyline");
+    assert_eq!(app.global::<crate::Typing>().get_boxes(), 0);
+
+    let (at, size) = mask_row(&app, 1)[0];
+    click(&app, at.x + 55.0, at.y + size.height / 2.0);
+    press(&app, Key::F2);
+    settle(&app);
+    type_text(&app, "Horizon");
+    let (at, size) = mask_row(&app, 2)[0];
+    click(&app, at.x + 55.0, at.y + size.height / 2.0);
+    settle(&app);
+    assert_eq!(app.get_target(), 2);
+    assert_eq!(app.global::<crate::Typing>().get_boxes(), 0);
+    app.invoke_target_changed(1);
+    assert_eq!(app.get_adjustment_name(), "Horizon");
+}
+
+#[test]
+fn combined_name_editing_works_in_a_scrolled_mask_list() {
+    use crate::testing::{press, settle, type_text};
+    use slint::platform::Key;
+
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 1000.0));
+    let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    app.set_combined_masks(true);
+    app.invoke_combined_masks_changed();
+    for _ in 0..8 {
+        app.invoke_new_mask();
+    }
+    settle(&app);
+    let (at, size) = mask_row(&app, 8)[0];
+    click(&app, at.x + 55.0, at.y + size.height / 2.0);
+    click(&app, at.x + 55.0, at.y + size.height / 2.0);
+    settle(&app);
+    assert!(app.global::<crate::Typing>().get_boxes() > 0);
+    type_text(&app, "Last");
+    press(&app, Key::Return);
+    settle(&app);
+    assert_eq!(app.get_adjustment_names().row_data(8).unwrap(), "Last");
+}
+
+#[test]
 fn combined_shape_menu_preserves_shape_choices_and_modes() {
     use slint::platform::PointerEventButton;
 

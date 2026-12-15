@@ -4993,6 +4993,7 @@ export component App inherits Window {
                         // the footer, none of which reads the list.
                         room: root.height - root.top-h - root.strip-h - head-box.preferred-height - panel-foot.height;
                         adjustment-names <=> root.adjustment-names;
+                        adjustment-name <=> root.adjustment-name;
                         target <=> root.target;
                         adjustment-on <=> root.adjustment-on;
                         collapsed-adjustments <=> root.collapsed-adjustments;
@@ -5020,6 +5021,9 @@ export component App inherits Window {
                         copy-masks => { root.masks-copied(); }
                         paste-mask => { root.mask-pasted(); }
                         focus-keys => { keys.focus(); }
+                        renamed => { root.renamed(); }
+                        combined-masks: root.combined-masks;
+                        name-wanted <=> root.mask-name-wanted;
                         menu-done => { root.menu-done(); }
                         menu-shown => { return root.menu-shown(); }
                     }

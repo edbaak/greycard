@@ -8,7 +8,7 @@ use greycard_edit::{
     Color, Curves, Demosaic, Edit, Grain, Learned, Light, LocalWhite, Look, Mixer, Vignette,
     WhiteBalance,
 };
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::panel::assets::{show_looks, show_profiles};
 use crate::panel::color::{
@@ -1013,7 +1013,15 @@ pub(crate) fn show_names(edit: &Edit, app: &App) {
             .iter()
             .map(|a| slint::SharedString::from(a.name.as_str())),
     );
-    app.set_adjustment_names(ModelRc::new(VecModel::from(names)));
+    let current = app.get_adjustment_names();
+    if current.row_count() != names.len()
+        || names
+            .iter()
+            .enumerate()
+            .any(|(i, name)| current.row_data(i).as_ref() != Some(name))
+    {
+        app.set_adjustment_names(ModelRc::new(VecModel::from(names)));
+    }
 }
 
 /// The global white balance on the panel, read as the open file's kind

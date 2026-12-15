@@ -10,6 +10,11 @@ The separate Develop and Masks layout remains the default. The
 preference changes the presentation, not a picture's edit or the way
 its masks are rendered.
 
+The chosen mask's name follows MASK in the combined section heading.
+Its list row is the name editor: double-click or press F2 to rename,
+and a newly made mask starts there. The separate layout keeps its name
+field in the section.
+
 In the combined layout, a brush's settings open beside the panel,
 from an icon in its shape row, leaving its Add, Subtract, and Erase
 operation in view. Before the first stroke creates the shape row, the

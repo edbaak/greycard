@@ -67,9 +67,9 @@ what you chose.
 - The dot before a mask switches it on and off.
 - The bin on the chosen row deletes that mask.
 - **New mask** adds an empty mask named "Mask 1", "Mask 2" and so on,
-  and takes the sections back to their top. Its name field has the
-  keys, the name selected, so you can type a name at once; **Enter**
-  or a click elsewhere ends the naming. A frame can hold up to 16.
+  and takes the sections back to their top. Its name is selected, so
+  you can type a name at once; **Enter** or a click elsewhere ends the
+  naming. A frame can hold up to 16.
 - Right-click a mask (Ctrl+click on a Mac) for **Duplicate mask**,
   which puts a copy just below it with the same shapes and sliders,
   named as a new mask is ("Subject 3"), and **Copy mask**. Once a mask
@@ -87,10 +87,11 @@ editing.
 
 With a mask chosen, you see, top to bottom:
 
-1. **MASK**, headed with the mask's name: its name field, **Show
-   mask**, **Invert**, **Refine edge**, and **Opacity**, then **Shapes**, one row
-   per shape in the mask, the chosen shape's settings when it has
-   any, and **Add a shape**, where you add another shape.
+1. **MASK**, headed with the mask's name: **Show mask**, **Invert**,
+   **Refine edge**, and **Opacity**, then **Shapes**, one row per
+   shape in the mask, the chosen shape's settings when it has any,
+   and **Add a shape**, where you add another shape. The separate
+   layout also has the name field here.
 2. **The mask's own sliders:** **WHITE BALANCE**, **LIGHT**,
    **COLOR**, **CURVES**, **COLOR MIXER**, **COLOR GRADING**,
    **TINT**, **DETAIL**, and **GRAIN**, each headed with the mask's name
@@ -98,9 +99,10 @@ With a mask chosen, you see, top to bottom:
 
 ### Naming, Show mask, Invert, Refine edge, and Opacity
 
-A mask is named for its first shape ("Subject 1", "Linear 2"). Type
-in the name field to call it something you'll recognize; a name you
-type is kept.
+A mask is named for its first shape ("Subject 1", "Linear 2"). In the
+combined layout, double-click its row to rename it, or focus the row
+and press **F2**; you can also right-click it and choose **Rename mask**.
+In the separate layout, type in the name field. A name you type is kept.
 
 **Show mask** paints the mask red over the picture, stronger where it
 acts more, and as strong as its **Opacity** lets it act. A mask with
