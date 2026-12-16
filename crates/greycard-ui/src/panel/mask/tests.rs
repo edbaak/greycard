@@ -76,6 +76,10 @@ fn combined_brush_settings_are_non_modal_and_escape_keeps_the_brush() {
     let size_before = app.get_brush_size();
     crate::testing::press(&app, Key::RightArrow);
     assert!(app.get_brush_size() > size_before);
+    crate::testing::click_segment(&app, "BrushSettings::brush-operation", "Subtract");
+    assert_eq!(app.get_brush_op(), "Subtract");
+    crate::testing::click_segment(&app, "BrushSettings::brush-operation", "Add");
+    assert_eq!(app.get_brush_op(), "Add");
 
     let slider = ElementHandle::find_by_element_id(&app, "BrushSettings::brush-dab-flow-slider")
         .next()

@@ -2017,6 +2017,7 @@ export component App inherits Window {
     in-out property <float> ordinary-brush-dab-flow: 1.0;
     in-out property <bool> quick-brush-active: false;
     in-out property <string> brush-op: "Add";
+    out property <string> brush-effective-op: view.brush-effective-op;
     in-out property <bool> brush-restoring: false;
     changed brush-size => { if (!root.brush-restoring) { brush-save-delay.running = true; } }
     changed brush-feather => { if (!root.brush-restoring) { brush-save-delay.running = true; } }
@@ -3917,6 +3918,8 @@ export component App inherits Window {
     // hold has panned, for its release.
     property <bool> hand-key: false;
     property <bool> shift-held: false;
+    property <bool> brush-alt-held: false;
+    property <bool> brush-control-held: false;
     property <bool> hand-panned: false;
     // Keys that are nobody's: arrows step files, ctrl+z undoes.
     forward-focus: keys;
@@ -3926,10 +3929,14 @@ export component App inherits Window {
             // A key let go of elsewhere is never heard here.
             root.hand-key = false;
             root.shift-held = false;
+            root.brush-alt-held = false;
+            root.brush-control-held = false;
         }
         focus-gained(reason) => { root.menu-up = false; }
         key-released(e) => {
             root.shift-held = e.modifiers.shift;
+            root.brush-alt-held = e.modifiers.alt;
+            root.brush-control-held = e.modifiers.control;
             HeldKeys.modifiers = e.modifiers;
             HeldKeys.count += 1;
             let chord = root.key-chord(e.text, e.modifiers.control, e.modifiers.shift,
@@ -3946,6 +3953,8 @@ export component App inherits Window {
             // Not a key a focused slider passed on: its release stays
             // with the slider and would never let go of the hand.
             if (keys.has-focus) { root.shift-held = e.modifiers.shift; }
+            root.brush-alt-held = e.modifiers.alt;
+            root.brush-control-held = e.modifiers.control;
             HeldKeys.modifiers = e.modifiers;
             HeldKeys.count += 1;
             // A key takes the hover text down, as it does a tooltip: a
@@ -4825,6 +4834,8 @@ export component App inherits Window {
                 brush-opacity: root.brush-flow;
                 brush-flow: root.brush-dab-flow;
                 brush-op <=> root.brush-op;
+                brush-alt-held: root.brush-alt-held;
+                brush-control-held: root.brush-control-held;
                 brush-scale <=> root.brush-scale;
                 picking <=> root.picking;
                 range-sample: root.range-sample;
@@ -7361,6 +7372,8 @@ export component App inherits Window {
                 }
                 BrushSettings {
                     init => { self.focus(); }
+                    show-operation: true;
+                    brush-op <=> root.brush-op;
                     brush-size <=> root.brush-size;
                     brush-feather <=> root.brush-feather;
                     brush-flow <=> root.brush-flow;

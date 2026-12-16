@@ -658,6 +658,8 @@ export component AdjustmentsList inherits Section {
 
 export component BrushSettings inherits VerticalLayout {
     forward-focus: brush-size-slider;
+    in property <bool> show-operation: false;
+    in-out property <string> brush-op: "Add";
     in-out property <float> brush-size;
     in-out property <float> brush-feather;
     in-out property <float> brush-flow;
@@ -665,6 +667,13 @@ export component BrushSettings inherits VerticalLayout {
     in property <float> brush-dab-flow-default: 1;
 
     spacing: Theme.space-2;
+    if root.show-operation: brush-operation := Segmented {
+        name: @tr("Brush");
+        options: ["Add", "Subtract", "Erase"];
+        labels: [@tr("Add"), @tr("Subtract"), @tr("Erase")];
+        icon: @image-url("../icons/brush.svg");
+        current <=> root.brush-op;
+    }
     brush-size-slider := EditSlider {
         label: @tr("Size");
         minimum: 0.002;
@@ -1450,7 +1459,7 @@ export component AdjustmentsSection inherits Section {
                 }
                 HorizontalLayout {
                     spacing: Theme.space-2;
-                    Segmented {
+                    if !root.combined-masks: Segmented {
                         // The panel's Tab is the window's: no stop here.
                         tab-stop: false;
                         name: @tr("Brush");

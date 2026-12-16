@@ -213,13 +213,19 @@ Click **Brush** and paint. While a brush is chosen, the button reads
 **Paint**, and new strokes go into the same brush.
 
 While the brush is active, a readout at the bottom of the picture shows
-its Size, Feather, Opacity, Flow, and current operation.
+its Size, Feather, Opacity, Flow, current operation, and gesture hints.
+
+By default, paint to add. Hold **Option** on a Mac (**Alt** elsewhere) while
+painting to subtract, or **Command** (**Ctrl** elsewhere) to erase.
+The operation is fixed when the stroke starts; releasing a key during
+the stroke does not change it.
 
 In the combined layout, the **Brush settings** icon beside the chosen
-brush opens Size, Feather, Opacity, and Flow beside the panel. Before
-the first stroke, the icon is beside Add, Subtract, and Erase. You can
-paint while the controls are open; close them with the icon, the cross,
-or **Esc**. In the separate layout the controls stay in the Masks tab.
+brush opens Size, Feather, Opacity, Flow, and the Add, Subtract, and
+Erase choices beside the panel. The icon is also available before the
+first stroke. You can paint while the controls are open; close them
+with the icon, the cross, or **Esc**. In the separate layout the
+controls stay in the Masks tab.
 
 | Setting | Does |
 |---|---|

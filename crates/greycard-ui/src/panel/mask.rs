@@ -343,7 +343,7 @@ fn settle_brush_row(st: &mut State, app: &App) {
 /// A stroke starting at `at`, as the panel has the brush.
 pub(crate) fn stroke_from(app: &App, at: (f32, f32)) -> Stroke {
     let mut stroke = Stroke::new(
-        Op::from_name(app.get_brush_op().as_str()).unwrap_or_default(),
+        Op::from_name(app.get_brush_effective_op().as_str()).unwrap_or_default(),
         app.get_brush_size().clamp(0.002, 0.5),
         app.get_brush_feather().clamp(0.0, 1.0),
         app.get_brush_flow().clamp(0.0, 1.0),

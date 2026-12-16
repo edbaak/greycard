@@ -829,18 +829,83 @@ fn brush_readout_follows_the_active_brush() {
     app.set_brush_dab_flow(0.03);
     app.set_brush_op("Add".into());
     app.set_placing("Brush".into());
-    assert_eq!(
-        crate::testing::label_of(&app, "Viewport::brush-status-text"),
-        "Size 5% · Feather 50% · Opacity 100% · Flow 3% · Add"
+    assert!(
+        crate::testing::label_of(&app, "Viewport::brush-status-text")
+            .starts_with("Size 5% · Feather 50% · Opacity 100% · Flow 3% · Add")
     );
     app.set_brush_dab_flow(0.25);
     app.set_brush_op("Erase".into());
-    assert_eq!(
-        crate::testing::label_of(&app, "Viewport::brush-status-text"),
-        "Size 5% · Feather 50% · Opacity 100% · Flow 25% · Erase"
+    assert!(
+        crate::testing::label_of(&app, "Viewport::brush-status-text")
+            .starts_with("Size 5% · Feather 50% · Opacity 100% · Flow 25% · Erase")
     );
     app.set_placing("".into());
     assert_eq!(crate::testing::count_id(&app, "Viewport::brush-status"), 0);
+}
+
+#[test]
+fn brush_modifier_gestures_hold_the_operation_for_the_stroke() {
+    use greycard_edit::brush::Op;
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    let (app, state, _worker) = hover_frame(1.0);
+    app.set_panel_tab("Masks".into());
+    app.invoke_new_mask();
+    app.invoke_add_shape("Brush".into(), "Add".into());
+    app.set_brush_op("Add".into());
+    let position = slint::LogicalPosition::new(600.0, 400.0);
+    app.window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    let key = |k: Key, down: bool| {
+        let text = k.into();
+        app.window().dispatch_event(if down {
+            WindowEvent::KeyPressed { text }
+        } else {
+            WindowEvent::KeyReleased { text }
+        });
+    };
+    let drag = || {
+        crate::testing::drag(&app, &[(600.0, 400.0), (620.0, 420.0)]);
+        settle_save();
+    };
+
+    drag();
+    key(Key::Alt, true);
+    assert_eq!(app.get_brush_effective_op(), "Subtract");
+    assert!(
+        crate::testing::label_of(&app, "Viewport::brush-status-text")
+            .contains("Flow 100% · Subtract")
+    );
+    drag();
+    key(Key::Control, true);
+    assert_eq!(app.get_brush_effective_op(), "Erase");
+    app.window().dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    key(Key::Control, false);
+    key(Key::Alt, false);
+    assert_eq!(
+        app.get_brush_effective_op(),
+        "Erase",
+        "latched until release"
+    );
+    app.window().dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+    settle_save();
+    assert_eq!(app.get_brush_effective_op(), "Add");
+    assert!(
+        crate::testing::label_of(&app, "Viewport::brush-status-text").contains("Flow 100% · Add")
+    );
+    drag();
+    assert_eq!(
+        brush_strokes(&state)
+            .iter()
+            .map(|s| s.op)
+            .collect::<Vec<_>>(),
+        [Op::Add, Op::Subtract, Op::Erase, Op::Add]
+    );
 }
 
 /// Shift's click with a brush in hand (issue 177): with no stroke yet

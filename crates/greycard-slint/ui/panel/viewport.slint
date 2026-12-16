@@ -158,6 +158,11 @@ export component Viewport inherits Rectangle {
     in property <float> brush-opacity;
     in property <float> brush-flow;
     in-out property <string> brush-op;
+    in property <bool> brush-alt-held;
+    in property <bool> brush-control-held;
+    out property <string> brush-effective-op: ta.held ? ta.brush-press-op
+        : root.brush-control-held ? "Erase"
+        : root.brush-alt-held ? "Subtract" : root.brush-op;
     in-out property <float> brush-scale;
     in-out property <string> picking;
     // The color pick's square: its side in the picture's pixels, and
@@ -503,6 +508,7 @@ export component Viewport inherits Rectangle {
         property <bool> hand-down;
         // Whether Shift was held at the press.
         property <bool> shift-down;
+        property <string> brush-press-op: "Add";
         mouse-cursor: root.mid-down ? (root.mid-canvas ? MouseCursor.default : MouseCursor.grabbing)
             : self.hand-down ? MouseCursor.grabbing
             : root.hand && root.hand-tool && !self.pressed ? MouseCursor.grab
@@ -618,6 +624,8 @@ export component Viewport inherits Rectangle {
                 return;
             }
             if (e.kind == PointerEventKind.down) {
+                self.brush-press-op = e.modifiers.control ? "Erase"
+                    : e.modifiers.alt ? "Subtract" : root.brush-op;
                 self.held = true;
                 root.focus-keys();
                 self.canvas-down = !root.picture-at(self.mouse-x, self.mouse-y);
@@ -860,8 +868,8 @@ export component Viewport inherits Rectangle {
     // Shift and a bracket set the feather it shows; only a
     // drag that pans takes it away.
     if root.placing == "Brush" && ta.has-hover && !root.bare && !ta.hand-down && !root.mid-down: Rectangle {
-        for s[k] in [1.0, root.brush-op == "Erase" ? 1.0 : 1.0 - root.brush-feather]: Ring {
-            stroke: s == 1.0 ? (root.brush-op == "Erase" ? #ff6060cc : root.brush-op == "Subtract" ? #ffb860cc : #ffffffcc) : #ffffff50;
+        for s[k] in [1.0, root.brush-effective-op == "Erase" ? 1.0 : 1.0 - root.brush-feather]: Ring {
+            stroke: s == 1.0 ? (root.brush-effective-op == "Erase" ? #ff6060cc : root.brush-effective-op == "Subtract" ? #ffb860cc : #ffffffcc) : #ffffff50;
             halo: k == 0;
             cx: ta.mouse-x / 1px;
             cy: ta.mouse-y / 1px;
@@ -1822,8 +1830,11 @@ export component Viewport inherits Rectangle {
                 round(root.brush-feather * 100),
                 round(root.brush-opacity * 100),
                 round(root.brush-flow * 100),
-                root.brush-op == "Subtract" ? @tr("Subtract")
-                    : root.brush-op == "Erase" ? @tr("Erase") : @tr("Add"));
+                root.brush-effective-op == "Subtract" ? @tr("Subtract")
+                    : root.brush-effective-op == "Erase" ? @tr("Erase") : @tr("Add"))
+                + (Platform.os == OperatingSystemType.macos
+                    ? @tr(" · Option: Subtract · Command: Erase")
+                    : @tr(" · Alt: Subtract · Ctrl: Erase"));
             color: Theme.over-text;
             font-size: Theme.font-xs;
         }
