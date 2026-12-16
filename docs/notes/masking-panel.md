@@ -11,6 +11,8 @@ preference changes the presentation, not a picture's edit or the way
 its masks are rendered.
 
 The chosen mask's name follows MASK in the combined section heading.
+Whole-mask inversion is an icon in that heading, distinct from the
+invert controls on individual shapes.
 Its list row is the name editor: double-click or press F2 to rename,
 and a newly made mask starts there. The separate layout keeps its name
 field in the section.
@@ -32,3 +34,11 @@ The chosen mask's row has a plus that opens the shape choices and join
 mode together. Model downloads are marked there; People and Landscape
 continue to offer their own choices. The separate layout keeps its
 shape buttons.
+
+The combined layout keeps mask viewing above the picture, separate from
+the mask's edit controls. A text dropdown names Automatic, Off, Overlay,
+or Grayscale. Automatic retains the existing editing and hover previews;
+explicit modes follow the selected mask and override automatic hiding
+and hover previews. Grayscale uses the renderer's existing coverage-only
+path, not a monochrome conversion of the photo. O hides an explicit
+visible mode and restores it on the next press.

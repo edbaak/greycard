@@ -87,10 +87,11 @@ editing.
 
 With a mask chosen, you see, top to bottom:
 
-1. **MASK**, headed with the mask's name: **Show mask**, **Invert**,
-   **Refine edge**, and **Opacity**, then **Shapes**, one row per
+1. **MASK**, headed with the mask's name: **Refine edge** and
+   **Opacity**, then **Shapes**, one row per
    shape in the mask, the chosen shape's settings when it has any,
-   and, in the separate layout, **Add a shape** and the name field.
+   and, in the separate layout, **Show mask**, **Invert**, **Add a
+   shape**, and the name field.
    In the combined layout, the **+** beside the chosen mask in the
    list adds another shape.
 2. **The mask's own sliders:** **WHITE BALANCE**, **LIGHT**,
@@ -125,8 +126,27 @@ own invert icon still affects only that shape.
 
 **O** turns the chosen mask's **Show mask** on or off.
 
+In the combined layout, the **Mask** dropdown at the top of the image
+replaces the Show mask switch:
+
+- **Automatic** keeps the behavior described above, including temporary
+  previews when you hover over a mask or shape row.
+- **Off** hides the mask, including hover previews.
+- **Overlay** keeps the selected mask's red overlay visible while you
+  edit, instead of hiding it when an adjustment changes.
+- **Grayscale** replaces the photo with the selected mask's coverage:
+  black is unselected, white is fully selected, and gray is partial
+  coverage. It shows the mask itself, before the mask's Opacity scales
+  the adjustment.
+
+Explicit modes stay selected when you change masks. In Overlay or
+Grayscale, **O** switches to Off; press it again to restore the last
+visible mode. In Automatic, **O** keeps its existing toggle behavior.
+These are viewing options only: they do not change the edit or export.
+
 Rest the pointer on a mask's row in the list and that mask is painted
-red too, so the one to fix is found among many; on a shape's row, that
+red too in Automatic or the separate layout, so the one to fix is found
+among many; on a shape's row, that
 shape alone is, whether **Show mask** is on or off. On the Retouch
 tab, a repair's row draws its outline.
 

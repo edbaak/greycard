@@ -146,6 +146,30 @@ fn combined_brush_settings_are_non_modal_and_escape_keeps_the_brush() {
 }
 
 #[test]
+fn mask_display_modes_keep_the_selected_target_and_ignore_hover_when_explicit() {
+    use crate::MaskDisplayMode;
+    let app = window(1);
+    app.set_combined_masks(true);
+    app.set_mask_lit(1);
+    app.set_panel_tab("Masks".into());
+    for mode in [MaskDisplayMode::Overlay, MaskDisplayMode::Grayscale] {
+        app.invoke_mask_display_changed(mode);
+        assert_eq!(shown_mask(&app, Some(0)), Some(0));
+        assert_eq!(shown_mask(&app, Some(2)), Some(2));
+        assert_eq!(shown_mask(&app, None), None);
+    }
+    app.invoke_mask_display_changed(MaskDisplayMode::Off);
+    app.set_show_mask(true);
+    assert_eq!(shown_mask(&app, Some(0)), None);
+    app.invoke_mask_display_changed(MaskDisplayMode::Automatic);
+    assert_eq!(
+        shown_mask(&app, Some(0)),
+        Some(1),
+        "automatic retains hover preview"
+    );
+}
+
+#[test]
 fn combined_mask_header_inverts_the_whole_mask_without_folding() {
     use i_slint_backend_testing::ElementHandle;
     let app = window(1);

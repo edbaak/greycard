@@ -26,6 +26,8 @@ import { LightSection, NoiseSection, DetailSection, OutputSharpenSection, Sharpe
 export { DetailWords, NoiseWords } from "panel/edit.slint";
 export { FilterPresetState, FilterState } from "stores/filters.slint";
 export { MenuOption } from "kit/dropdown.slint";
+import { MaskDisplayMode } from "structs.slint";
+export { MaskDisplayMode } from "structs.slint";
 import { LensSection } from "panel/lens.slint";
 import { ProofSection, MonitorSection } from "panel/display.slint";
 import { CropSection, RotateSection, PerspectiveSection } from "panel/crop.slint";
@@ -1683,6 +1685,17 @@ export component App inherits Window {
     in-out property <float> depth-far-feather: 0.1;
     in property <bool> depth-offered: false;
     in-out property <bool> show-mask: false;
+    in-out property <MaskDisplayMode> mask-display-mode: MaskDisplayMode.automatic;
+    property <MaskDisplayMode> mask-display-last-visible: MaskDisplayMode.overlay;
+    callback mask-display-changed(MaskDisplayMode);
+    mask-display-changed(mode) => {
+        root.mask-display-mode = mode;
+        if (mode == MaskDisplayMode.overlay || mode == MaskDisplayMode.grayscale) {
+            root.mask-display-last-visible = mode;
+        }
+        root.show-mask-toggled();
+        root.view-changed();
+    }
     // Thrown by hand, as against set while a shape is placed.
     callback show-mask-toggled();
     // The sections' switches that are not a part's own.
@@ -4615,9 +4628,14 @@ export component App inherits Window {
             if (chord == "O" && !root.grid-open && !root.cull-mode
                 && root.panel-tab == "Masks" && root.target > 0) {
                 if (!e.repeat) {
-                    root.show-mask = !root.show-mask;
-                    root.show-mask-toggled();
-                    root.view-changed();
+                    if (root.combined-masks && root.mask-display-mode != MaskDisplayMode.automatic) {
+                        root.mask-display-changed(root.mask-display-mode == MaskDisplayMode.off
+                            ? root.mask-display-last-visible : MaskDisplayMode.off);
+                    } else {
+                        root.show-mask = !root.show-mask;
+                        root.show-mask-toggled();
+                        root.view-changed();
+                    }
                 }
                 return accept;
             }
@@ -4832,6 +4850,10 @@ export component App inherits Window {
                 brush-size <=> root.brush-size;
                 brush-feather <=> root.brush-feather;
                 brush-opacity: root.brush-flow;
+                mask-display-available: root.combined-masks && root.target > 0
+                    && !root.grid-open && !root.cull-mode;
+                mask-display-mode: root.mask-display-mode;
+                mask-display-changed(mode) => { root.mask-display-changed(mode); }
                 brush-flow: root.brush-dab-flow;
                 brush-op <=> root.brush-op;
                 brush-alt-held: root.brush-alt-held;

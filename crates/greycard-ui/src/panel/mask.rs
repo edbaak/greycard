@@ -1807,6 +1807,13 @@ fn arm_range_pick(app: &App, state: &Shared, kind: &str) {
 /// mask is on. Its weight is the one the view already computes for
 /// every mask, so a hover asks for no develop.
 pub(crate) fn shown_mask(app: &App, target: Option<usize>) -> Option<usize> {
+    if app.get_combined_masks() {
+        match app.get_mask_display_mode() {
+            crate::MaskDisplayMode::Off => return None,
+            crate::MaskDisplayMode::Overlay | crate::MaskDisplayMode::Grayscale => return target,
+            crate::MaskDisplayMode::Automatic => {}
+        }
+    }
     let lit = usize::try_from(app.get_mask_lit()).ok().filter(|_| {
         app.get_panel_tab() == "Masks"
             || (app.get_combined_masks() && app.get_panel_tab() == "Develop")

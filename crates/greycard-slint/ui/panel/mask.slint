@@ -875,14 +875,14 @@ export component AdjustmentsSection inherits Section {
                     }
                     changed has-focus => { Typing.box-focus(self.has-focus); }
                 }
-                HorizontalLayout {
+                if !root.combined-masks: HorizontalLayout {
                     spacing: Theme.space-2;
                     show-mask-toggle := Toggle {
                         label: @tr("Show mask");
                         checked <=> root.show-mask;
                         toggled => { root.show-mask-toggled(); root.view-changed(); }
                     }
-                    if !root.combined-masks: invert-toggle := Toggle {
+                    invert-toggle := Toggle {
                         label: @tr("Invert");
                         checked <=> root.mask-invert;
                         toggled => { root.view-changed(); }

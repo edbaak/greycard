@@ -818,6 +818,87 @@ fn brush_strokes(state: &Rc<Shared>) -> Vec<greycard_edit::brush::Stroke> {
 }
 
 #[test]
+fn mask_display_modes_reach_the_view_and_restore_grayscale_on_o() {
+    use crate::MaskDisplayMode;
+    use crate::panel::startup::{Drawn, develop_view};
+    let (app, _state, _worker) = hover_frame(1.0);
+    app.set_combined_masks(true);
+    app.invoke_combined_masks_changed();
+    app.set_panel_tab("Masks".into());
+    app.invoke_new_mask();
+    let edit = Edit::default();
+    let view = || {
+        develop_view(
+            &app,
+            &edit,
+            Drawn {
+                zoom: 1.0,
+                center: (16.0, 12.0),
+                target: Some(0),
+                source: (32.0, 24.0),
+                frame: edit.geometry.frame(32.0, 24.0, None),
+                white: WhiteBase::IDENTITY.matrix,
+                locals: Vec::new(),
+                kind: crate::finish::Source::SCENE,
+                tone: None,
+                lag: 0,
+            },
+        )
+    };
+    crate::testing::click_id(&app, "Viewport::mask-display-button");
+    let entries = crate::testing::menu_entries(&app);
+    assert_eq!(entries.len(), 4);
+    let grayscale = entries
+        .iter()
+        .position(|e| e.accessible_label().as_deref() == Some("Grayscale"))
+        .expect("grayscale choice");
+    for _ in 0..=grayscale {
+        crate::testing::press(&app, slint::platform::Key::DownArrow);
+    }
+    crate::testing::press(&app, slint::platform::Key::Return);
+    assert_eq!(app.get_mask_display_mode(), MaskDisplayMode::Grayscale);
+    assert!(view().mask_alone);
+    assert_eq!(view().show_mask, Some(0));
+    assert_eq!(
+        crate::testing::label_of(&app, "Viewport::mask-display-button"),
+        "Mask display"
+    );
+    over_picture(&app);
+    press_key(&app, "o");
+    assert_eq!(app.get_mask_display_mode(), MaskDisplayMode::Off);
+    assert!(!view().mask_alone);
+    assert_eq!(view().show_mask, None);
+    press_key(&app, "o");
+    assert_eq!(app.get_mask_display_mode(), MaskDisplayMode::Grayscale);
+    assert!(view().mask_alone);
+
+    app.invoke_mask_display_changed(MaskDisplayMode::Overlay);
+    app.set_show_mask(true);
+    app.set_exposure(0.5);
+    app.invoke_view_changed();
+    assert!(
+        !app.get_show_mask(),
+        "the existing automatic rule still runs"
+    );
+    assert_eq!(
+        view().show_mask,
+        Some(0),
+        "explicit mode overrides automatic hiding"
+    );
+    assert!(!view().mask_alone);
+    app.invoke_mask_display_changed(MaskDisplayMode::Automatic);
+    assert_eq!(view().show_mask, None);
+    app.set_show_mask(true);
+    assert_eq!(view().show_mask, Some(0));
+    app.set_combined_masks(false);
+    app.set_mask_display_mode(MaskDisplayMode::Grayscale);
+    assert!(
+        !view().mask_alone,
+        "separate layout keeps its existing display"
+    );
+}
+
+#[test]
 fn selecting_a_radial_shape_puts_the_quick_brush_down() {
     let (app, state, _worker) = hover_frame(1.0);
     app.set_combined_masks(true);

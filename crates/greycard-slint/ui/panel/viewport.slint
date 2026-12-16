@@ -4,6 +4,8 @@
 
 import { Theme } from "../theme.slint";
 import { SliderKeys, BrushFeather } from "../controls.slint";
+import { DropdownButton } from "../kit/dropdown.slint";
+import { MaskDisplayMode } from "../structs.slint";
 import { Pt, MaskBox, MaskPick, PersonBox, CompareTile } from "../structs.slint";
 import { CropHandle, ThumbBadges, PanelButton, TipArea } from "../controls.slint";
 
@@ -153,6 +155,9 @@ export component Viewport inherits Rectangle {
     in-out property <string> guide-mode;
     in-out property <string> panel-tab;
     in-out property <string> placing;
+    in property <bool> mask-display-available;
+    in property <MaskDisplayMode> mask-display-mode;
+    callback mask-display-changed(MaskDisplayMode);
     in-out property <float> brush-size;
     in-out property <float> brush-feather;
     in property <float> brush-opacity;
@@ -1733,6 +1738,29 @@ export component Viewport inherits Rectangle {
                 font-size: Theme.font-xs;
                 vertical-alignment: center;
             }
+        }
+    }
+    if root.mask-display-available && !root.bare: mask-display-button := DropdownButton {
+        x: Theme.space-3;
+        y: Theme.space-3;
+        accessible-name: @tr("Mask display");
+        text: root.mask-display-mode == MaskDisplayMode.off ? @tr("Mask: Off")
+            : root.mask-display-mode == MaskDisplayMode.overlay ? @tr("Mask: Overlay")
+            : root.mask-display-mode == MaskDisplayMode.grayscale ? @tr("Mask: Grayscale")
+            : @tr("Mask: Automatic");
+        current: root.mask-display-mode == MaskDisplayMode.off ? "Off"
+            : root.mask-display-mode == MaskDisplayMode.overlay ? "Overlay"
+            : root.mask-display-mode == MaskDisplayMode.grayscale ? "Grayscale" : "Automatic";
+        options: [
+            { key: "Automatic", label: @tr("Automatic") },
+            { key: "Off", label: @tr("Off") },
+            { key: "Overlay", label: @tr("Overlay") },
+            { key: "Grayscale", label: @tr("Grayscale") },
+        ];
+        selected(mode) => {
+            root.mask-display-changed(mode == "Off" ? MaskDisplayMode.off
+                : mode == "Overlay" ? MaskDisplayMode.overlay
+                : mode == "Grayscale" ? MaskDisplayMode.grayscale : MaskDisplayMode.automatic);
         }
     }
     // Status, bottom left, on a soft plate; a bar runs while
