@@ -155,6 +155,8 @@ export component Viewport inherits Rectangle {
     in-out property <string> placing;
     in-out property <float> brush-size;
     in-out property <float> brush-feather;
+    in property <float> brush-opacity;
+    in property <float> brush-flow;
     in-out property <string> brush-op;
     in-out property <float> brush-scale;
     in-out property <string> picking;
@@ -1799,6 +1801,31 @@ export component Viewport inherits Rectangle {
             TouchArea {
                 clicked => { root.sync-retry(); }
             }
+        }
+    }
+    if root.placing == "Brush" && !root.bare: brush-status := Rectangle {
+        x: Theme.space-3 + root.plate-inset;
+        y: plate.visible ? plate.y - self.height - Theme.space-1
+            : parent.height - self.height - Theme.space-3;
+        width: min(520px, max(0px, parent.width - self.x - Theme.space-3));
+        height: brush-status-text.preferred-height + 2 * Theme.space-1;
+        border-radius: Theme.radius-md;
+        background: root.plate-ground;
+        brush-status-text := Text {
+            x: Theme.space-2;
+            y: Theme.space-1;
+            width: parent.width - 2 * Theme.space-2;
+            height: self.preferred-height;
+            wrap: word-wrap;
+            text: @tr("Size {}% · Feather {}% · Opacity {}% · Flow {}% · {}",
+                round(root.brush-size * 1000) / 10,
+                round(root.brush-feather * 100),
+                round(root.brush-opacity * 100),
+                round(root.brush-flow * 100),
+                root.brush-op == "Subtract" ? @tr("Subtract")
+                    : root.brush-op == "Erase" ? @tr("Erase") : @tr("Add"));
+            color: Theme.over-text;
+            font-size: Theme.font-xs;
         }
     }
     // The split's divider, over everything else, dragged across.

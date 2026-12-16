@@ -212,6 +212,9 @@ Pressing the **middle button** during the drag does the same.
 Click **Brush** and paint. While a brush is chosen, the button reads
 **Paint**, and new strokes go into the same brush.
 
+While the brush is active, a readout at the bottom of the picture shows
+its Size, Feather, Opacity, Flow, and current operation.
+
 In the combined layout, the **Brush settings** icon beside the chosen
 brush opens Size, Feather, Opacity, and Flow beside the panel. Before
 the first stroke, the icon is beside Add, Subtract, and Erase. You can

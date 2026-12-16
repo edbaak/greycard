@@ -22,6 +22,9 @@ icon sits beside those operations. The settings are non-modal:
 painting outside them does not require dismissing them. The separate
 layout keeps the settings in the mask section.
 
+While a brush is in hand, its settings and operation are also shown at
+the bottom of the picture, where they can be checked while painting.
+
 The chosen mask's row has a plus that opens the shape choices and join
 mode together. Model downloads are marked there; People and Landscape
 continue to offer their own choices. The separate layout keeps its

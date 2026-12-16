@@ -817,6 +817,32 @@ fn brush_strokes(state: &Rc<Shared>) -> Vec<greycard_edit::brush::Stroke> {
     })
 }
 
+#[test]
+fn brush_readout_follows_the_active_brush() {
+    let app = window(1);
+    app.set_placing("".into());
+    assert_eq!(crate::testing::count_id(&app, "Viewport::brush-status"), 0);
+
+    app.set_brush_size(0.05);
+    app.set_brush_feather(0.5);
+    app.set_brush_flow(1.0);
+    app.set_brush_dab_flow(0.03);
+    app.set_brush_op("Add".into());
+    app.set_placing("Brush".into());
+    assert_eq!(
+        crate::testing::label_of(&app, "Viewport::brush-status-text"),
+        "Size 5% · Feather 50% · Opacity 100% · Flow 3% · Add"
+    );
+    app.set_brush_dab_flow(0.25);
+    app.set_brush_op("Erase".into());
+    assert_eq!(
+        crate::testing::label_of(&app, "Viewport::brush-status-text"),
+        "Size 5% · Feather 50% · Opacity 100% · Flow 25% · Erase"
+    );
+    app.set_placing("".into());
+    assert_eq!(crate::testing::count_id(&app, "Viewport::brush-status"), 0);
+}
+
 /// Shift's click with a brush in hand (issue 177): with no stroke yet
 /// since the brush was taken a dab; after one, a straight stroke of
 /// two points from its end to the click, with the brush as it is now;
