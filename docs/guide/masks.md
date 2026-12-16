@@ -90,8 +90,9 @@ With a mask chosen, you see, top to bottom:
 1. **MASK**, headed with the mask's name: **Show mask**, **Invert**,
    **Refine edge**, and **Opacity**, then **Shapes**, one row per
    shape in the mask, the chosen shape's settings when it has any,
-   and **Add a shape**, where you add another shape. The separate
-   layout also has the name field here.
+   and, in the separate layout, **Add a shape** and the name field.
+   In the combined layout, the **+** beside the chosen mask in the
+   list adds another shape.
 2. **The mask's own sliders:** **WHITE BALANCE**, **LIGHT**,
    **COLOR**, **CURVES**, **COLOR MIXER**, **COLOR GRADING**,
    **TINT**, **DETAIL**, and **GRAIN**, each headed with the mask's name
@@ -163,10 +164,11 @@ its kind, such as "+ Radial".
 
 ## Adding shapes
 
-Click **New mask**, then choose a shape under **Add a shape**. In the
-combined layout, **Add a shape** opens a menu; **(download)** marks a
-shape whose model is not yet installed. The first shape always adds.
-From the second on, the row above sets how the next shape joins:
+Click **New mask**, then choose a shape. In the combined layout, click
+the **+** beside the chosen mask to choose the operation and shape;
+**(download)** marks a shape whose model is not yet installed. In the
+separate layout, choose under **Add a shape**. The first shape always
+adds. From the second on, the operation sets how the next shape joins:
 
 | Mode | The mask becomes |
 |---|---|

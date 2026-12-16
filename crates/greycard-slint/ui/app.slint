@@ -5023,6 +5023,19 @@ export component App inherits Window {
                         focus-keys => { keys.focus(); }
                         renamed => { root.renamed(); }
                         combined-masks: root.combined-masks;
+                        component-names: root.component-names;
+                        component-kind: root.component-kind;
+                        depth-offered: root.depth-offered;
+                        shape-mode <=> root.shape-mode;
+                        parts-menu-shown <=> root.parts-menu-shown;
+                        landscape-menu-shown <=> root.landscape-menu-shown;
+                        landscape-offers: root.landscape-offers;
+                        landscape-kinds: root.landscape-kinds;
+                        add-shape(kind, mode) => { root.add-shape(kind, mode); }
+                        add-part(part, mode) => { root.add-part(part, mode); root.menu-done(); }
+                        find-landscape(mode) => { root.find-landscape(mode); }
+                        add-landscape(kind) => { root.add-landscape(kind); root.menu-done(); }
+                        landscape-menu-wanted => { return root.landscape-menu-wanted(); }
                         name-wanted <=> root.mask-name-wanted;
                         menu-done => { root.menu-done(); }
                         menu-shown => { return root.menu-shown(); }

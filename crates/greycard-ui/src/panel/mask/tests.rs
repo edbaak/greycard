@@ -467,8 +467,6 @@ fn combined_name_editing_works_in_a_scrolled_mask_list() {
 
 #[test]
 fn combined_shape_menu_preserves_shape_choices_and_modes() {
-    use slint::platform::PointerEventButton;
-
     let app = window(1);
     app.window()
         .set_size(slint::LogicalSize::new(1500.0, 1000.0));
@@ -476,6 +474,8 @@ fn combined_shape_menu_preserves_shape_choices_and_modes() {
     app.invoke_select(0);
     app.set_combined_masks(true);
     app.invoke_combined_masks_changed();
+    state.borrow_mut().develop.source_size = (400, 300);
+    state.borrow_mut().develop.image_size = (400, 300);
     app.invoke_new_mask();
     app.global::<crate::MaskModels>().set_subject_missing(true);
     app.set_depth_offered(false);
@@ -485,19 +485,16 @@ fn combined_shape_menu_preserves_shape_choices_and_modes() {
         0
     );
     assert_eq!(app.get_component_names().row_count(), 0);
-    let open = || {
-        crate::testing::click_id(&app, "AdjustmentsSection::compact-shape-button");
-        crate::testing::menu_entries(&app)
-    };
-    let (at, size) = crate::testing::by_id(&app, "AdjustmentsSection::compact-shape-button");
-    click(&app, at.x + size.width - 8.0, at.y + size.height / 2.0);
-    let entries = crate::testing::menu_entries(&app);
+    crate::testing::click_id(&app, "AdjustmentsList::add-shape-button");
+    settle_layout(&app);
+    choose_shape_operation(&app, "Subtract");
+    assert_eq!(app.get_shape_mode(), "Add", "the first shape only adds");
     for label in [
         "Linear",
         "Radial",
         "Brush",
-        "Subject (download)",
-        "Background (download)",
+        "Subject",
+        "Background",
         "Sky",
         "Landscape",
         "Object",
@@ -506,44 +503,47 @@ fn combined_shape_menu_preserves_shape_choices_and_modes() {
         "Color",
     ] {
         assert!(
-            entries.iter().any(|e| e.accessible_label().is_some_and(
-                |s| s.as_str() == label || s.as_str() == format!("{label} (download)")
-            )),
+            crate::testing::keyed(&app, "ShapeChooser::shape-choice", label).is_some(),
             "missing {label}"
         );
     }
-    assert!(
-        !entries
-            .iter()
-            .any(|e| e.accessible_label().as_deref() == Some("Depth"))
+    assert_eq!(
+        crate::testing::count_id(&app, "ShapeChooser::depth-choice"),
+        0
     );
-    let luminance = entries
-        .iter()
-        .find(|e| e.accessible_label().as_deref() == Some("Luminance"))
-        .unwrap();
-    luminance.mock_single_click(PointerEventButton::Left);
-    assert_eq!(app.get_component_kind(), "Luminance");
+    assert_eq!(crate::testing::count_labeled(&app, "Subject (download)"), 1);
+    let linear = crate::testing::keyed(&app, "ShapeChooser::shape-choice", "Linear").unwrap();
+    click_popup_element(&app, &linear);
+    app.invoke_place_pressed(300.0, 300.0, false);
+    app.invoke_place_dragged(400.0, 400.0);
+    app.invoke_place_released();
+    assert_eq!(app.get_component_kind(), "Linear");
     assert_eq!(
         state.borrow().develop.edit.adjustments[0].mask.components[0].mode,
         Mode::Add
     );
     settle_layout(&app);
     assert_eq!(app.get_component_names().row_count(), 1);
-    let (at, size) = crate::testing::by_id(&app, "AdjustmentsSection::shape-mode-row");
-    click(&app, at.x + size.width / 2.0, at.y + size.height / 2.0);
+    crate::testing::click_id(&app, "AdjustmentsList::add-shape-button");
+    choose_shape_operation(&app, "Subtract");
     assert_eq!(app.get_shape_mode(), "Subtract");
-    app.set_depth_offered(true);
-    let entries = open();
-    let depth = entries
-        .iter()
-        .find(|e| e.accessible_label().as_deref() == Some("Depth"))
-        .expect("Depth when offered");
-    depth.mock_single_click(PointerEventButton::Left);
+    let radial = crate::testing::keyed(&app, "ShapeChooser::shape-choice", "Radial").unwrap();
+    click_popup_element(&app, &radial);
+    app.invoke_place_pressed(300.0, 300.0, false);
+    app.invoke_place_dragged(400.0, 400.0);
+    app.invoke_place_released();
     assert_eq!(
         state.borrow().develop.edit.adjustments[0].mask.components[1].mode,
         Mode::Subtract
     );
-    assert_eq!(app.get_component_kind(), "Depth");
+    assert_eq!(app.get_component_kind(), "Radial");
+    app.set_depth_offered(true);
+    crate::testing::click_id(&app, "AdjustmentsList::add-shape-button");
+    assert_eq!(app.get_shape_mode(), "Add", "each menu opens on Add");
+    assert_eq!(
+        crate::testing::count_id(&app, "ShapeChooser::depth-choice"),
+        1
+    );
 }
 
 #[test]
@@ -560,7 +560,8 @@ fn combined_shape_menu_opens_people_and_landscape_choices() {
     app.invoke_combined_masks_changed();
     app.invoke_new_mask();
     settle_layout(&app);
-    app.set_shape_mode("Intersect".into());
+    app.invoke_add_shape("Luminance".into(), "Add".into());
+    settle_layout(&app);
 
     let picked = Rc::new(RefCell::new(Vec::new()));
     let parts = picked.clone();
@@ -584,16 +585,11 @@ fn combined_shape_menu_opens_people_and_landscape_choices() {
     app.on_landscape_menu_wanted(|| true);
 
     let choose = |name: &str| {
-        crate::testing::click_id(&app, "AdjustmentsSection::compact-shape-button");
-        let entry = crate::testing::menu_entries(&app)
-            .into_iter()
-            .find(|e| {
-                e.accessible_label().is_some_and(|label| {
-                    label.as_str() == name || label.as_str() == format!("{name} (download)")
-                })
-            })
+        crate::testing::click_id(&app, "AdjustmentsList::add-shape-button");
+        choose_shape_operation(&app, "Intersect");
+        let entry = crate::testing::keyed(&app, "ShapeChooser::shape-choice", name)
             .unwrap_or_else(|| panic!("no {name}"));
-        entry.mock_single_click(PointerEventButton::Left);
+        click_popup_element(&app, &entry);
     };
     choose("People");
     settle_layout(&app);
@@ -619,6 +615,42 @@ fn combined_shape_menu_opens_people_and_landscape_choices() {
         .expect("Landscape's result menu");
     water.mock_single_click(PointerEventButton::Left);
     assert_eq!(picked.borrow()[2], ("Water".into(), "offered".into()));
+}
+
+fn choose_shape_operation(app: &App, mode: &str) {
+    use i_slint_backend_testing::ElementHandle;
+
+    let row = ElementHandle::find_by_element_id(app, "ShapeChooser::shape-operation")
+        .next()
+        .expect("shape operation");
+    let segment = row
+        .query_descendants()
+        .match_id("Segmented::seg")
+        .find_all()
+        .into_iter()
+        .find(|e| crate::testing::key_of(e).as_deref() == Some(mode))
+        .expect("operation choice");
+    click_popup_element(app, &segment);
+}
+
+fn click_popup_element(app: &App, element: &i_slint_backend_testing::ElementHandle) {
+    use i_slint_core::window::PopupWindowLocation;
+    use slint::private_unstable_api::re_exports::WindowInner;
+
+    let (x, y) = {
+        let popups = WindowInner::from_pub(app.window()).active_popups();
+        match &popups.last().expect("open popup").location {
+            PopupWindowLocation::ChildWindow(at) => (at.x, at.y),
+            PopupWindowLocation::TopLevel(_) => panic!("a popup in its own window"),
+        }
+    };
+    let at = element.absolute_position();
+    let size = element.size();
+    click(
+        app,
+        x + at.x + size.width / 2.0,
+        y + at.y + size.height / 2.0,
+    );
 }
 
 #[test]
