@@ -211,6 +211,9 @@ Pressing the **middle button** during the drag does the same.
 
 Click **Brush** and paint. While a brush is chosen, the button reads
 **Paint**, and new strokes go into the same brush.
+Selecting another shape puts the brush down and hides its readout.
+In the combined layout, selecting the Brush row reactivates it and
+brings the readout back.
 
 While the brush is active, a readout at the bottom of the picture shows
 its Size, Feather, Opacity, Flow, current operation, and gesture hints.

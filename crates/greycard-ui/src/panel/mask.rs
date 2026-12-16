@@ -2589,6 +2589,15 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             // The old shape's controls go to it first.
             let edit = read_edit(&app, &st.develop.edit, st.develop.target);
             st.develop.edit = edit;
+            let brush_changed = st
+                .develop
+                .placing
+                .as_ref()
+                .is_some_and(|p| p.kind.is_brush() && p.component != usize::try_from(c).ok());
+            let develop = brush_changed && put_down(&mut st, &app);
+            if brush_changed {
+                tool_down(&mut st, &app);
+            }
             app.set_component(c);
             if let Some(a) = st
                 .develop
@@ -2598,6 +2607,22 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                 show_component(&a.mask, &app);
             }
             crate::panel::parts::rearm(&mut st, &app);
+            let activate_brush =
+                app.get_combined_masks()
+                    && app.get_component_kind() == "Brush"
+                    && !st.develop.placing.as_ref().is_some_and(|p| {
+                        p.kind.is_brush() && p.component == usize::try_from(c).ok()
+                    });
+            drop(st);
+            if develop {
+                app.invoke_develop_changed();
+            }
+            if brush_changed {
+                app.invoke_view_changed();
+            }
+            if activate_brush {
+                app.invoke_add_shape("Brush".into(), "Add".into());
+            }
         });
     }
     {

@@ -818,6 +818,50 @@ fn brush_strokes(state: &Rc<Shared>) -> Vec<greycard_edit::brush::Stroke> {
 }
 
 #[test]
+fn selecting_a_radial_shape_puts_the_quick_brush_down() {
+    let (app, state, _worker) = hover_frame(1.0);
+    app.set_combined_masks(true);
+    app.invoke_combined_masks_changed();
+    app.invoke_select_quick_brush("exposure-minus".into());
+    crate::testing::drag(&app, &[(600.0, 400.0), (620.0, 420.0)]);
+    settle_save();
+    app.invoke_add_shape("Radial".into(), "Add".into());
+    crate::testing::drag(&app, &[(600.0, 400.0), (700.0, 450.0)]);
+    settle_save();
+    app.invoke_component_changed(0);
+    assert_eq!(crate::testing::count_id(&app, "Viewport::brush-status"), 1);
+    app.invoke_component_changed(0);
+    assert_eq!(
+        app.get_placing(),
+        "Brush",
+        "selecting it again keeps it active"
+    );
+
+    app.invoke_component_changed(1);
+    assert_eq!(app.get_component_kind(), "Radial");
+    assert_eq!(app.get_placing(), "");
+    assert!(state.borrow().develop.placing.is_none());
+    assert_eq!(crate::testing::count_id(&app, "Viewport::brush-status"), 0);
+    let before = brush_strokes(&state).len();
+    crate::testing::drag(&app, &[(600.0, 400.0), (620.0, 420.0)]);
+    assert_eq!(brush_strokes(&state).len(), before);
+
+    app.invoke_component_changed(0);
+    assert_eq!(app.get_placing(), "Brush");
+    assert_eq!(crate::testing::count_id(&app, "Viewport::brush-status"), 1);
+    crate::testing::drag(&app, &[(600.0, 400.0), (620.0, 420.0)]);
+    assert_eq!(brush_strokes(&state).len(), before + 1);
+    assert_eq!(
+        state.borrow().develop.edit.adjustments[0]
+            .mask
+            .components
+            .len(),
+        2,
+        "reactivates the existing brush, without adding a shape"
+    );
+}
+
+#[test]
 fn brush_readout_follows_the_active_brush() {
     let app = window(1);
     app.set_placing("".into());
