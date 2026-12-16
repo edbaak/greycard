@@ -833,6 +833,13 @@ export component AdjustmentsSection inherits Section {
     owner: root.show-owner ? root.adjustment-names[root.target] : "";
     hint: root.combined-masks && root.adjustment-name != "" ? "·  " + root.adjustment-name : "";
     icon: @image-url("../icons/layers.svg");
+    action: root.combined-masks && root.target > 0 ? @tr("Invert entire mask") : "";
+    action-icon: @image-url("../icons/contrast.svg");
+    action-checked: root.mask-invert;
+    action-clicked => {
+        root.mask-invert = !root.mask-invert;
+        root.view-changed();
+    }
     collapsed <=> root.collapsed-mask;
     if root.target > 0: VerticalLayout {
         spacing: Theme.space-2;
@@ -875,7 +882,7 @@ export component AdjustmentsSection inherits Section {
                         checked <=> root.show-mask;
                         toggled => { root.show-mask-toggled(); root.view-changed(); }
                     }
-                    invert-toggle := Toggle {
+                    if !root.combined-masks: invert-toggle := Toggle {
                         label: @tr("Invert");
                         checked <=> root.mask-invert;
                         toggled => { root.view-changed(); }

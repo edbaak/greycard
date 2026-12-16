@@ -146,6 +146,33 @@ fn combined_brush_settings_are_non_modal_and_escape_keeps_the_brush() {
 }
 
 #[test]
+fn combined_mask_header_inverts_the_whole_mask_without_folding() {
+    use i_slint_backend_testing::ElementHandle;
+    let app = window(1);
+    let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    app.set_combined_masks(true);
+    app.invoke_combined_masks_changed();
+    app.invoke_new_mask();
+    settle_layout(&app);
+    let button = ElementHandle::find_by_element_id(&app, "Section::header-action")
+        .find(|e| e.accessible_label().as_deref() == Some("Invert entire mask"))
+        .expect("whole-mask invert in the header");
+    let (at, size) = crate::testing::bounds_of(&button);
+    let collapsed = app.get_collapsed_mask();
+    click(&app, at.x + size.width / 2.0, at.y + size.height / 2.0);
+    assert!(app.get_mask_invert());
+    assert_eq!(button.accessible_checked(), Some(true));
+    assert_eq!(app.get_collapsed_mask(), collapsed);
+    assert_eq!(
+        crate::testing::count_id(&app, "AdjustmentsSection::invert-toggle"),
+        0
+    );
+    click(&app, at.x + size.width / 2.0, at.y + size.height / 2.0);
+    assert!(!app.get_mask_invert());
+}
+
+#[test]
 fn brush_settings_follow_the_active_brush_and_leave_the_legacy_layout_unchanged() {
     let app = window(1);
     app.window()

@@ -2,6 +2,7 @@ import { Theme } from "../theme.slint";
 import { Folds, SectionDrag, SliderKeys, Typing } from "globals.slint";
 import { TipArea } from "tip.slint";
 import { Switch } from "toggle.slint";
+import { IconButton } from "button.slint";
 
 // A section: a header of icon, title and chevron over a rule, and
 // the body under it. The header folds the body away and back. A
@@ -26,6 +27,8 @@ export component Section inherits VerticalLayout {
     // what it says and leaves the fold as it is, so it is there with
     // the section folded too. Empty for none.
     in property <string> action;
+    in property <image> action-icon;
+    in property <bool> action-checked: false;
     callback action-clicked();
     // A reset at the header's right, left of the switch or of its
     // room: a click puts the whole section back to what a new edit
@@ -331,7 +334,16 @@ export component Section inherits VerticalLayout {
                     height: 100%;
                 }
             }
-            if root.action != "": Rectangle {
+            if root.action != "" && root.action-icon.width > 0: header-action := IconButton {
+                icon: root.action-icon;
+                label: root.action;
+                focusable: true;
+                accessible-checkable: true;
+                accessible-checked: root.action-checked;
+                background: root.action-checked ? Theme.accent-muted : transparent;
+                clicked => { root.action-clicked(); }
+            }
+            if root.action != "" && root.action-icon.width == 0: Rectangle {
                 width: action-text.preferred-width + 2 * Theme.space-1;
                 border-radius: Theme.radius-sm;
                 background: action-area.pressed ? Theme.pressed : action-area.has-hover ? Theme.hover : transparent;

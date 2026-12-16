@@ -119,6 +119,9 @@ those are about the shape.
 
 **Invert** flips the whole mask: the adjustment then acts everywhere
 the shapes are not.
+In the combined layout, use the invert icon in the **MASK** heading;
+its highlighted state means the entire mask is inverted. Each shape's
+own invert icon still affects only that shape.
 
 **O** turns the chosen mask's **Show mask** on or off.
 
