@@ -619,7 +619,13 @@ impl Renderer {
             look_out: self.look.from_lut,
             range: [
                 range_reads(&v.locals),
-                if v.mask_alone { 1.0 } else { 0.0 },
+                if v.mask_alone {
+                    1.0
+                } else if v.mask_grayscale {
+                    2.0
+                } else {
+                    0.0
+                },
                 v.light.exposure,
                 v.weigh_by.map(|k| k as f32 + 1.0).unwrap_or(0.0),
             ],

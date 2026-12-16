@@ -244,6 +244,74 @@ fn gpu_against_cpu_sampled(
 /// the skin preset and one at a blue, and each kind intersected
 /// with a drawn gradient: the skin, which a real frame of browns
 /// and reds has plenty of, and the lightness from 30 up.
+fn grayscale_mask_reference(rgb: [u8; 4], coverage: f32, opacity: f32) -> u8 {
+    let gray = 0.2126 * f32::from(rgb[0]) + 0.7152 * f32::from(rgb[1]) + 0.0722 * f32::from(rgb[2]);
+    (gray * coverage * opacity.clamp(0.0, 1.0)).round() as u8
+}
+
+#[test]
+fn grayscale_mask_keeps_picture_detail_and_fades_by_coverage_and_opacity() {
+    let Some((device, queue)) = device("grayscale mask picture") else {
+        return;
+    };
+    let image = field();
+    let (w, h) = (image.width as u32, image.height as u32);
+    let mut renderer = Renderer::new(&device, &queue);
+    renderer.upload(&Halves::from_image(&image, None));
+    let mut view = View::blank();
+    view.center = (w as f32 / 2.0, h as f32 / 2.0);
+    view.plane = (w as f32, h as f32);
+    view.frame_size = (w as f32, h as f32);
+    view.locals = vec![local_of(vec![(
+        Shape::Radial {
+            center: [0.5, 0.5],
+            radius: [0.4, 0.4],
+            angle: 0.0,
+            feather: 0.5,
+        },
+        Mode::Add,
+    )])];
+    let mut shot = |v: &View| {
+        let texture = renderer.render(w, h, v).0;
+        renderer.read_back(&texture).expect("read back")
+    };
+    let picture = shot(&view);
+    view.show_mask = Some(0);
+    view.mask_alone = true;
+    let coverage = shot(&view);
+    assert!(coverage.pixels().any(|p| p[0] == 0));
+    assert!(coverage.pixels().any(|p| p[0] == 255));
+    assert!(coverage.pixels().any(|p| p[0] > 0 && p[0] < 255));
+    view.mask_alone = false;
+    view.mask_grayscale = true;
+    for opacity in [1.0, 0.35] {
+        view.locals[0].opacity = opacity;
+        let grayscale = shot(&view);
+        for ((pixel, source), weight) in grayscale
+            .pixels()
+            .zip(picture.pixels())
+            .zip(coverage.pixels())
+        {
+            let expected =
+                grayscale_mask_reference(source.0, f32::from(weight[0]) / 255.0, opacity);
+            assert!(pixel[0].abs_diff(expected) <= 2, "{pixel:?} vs {expected}");
+            assert_eq!(pixel[0], pixel[1]);
+            assert_eq!(pixel[0], pixel[2]);
+            assert_eq!(pixel[3], 255);
+        }
+        let selected: Vec<_> = grayscale
+            .pixels()
+            .zip(coverage.pixels())
+            .filter(|(_, weight)| weight[0] == 255)
+            .map(|(pixel, _)| pixel[0])
+            .collect();
+        assert!(
+            selected.iter().max().unwrap() - selected.iter().min().unwrap() > 8,
+            "the full mask retains picture detail, not a uniform silhouette"
+        );
+    }
+}
+
 fn range_locals() -> Vec<Local> {
     vec![
         local_of(vec![(

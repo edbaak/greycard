@@ -10,6 +10,8 @@ choose **Global** or a mask from the list on the Develop panel instead.
 The sections below edit the chosen row. Turn it off to return to the
 separate Develop and Masks tabs. The instructions below name the
 separate Masks tab; in the combined layout, use the list on Develop.
+For a walkthrough of the new layout and controls, see
+[Editing with the combined panel](masking-workflow.md).
 
 ## Quick Brushes
 
@@ -126,7 +128,7 @@ own invert icon still affects only that shape.
 
 **O** turns the chosen mask's **Show mask** on or off.
 
-In the combined layout, the **Mask** dropdown at the top of the image
+In the combined layout, the **Mask** dropdown in the toolbar above the image
 replaces the Show mask switch:
 
 - **Automatic** keeps the behavior described above, including temporary
@@ -134,10 +136,10 @@ replaces the Show mask switch:
 - **Off** hides the mask, including hover previews.
 - **Overlay** keeps the selected mask's red overlay visible while you
   edit, instead of hiding it when an adjustment changes.
-- **Grayscale** replaces the photo with the selected mask's coverage:
-  black is unselected, white is fully selected, and gray is partial
-  coverage. It shows the mask itself, before the mask's Opacity scales
-  the adjustment.
+- **Grayscale** shows the photo in gray tones through the selected mask.
+  Fully selected areas retain the photo's grayscale detail; partial
+  coverage fades that detail toward black, and unselected areas are
+  black. The mask's Opacity also scales its visibility.
 
 Explicit modes stay selected when you change masks. In Overlay or
 Grayscale, **O** switches to Off; press it again to restore the last
@@ -238,8 +240,10 @@ Selecting another shape puts the brush down and hides its readout.
 In the combined layout, selecting the Brush row reactivates it and
 brings the readout back.
 
-While the brush is active, a readout at the bottom of the picture shows
-its Size, Feather, Opacity, Flow, current operation, and gesture hints.
+While the brush is active, a readout in the top toolbar, beside the Mask
+dropdown in the combined layout, shows its Size, Feather, Opacity, Flow,
+current operation, and gesture hints. Selecting another shape or putting
+the brush down hides it. The bottom status line remains unchanged.
 
 By default, paint to add. Hold **Option** on a Mac (**Alt** elsewhere) while
 painting to subtract, or **Command** (**Ctrl** elsewhere) to erase.

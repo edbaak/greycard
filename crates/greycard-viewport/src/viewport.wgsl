@@ -1092,6 +1092,11 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (p.show_mask > 0.5 && !bare) {
         let k = u32(p.show_mask) - 1u;
         if (k < count) {
+            if (p.range.y > 1.5) {
+                let acts = weights[k] * clamp(locals[k].tone.y, 0.0, 1.0);
+                let gray = dot(d, vec3<f32>(0.2126, 0.7152, 0.0722));
+                return vec4<f32>(vec3<f32>(gray * acts), 1.0);
+            }
             if (p.range.y > 0.5) {
                 return vec4<f32>(vec3<f32>(weights[k]), 1.0);
             }

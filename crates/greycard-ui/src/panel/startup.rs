@@ -1727,7 +1727,7 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
                         view.show_mask = lit_shape;
                     }
                     if focus_shown.is_some() {
-                        view.mask_alone = false;
+                        view.mask_grayscale = false;
                     }
                     // The navigator's rectangle: what the view shows of
                     // the frame, as fractions of it.
@@ -3079,7 +3079,8 @@ pub(crate) fn develop_view(app: &App, edit: &Edit, d: Drawn) -> View {
         show_mask: crate::panel::mask::shown_mask(app, d.target),
         show_sharpen: app.get_show_sharpen_mask() && app.get_sharpen(),
         show_output_sharpen: app.get_show_output_sharpen_mask() && app.get_output_sharpen_enabled(),
-        mask_alone: app.get_combined_masks()
+        mask_alone: false,
+        mask_grayscale: app.get_combined_masks()
             && app.get_mask_display_mode() == crate::MaskDisplayMode::Grayscale
             && d.target.is_some(),
         weigh_by: None,

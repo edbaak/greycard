@@ -734,6 +734,7 @@ fn original_view(
         show_mask: None,
         show_sharpen: false,
         mask_alone: false,
+        mask_grayscale: false,
         weigh_by: None,
         source: kind.lifted(original),
         profile_tone: tone,

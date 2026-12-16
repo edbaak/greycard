@@ -1,11 +1,12 @@
-// Top bar across the window above the strips and body: the banner for a
-// lost GPU in the middle, and at its right, in this order: the jobs
+// Top bar across the window above the strips and body: mask viewing
+// controls above the image, the banner for a lost GPU, and at its right: the jobs
 // running (what they are doing in words, then the ring of how far they
 // have got), a newer release while there is one, and the Help menu.
 // The jobs' list opens under the bar on a click.
 
 import { Theme } from "../theme.slint";
-import { JobRow } from "../structs.slint";
+import { JobRow, MaskDisplayMode } from "../structs.slint";
+import { DropdownButton } from "../kit/dropdown.slint";
 import { PanelButton } from "../kit/button.slint";
 import { ScrollPane } from "../kit/scroll.slint";
 import { StripIcon, StripCard } from "sidebars.slint";
@@ -79,6 +80,16 @@ component JobsButton inherits Rectangle {
 }
 
 export component TopBar inherits Rectangle {
+    in property <bool> mask-display-available;
+    in property <length> mask-display-x;
+    in property <MaskDisplayMode> mask-display-mode;
+    callback mask-display-changed(MaskDisplayMode);
+    in property <bool> brush-active;
+    in property <float> brush-size;
+    in property <float> brush-feather;
+    in property <float> brush-opacity;
+    in property <float> brush-flow;
+    in property <string> brush-op;
     /// The jobs list, its count running, a failure among it, and the
     /// share of the running work done (-1 for none).
     in property <[JobRow]> jobs;
@@ -151,6 +162,59 @@ export component TopBar inherits Rectangle {
         height: 1px;
         background: Theme.border;
     }
+    mask-display-button := DropdownButton {
+        visible: root.mask-display-available;
+        x: max(Theme.space-2, min(root.mask-display-x,
+            root.width - right-row.preferred-width - self.width - Theme.space-2));
+        y: (root.height - self.height) / 2;
+        accessible-name: @tr("Mask display");
+        text: root.mask-display-mode == MaskDisplayMode.off ? @tr("Mask: Off")
+            : root.mask-display-mode == MaskDisplayMode.overlay ? @tr("Mask: Overlay")
+            : root.mask-display-mode == MaskDisplayMode.grayscale ? @tr("Mask: Grayscale")
+            : @tr("Mask: Automatic");
+        current: root.mask-display-mode == MaskDisplayMode.off ? "Off"
+            : root.mask-display-mode == MaskDisplayMode.overlay ? "Overlay"
+            : root.mask-display-mode == MaskDisplayMode.grayscale ? "Grayscale" : "Automatic";
+        options: [
+            { key: "Automatic", label: @tr("Automatic") },
+            { key: "Off", label: @tr("Off") },
+            { key: "Overlay", label: @tr("Overlay") },
+            { key: "Grayscale", label: @tr("Grayscale") },
+        ];
+        selected(mode) => {
+            root.mask-display-changed(mode == "Off" ? MaskDisplayMode.off
+                : mode == "Overlay" ? MaskDisplayMode.overlay
+                : mode == "Grayscale" ? MaskDisplayMode.grayscale : MaskDisplayMode.automatic);
+        }
+    }
+    brush-status-slot := Rectangle {
+        x: root.mask-display-available
+            ? mask-display-button.x + mask-display-button.width + Theme.space-3
+            : root.mask-display-x;
+        width: max(0px, root.width - right-row.preferred-width - self.x - Theme.space-2
+            - (root.gpu-banner ? min(600px, root.width / 2) : 0px));
+        height: root.height;
+        if root.brush-active: brush-status := Rectangle {
+            brush-status-text := Text {
+                width: parent.width;
+                height: parent.height;
+                overflow: elide;
+                vertical-alignment: center;
+                text: @tr("Size {}% · Feather {}% · Opacity {}% · Flow {}% · {}",
+                    round(root.brush-size * 1000) / 10,
+                    round(root.brush-feather * 100),
+                    round(root.brush-opacity * 100),
+                    round(root.brush-flow * 100),
+                    root.brush-op == "Subtract" ? @tr("Subtract")
+                        : root.brush-op == "Erase" ? @tr("Erase") : @tr("Add"))
+                    + (Platform.os == OperatingSystemType.macos
+                        ? @tr(" · Option: Subtract · Command: Erase")
+                        : @tr(" · Alt: Subtract · Ctrl: Erase"));
+                color: Theme.text-secondary;
+                font-size: Theme.font-xs;
+            }
+        }
+    }
     right-row := HorizontalLayout {
         alignment: end;
         // Align the rightmost button's center with the right tool strip.
@@ -213,15 +277,19 @@ export component TopBar inherits Rectangle {
     // bar, with the GPU to ask for again once, until dismissed. As
     // wide as its words, and never into the row at the right (the
     // jobs' words grow it): its width, and at least two buttons', is
-    // kept clear on each side.
+    // kept clear on each side, with the mask control's room at the left.
     property <length> banner-clear: max(2 * Theme.sidebar-strip, right-row.preferred-width) + Theme.space-2;
+    property <length> banner-left-clear: max(root.banner-clear,
+        root.mask-display-available ? mask-display-button.x + mask-display-button.width + Theme.space-2 : 0px,
+        root.brush-active ? brush-status-slot.x + brush-status-slot.width + Theme.space-2 : 0px);
     // Top bar banner: an error on the GPU turned acceleration off
     property <string> gpu-failed: @tr("Error encountered on the GPU: Disabling GPU acceleration");
     // Top bar banner: the GPU failed again after a retry
     property <string> gpu-failed-again: @tr("Error encountered on the GPU again: GPU acceleration stays off");
     if root.gpu-banner: gpu-banner := Rectangle {
-        width: min(self.preferred-width, root.width - 2 * root.banner-clear);
-        x: (root.width - self.width) / 2;
+        width: min(self.preferred-width, max(0px, root.width - root.banner-left-clear - root.banner-clear));
+        x: clamp((root.width - self.width) / 2, root.banner-left-clear,
+            max(root.banner-left-clear, root.width - root.banner-clear - self.width));
         y: (root.height - self.height) / 2;
         height: Theme.control-height + 2 * Theme.space-1;
         background: Theme.raised;

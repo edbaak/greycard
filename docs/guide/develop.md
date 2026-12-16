@@ -5,6 +5,9 @@ chapter goes through it top to bottom. For edits to part of the
 picture, see [Masks](masks.md). For presets and undo, see
 [Presets, history and several frames](presets-and-history.md).
 
+To keep whole-picture and local edits in one panel, see
+[Editing with the combined panel](masking-workflow.md).
+
 ## Working with the panel
 
 ### Camera preview first

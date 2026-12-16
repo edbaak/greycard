@@ -791,6 +791,7 @@ fn whole_frame(v: &View, weigh_by: Option<usize>, most: u32) -> View {
         show_sharpen: false,
         show_output_sharpen: false,
         mask_alone: false,
+        mask_grayscale: false,
         weigh_by,
         weigh_share: v.empty_black,
         warn: Warn::default(),

@@ -176,6 +176,8 @@ pub struct View {
     /// Draw the shown mask's weight alone, as grey, rather than the
     /// picture under it: what the GPU check reads back.
     pub mask_alone: bool,
+    /// Show the displayed picture in grayscale, faded by the shown mask.
+    pub mask_grayscale: bool,
     /// Write this local's mask coverage into the alpha, for the
     /// scopes to weigh by (`scope.wgsl`). Only the analysis draw of
     /// [`Renderer::analyze`] sets it; the alpha is 1 otherwise.
@@ -278,6 +280,7 @@ impl View {
             show_sharpen: false,
             show_output_sharpen: false,
             mask_alone: false,
+            mask_grayscale: false,
             weigh_by: None,
             weigh_share: false,
             vignette: Vignette::default(),

@@ -4849,12 +4849,6 @@ export component App inherits Window {
                 placing <=> root.placing;
                 brush-size <=> root.brush-size;
                 brush-feather <=> root.brush-feather;
-                brush-opacity: root.brush-flow;
-                mask-display-available: root.combined-masks && root.target > 0
-                    && !root.grid-open && !root.cull-mode;
-                mask-display-mode: root.mask-display-mode;
-                mask-display-changed(mode) => { root.mask-display-changed(mode); }
-                brush-flow: root.brush-dab-flow;
                 brush-op <=> root.brush-op;
                 brush-alt-held: root.brush-alt-held;
                 brush-control-held: root.brush-control-held;
@@ -7411,6 +7405,18 @@ export component App inherits Window {
         visible: !root.chrome-away;
         width: root.width;
         height: root.top-h;
+        mask-display-available: root.combined-masks && root.target > 0
+            && !root.grid-open && !root.cull-mode && !root.placeholder && !root.original-on;
+        mask-display-x: view.absolute-position.x + Theme.space-3;
+        mask-display-mode: root.mask-display-mode;
+        mask-display-changed(mode) => { root.mask-display-changed(mode); }
+        brush-active: root.placing == "Brush" && !root.grid-open && !root.cull-mode
+            && !root.placeholder && !root.original-on;
+        brush-size: root.brush-size;
+        brush-feather: root.brush-feather;
+        brush-opacity: root.brush-flow;
+        brush-flow: root.brush-dab-flow;
+        brush-op: root.brush-effective-op;
         jobs: root.jobs;
         jobs-running: root.jobs-running;
         jobs-failed: root.jobs-failed;

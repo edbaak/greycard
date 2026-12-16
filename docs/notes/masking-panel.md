@@ -25,7 +25,9 @@ dismissing them. The separate layout keeps the settings in the mask
 section.
 
 While a brush is in hand, its settings, operation, and modifier hints
-are also shown at the bottom of the picture. Option/Alt temporarily
+are also shown in the top toolbar beside the mask-display dropdown.
+They disappear when the brush is put down; the bottom status line is
+unchanged. Option/Alt temporarily
 subtracts and Command/Ctrl temporarily erases; the operation is captured
 at the start of the stroke. The choices remain in the brush settings
 for use without modifiers.
@@ -39,6 +41,9 @@ The combined layout keeps mask viewing above the picture, separate from
 the mask's edit controls. A text dropdown names Automatic, Off, Overlay,
 or Grayscale. Automatic retains the existing editing and hover previews;
 explicit modes follow the selected mask and override automatic hiding
-and hover previews. Grayscale uses the renderer's existing coverage-only
-path, not a monochrome conversion of the photo. O hides an explicit
-visible mode and restores it on the next press.
+and hover previews. The dropdown lives in the top toolbar, not over the
+photo. Grayscale shows the displayed photo in gray tones, multiplied by
+mask coverage and Opacity; it preserves detail instead of showing a
+white coverage silhouette. The renderer's coverage-only path remains
+separate for GPU parity checks. O hides an explicit visible mode and
+restores it on the next press.

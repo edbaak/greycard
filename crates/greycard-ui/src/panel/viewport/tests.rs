@@ -826,6 +826,16 @@ fn mask_display_modes_reach_the_view_and_restore_grayscale_on_o() {
     app.invoke_combined_masks_changed();
     app.set_panel_tab("Masks".into());
     app.invoke_new_mask();
+    let (button_at, button_size) = crate::testing::by_id(&app, "TopBar::mask-display-button");
+    let viewport_at =
+        i_slint_backend_testing::ElementHandle::find_by_element_type_name(&app, "Viewport")
+            .next()
+            .expect("viewport")
+            .absolute_position();
+    assert!(
+        button_at.y + button_size.height <= viewport_at.y,
+        "mask display is in the toolbar, above the image"
+    );
     let edit = Edit::default();
     let view = || {
         develop_view(
@@ -845,7 +855,7 @@ fn mask_display_modes_reach_the_view_and_restore_grayscale_on_o() {
             },
         )
     };
-    crate::testing::click_id(&app, "Viewport::mask-display-button");
+    crate::testing::click_id(&app, "TopBar::mask-display-button");
     let entries = crate::testing::menu_entries(&app);
     assert_eq!(entries.len(), 4);
     let grayscale = entries
@@ -857,20 +867,21 @@ fn mask_display_modes_reach_the_view_and_restore_grayscale_on_o() {
     }
     crate::testing::press(&app, slint::platform::Key::Return);
     assert_eq!(app.get_mask_display_mode(), MaskDisplayMode::Grayscale);
-    assert!(view().mask_alone);
+    assert!(view().mask_grayscale);
+    assert!(!view().mask_alone, "not a coverage-only silhouette");
     assert_eq!(view().show_mask, Some(0));
     assert_eq!(
-        crate::testing::label_of(&app, "Viewport::mask-display-button"),
+        crate::testing::label_of(&app, "TopBar::mask-display-button"),
         "Mask display"
     );
     over_picture(&app);
     press_key(&app, "o");
     assert_eq!(app.get_mask_display_mode(), MaskDisplayMode::Off);
-    assert!(!view().mask_alone);
+    assert!(!view().mask_grayscale);
     assert_eq!(view().show_mask, None);
     press_key(&app, "o");
     assert_eq!(app.get_mask_display_mode(), MaskDisplayMode::Grayscale);
-    assert!(view().mask_alone);
+    assert!(view().mask_grayscale);
 
     app.invoke_mask_display_changed(MaskDisplayMode::Overlay);
     app.set_show_mask(true);
@@ -885,7 +896,7 @@ fn mask_display_modes_reach_the_view_and_restore_grayscale_on_o() {
         Some(0),
         "explicit mode overrides automatic hiding"
     );
-    assert!(!view().mask_alone);
+    assert!(!view().mask_grayscale);
     app.invoke_mask_display_changed(MaskDisplayMode::Automatic);
     assert_eq!(view().show_mask, None);
     app.set_show_mask(true);
@@ -893,7 +904,7 @@ fn mask_display_modes_reach_the_view_and_restore_grayscale_on_o() {
     app.set_combined_masks(false);
     app.set_mask_display_mode(MaskDisplayMode::Grayscale);
     assert!(
-        !view().mask_alone,
+        !view().mask_grayscale,
         "separate layout keeps its existing display"
     );
 }
@@ -910,7 +921,11 @@ fn selecting_a_radial_shape_puts_the_quick_brush_down() {
     crate::testing::drag(&app, &[(600.0, 400.0), (700.0, 450.0)]);
     settle_save();
     app.invoke_component_changed(0);
-    assert_eq!(crate::testing::count_id(&app, "Viewport::brush-status"), 1);
+    assert_eq!(crate::testing::count_id(&app, "TopBar::brush-status"), 1);
+    let (readout_at, _) = crate::testing::by_id(&app, "TopBar::brush-status");
+    let (dropdown_at, dropdown_size) = crate::testing::by_id(&app, "TopBar::mask-display-button");
+    assert!(readout_at.x >= dropdown_at.x + dropdown_size.width);
+    assert!(readout_at.y <= dropdown_at.y);
     app.invoke_component_changed(0);
     assert_eq!(
         app.get_placing(),
@@ -922,14 +937,14 @@ fn selecting_a_radial_shape_puts_the_quick_brush_down() {
     assert_eq!(app.get_component_kind(), "Radial");
     assert_eq!(app.get_placing(), "");
     assert!(state.borrow().develop.placing.is_none());
-    assert_eq!(crate::testing::count_id(&app, "Viewport::brush-status"), 0);
+    assert_eq!(crate::testing::count_id(&app, "TopBar::brush-status"), 0);
     let before = brush_strokes(&state).len();
     crate::testing::drag(&app, &[(600.0, 400.0), (620.0, 420.0)]);
     assert_eq!(brush_strokes(&state).len(), before);
 
     app.invoke_component_changed(0);
     assert_eq!(app.get_placing(), "Brush");
-    assert_eq!(crate::testing::count_id(&app, "Viewport::brush-status"), 1);
+    assert_eq!(crate::testing::count_id(&app, "TopBar::brush-status"), 1);
     crate::testing::drag(&app, &[(600.0, 400.0), (620.0, 420.0)]);
     assert_eq!(brush_strokes(&state).len(), before + 1);
     assert_eq!(
@@ -946,7 +961,7 @@ fn selecting_a_radial_shape_puts_the_quick_brush_down() {
 fn brush_readout_follows_the_active_brush() {
     let app = window(1);
     app.set_placing("".into());
-    assert_eq!(crate::testing::count_id(&app, "Viewport::brush-status"), 0);
+    assert_eq!(crate::testing::count_id(&app, "TopBar::brush-status"), 0);
 
     app.set_brush_size(0.05);
     app.set_brush_feather(0.5);
@@ -955,17 +970,21 @@ fn brush_readout_follows_the_active_brush() {
     app.set_brush_op("Add".into());
     app.set_placing("Brush".into());
     assert!(
-        crate::testing::label_of(&app, "Viewport::brush-status-text")
+        crate::testing::label_of(&app, "TopBar::brush-status-text")
             .starts_with("Size 5% · Feather 50% · Opacity 100% · Flow 3% · Add")
     );
     app.set_brush_dab_flow(0.25);
     app.set_brush_op("Erase".into());
     assert!(
-        crate::testing::label_of(&app, "Viewport::brush-status-text")
+        crate::testing::label_of(&app, "TopBar::brush-status-text")
             .starts_with("Size 5% · Feather 50% · Opacity 100% · Flow 25% · Erase")
     );
+    app.set_original_on(true);
+    assert_eq!(crate::testing::count_id(&app, "TopBar::brush-status"), 0);
+    app.set_original_on(false);
+    assert_eq!(crate::testing::count_id(&app, "TopBar::brush-status"), 1);
     app.set_placing("".into());
-    assert_eq!(crate::testing::count_id(&app, "Viewport::brush-status"), 0);
+    assert_eq!(crate::testing::count_id(&app, "TopBar::brush-status"), 0);
 }
 
 #[test]
@@ -997,7 +1016,7 @@ fn brush_modifier_gestures_hold_the_operation_for_the_stroke() {
     key(Key::Alt, true);
     assert_eq!(app.get_brush_effective_op(), "Subtract");
     assert!(
-        crate::testing::label_of(&app, "Viewport::brush-status-text")
+        crate::testing::label_of(&app, "TopBar::brush-status-text")
             .contains("Flow 100% · Subtract")
     );
     drag();
@@ -1021,7 +1040,7 @@ fn brush_modifier_gestures_hold_the_operation_for_the_stroke() {
     settle_save();
     assert_eq!(app.get_brush_effective_op(), "Add");
     assert!(
-        crate::testing::label_of(&app, "Viewport::brush-status-text").contains("Flow 100% · Add")
+        crate::testing::label_of(&app, "TopBar::brush-status-text").contains("Flow 100% · Add")
     );
     drag();
     assert_eq!(
