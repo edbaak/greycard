@@ -858,9 +858,10 @@ fn mask_display_modes_reach_the_view_and_restore_grayscale_on_o() {
     crate::testing::click_id(&app, "TopBar::mask-display-button");
     let entries = crate::testing::menu_entries(&app);
     assert_eq!(entries.len(), 4);
+    let grayscale_title = crate::i18n::text("Grayscale");
     let grayscale = entries
         .iter()
-        .position(|e| e.accessible_label().as_deref() == Some("Grayscale"))
+        .position(|e| e.accessible_label().as_deref() == Some(grayscale_title.as_str()))
         .expect("grayscale choice");
     for _ in 0..=grayscale {
         crate::testing::press(&app, slint::platform::Key::DownArrow);
@@ -872,7 +873,7 @@ fn mask_display_modes_reach_the_view_and_restore_grayscale_on_o() {
     assert_eq!(view().show_mask, Some(0));
     assert_eq!(
         crate::testing::label_of(&app, "TopBar::mask-display-button"),
-        "Mask display"
+        crate::tr!("Mask display")
     );
     over_picture(&app);
     press_key(&app, "o");
@@ -969,15 +970,25 @@ fn brush_readout_follows_the_active_brush() {
     app.set_brush_dab_flow(0.03);
     app.set_brush_op("Add".into());
     app.set_placing("Brush".into());
+    let readout = |flow, operation: &str| {
+        crate::tr!(
+            "Size {}% · Feather {}% · Opacity {}% · Flow {}% · {}",
+            5,
+            50,
+            100,
+            flow,
+            operation
+        )
+    };
     assert!(
         crate::testing::label_of(&app, "TopBar::brush-status-text")
-            .starts_with("Size 5% · Feather 50% · Opacity 100% · Flow 3% · Add")
+            .starts_with(&readout(3, &crate::tr!("Add")))
     );
     app.set_brush_dab_flow(0.25);
     app.set_brush_op("Erase".into());
     assert!(
         crate::testing::label_of(&app, "TopBar::brush-status-text")
-            .starts_with("Size 5% · Feather 50% · Opacity 100% · Flow 25% · Erase")
+            .starts_with(&readout(25, &crate::tr!("Erase")))
     );
     app.set_original_on(true);
     assert_eq!(crate::testing::count_id(&app, "TopBar::brush-status"), 0);
@@ -1020,12 +1031,17 @@ fn brush_modifier_gestures_hold_the_operation_for_the_stroke() {
             .contains("Flow 100% · Subtract")
     );
     drag();
+    key(Key::Alt, false);
     key(Key::Control, true);
     assert_eq!(app.get_brush_effective_op(), "Erase");
+    // Windows can normalize a synthetic Ctrl+Alt key event as AltGr;
+    // the pointer's modifiers still give Erase priority at stroke start.
+    key(Key::Alt, true);
     app.window().dispatch_event(WindowEvent::PointerPressed {
         position,
         button: PointerEventButton::Left,
     });
+    assert_eq!(app.get_brush_effective_op(), "Erase");
     key(Key::Control, false);
     key(Key::Alt, false);
     assert_eq!(

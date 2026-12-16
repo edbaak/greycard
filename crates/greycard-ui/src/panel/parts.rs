@@ -1299,7 +1299,12 @@ pub(crate) mod tests {
         let button = slint.split("parts-button := PanelButton {").nth(1).unwrap();
         assert!(button.contains("text: @tr(\"People\");"));
         assert!(button.contains("users-round.svg"));
-        let first = button.split("Menu {").nth(1).unwrap();
+        assert!(button.contains("parts-menu := PeopleMenu {"));
+        let shared = slint
+            .split("component PeopleMenu inherits ContextMenuArea {")
+            .nth(1)
+            .unwrap();
+        let first = shared.split("Menu {").nth(1).unwrap();
         let (top, rest) = first.split_once("MenuSeparator").unwrap();
         assert_eq!(top.matches("MenuItem").count(), 1, "{top}");
         assert!(top.contains("add-part(\"Whole person\""));

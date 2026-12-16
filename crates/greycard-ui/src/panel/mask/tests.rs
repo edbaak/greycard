@@ -179,8 +179,9 @@ fn combined_mask_header_inverts_the_whole_mask_without_folding() {
     app.invoke_combined_masks_changed();
     app.invoke_new_mask();
     settle_layout(&app);
+    let invert_title = crate::i18n::text("Invert entire mask");
     let button = ElementHandle::find_by_element_id(&app, "Section::header-action")
-        .find(|e| e.accessible_label().as_deref() == Some("Invert entire mask"))
+        .find(|e| e.accessible_label().as_deref() == Some(invert_title.as_str()))
         .expect("whole-mask invert in the header");
     let (at, size) = crate::testing::bounds_of(&button);
     let collapsed = app.get_collapsed_mask();
@@ -462,9 +463,10 @@ fn combined_mask_names_are_edited_in_the_list() {
         at.x + 55.0,
         at.y + size.height / 2.0,
     );
+    let rename_title = crate::i18n::text("Rename mask");
     let rename = crate::testing::menu_entries(&app)
         .into_iter()
-        .find(|e| e.accessible_label().as_deref() == Some("Rename mask"))
+        .find(|e| e.accessible_label().as_deref() == Some(rename_title.as_str()))
         .expect("rename in the mask menu");
     rename.mock_single_click(slint::platform::PointerEventButton::Left);
     settle(&app);
@@ -566,7 +568,11 @@ fn combined_shape_menu_preserves_shape_choices_and_modes() {
         crate::testing::count_id(&app, "ShapeChooser::depth-choice"),
         0
     );
-    assert_eq!(crate::testing::count_labeled(&app, "Subject (download)"), 1);
+    let subject = crate::testing::keyed(&app, "ShapeChooser::shape-choice", "Subject").unwrap();
+    assert_eq!(
+        crate::testing::words_of(&subject),
+        crate::tr!("{} (download)", crate::tr!("Subject"))
+    );
     let linear = crate::testing::keyed(&app, "ShapeChooser::shape-choice", "Linear").unwrap();
     click_popup_element(&app, &linear);
     app.invoke_place_pressed(300.0, 300.0, false);
@@ -648,9 +654,10 @@ fn combined_shape_menu_opens_people_and_landscape_choices() {
     };
     choose("People");
     settle_layout(&app);
+    let whole_title = crate::i18n::text("Whole person");
     let whole = crate::testing::menu_entries(&app)
         .into_iter()
-        .find(|e| e.accessible_label().as_deref() == Some("Whole person"))
+        .find(|e| e.accessible_label().as_deref() == Some(whole_title.as_str()))
         .expect("People's menu");
     whole.mock_single_click(PointerEventButton::Left);
     assert_eq!(

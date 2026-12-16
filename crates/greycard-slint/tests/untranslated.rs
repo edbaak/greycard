@@ -76,6 +76,7 @@ fn bare_strings(source: &str, allowed: &[String]) -> Vec<Bare> {
                     if tr_depths.is_empty()
                         && !text.is_empty()
                         && !compared(&code, at, end)
+                        && !(option && option_key(&code, at))
                         && !allowed.iter().any(|a| a == text)
                     {
                         found.push(Bare {
@@ -110,6 +111,20 @@ fn bare_strings(source: &str, allowed: &[String]) -> Vec<Bare> {
         }
     }
     found
+}
+
+/// A dropdown option's key is data; its label is still checked.
+fn option_key(code: &str, at: usize) -> bool {
+    code[..at]
+        .trim_end()
+        .strip_suffix(':')
+        .is_some_and(|before| {
+            binding_at(
+                code.as_bytes(),
+                before.trim_end().len().saturating_sub(3),
+                "key",
+            )
+        })
 }
 
 /// Whether the element around `at` (from the `{` that opens it to the
@@ -369,5 +384,23 @@ fn the_scan_finds_bare_strings_by_line() {
             (30, "Other", false),
             (31, "Value", false),
         ]
+    );
+}
+
+#[test]
+fn dropdown_option_keys_are_data_but_labels_are_shown() {
+    let found = bare_strings(
+        r#"DropdownButton {
+    options: [
+        { key: "Automatic", label: @tr("Automatic") },
+        { key : "Off", label: "Off" },
+        { monkey: "Not a key", label: @tr("Wrapped") },
+    ];
+}"#,
+        &[],
+    );
+    assert_eq!(
+        found.iter().map(|b| b.text.as_str()).collect::<Vec<_>>(),
+        ["Off", "Not a key"]
     );
 }

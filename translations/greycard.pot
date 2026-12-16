@@ -13,6 +13,14 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
+#: crates/greycard-slint/ui/app.slint
+msgid "Brush settings"
+msgstr ""
+
+#: crates/greycard-slint/ui/app.slint
+msgid "Close brush settings"
+msgstr ""
+
 #. The effective zoom in words: "Fit", or a percentage.
 #: crates/greycard-slint/ui/app.slint
 msgctxt "zoom"
@@ -2345,6 +2353,82 @@ msgstr ""
 msgid "MASK"
 msgstr ""
 
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Select operation"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Select shape"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "{} (download)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Rename mask"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Quick Brush"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Exposure (-)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Exposure (+)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Highlights (-)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Highlights (+)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Midtones (-)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Midtones (+)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Shadows (-)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Shadows (+)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Saturation (-)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Saturation (+)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Clarity (-)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Clarity (+)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Flow"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Invert entire mask"
+msgstr ""
+
 #. Spoken by a screen reader: the mask's name field
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "Mask name"
@@ -2986,6 +3070,10 @@ msgid "Settings"
 msgstr ""
 
 #: crates/greycard-slint/ui/panel/settings-sheet.slint
+msgid "Combine Develop and Masks"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/settings-sheet.slint
 msgid "APPEARANCE"
 msgstr ""
 
@@ -3464,6 +3552,46 @@ msgstr ""
 #. Top bar landmark for screen readers
 #: crates/greycard-slint/ui/panel/top-bar.slint
 msgid "Top bar"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/top-bar.slint
+msgid "Mask display"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/top-bar.slint
+msgid "Mask: Off"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/top-bar.slint
+msgid "Mask: Overlay"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/top-bar.slint
+msgid "Mask: Grayscale"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/top-bar.slint
+msgid "Mask: Automatic"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/top-bar.slint
+msgid "Automatic"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/top-bar.slint
+msgid "Grayscale"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/top-bar.slint
+msgid "Size {}% · Feather {}% · Opacity {}% · Flow {}% · {}"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/top-bar.slint
+msgid " · Option: Subtract · Command: Erase"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/top-bar.slint
+msgid " · Alt: Subtract · Ctrl: Erase"
 msgstr ""
 
 #. Top bar update popup: a newer version is available; {} is its version
@@ -4279,6 +4407,14 @@ msgstr ""
 
 #: crates/greycard-ui/src/keys.rs
 msgid "Add a frame to the selection, or take it out"
+msgstr ""
+
+#: crates/greycard-ui/src/keys.rs
+msgid "Midtones (-) Quick Brush"
+msgstr ""
+
+#: crates/greycard-ui/src/keys.rs
+msgid "Midtones (+) Quick Brush"
 msgstr ""
 
 #: crates/greycard-ui/src/keys.rs

@@ -132,6 +132,7 @@ component ShapeChooser inherits IconButton {
                     font-size: Theme.font-xs;
                 }
                 shape-operation := Segmented {
+                    tab-stop: false;
                     name: @tr("Next shape mode");
                     options: ["Add", "Subtract", "Intersect"];
                     labels: [@tr("Add"), @tr("Subtract"), @tr("Intersect")];
@@ -668,6 +669,7 @@ export component BrushSettings inherits VerticalLayout {
 
     spacing: Theme.space-2;
     if root.show-operation: brush-operation := Segmented {
+        tab-stop: false;
         name: @tr("Brush");
         options: ["Add", "Subtract", "Erase"];
         labels: [@tr("Add"), @tr("Subtract"), @tr("Erase")];
@@ -831,7 +833,7 @@ export component AdjustmentsSection inherits Section {
 
     title: @tr("MASK");
     owner: root.show-owner ? root.adjustment-names[root.target] : "";
-    hint: root.combined-masks && root.adjustment-name != "" ? "·  " + root.adjustment-name : "";
+    hint: root.combined-masks && root.adjustment-name != "" ? "\u{00b7}  " + root.adjustment-name : "";
     icon: @image-url("../icons/layers.svg");
     action: root.combined-masks && root.target > 0 ? @tr("Invert entire mask") : "";
     action-icon: @image-url("../icons/contrast.svg");

@@ -190,6 +190,9 @@ modifier halfway through does not change that stroke; the next
 stroke uses the current keys and selected operation. If both
 modifiers are held, Erase wins.
 
+On Windows, prefer Ctrl by itself for Erase; Ctrl+Alt can also be
+the keyboard's AltGr chord.
+
 The cursor color and toolbar readout follow the effective operation,
 so you can check what the next stroke will do.
 
