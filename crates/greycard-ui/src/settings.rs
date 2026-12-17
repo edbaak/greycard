@@ -105,8 +105,6 @@ pub struct Settings {
     /// others of its tab. Off by default. Written as the switch is
     /// flipped.
     pub one_section: bool,
-    /// Show global and mask adjustments together in the Develop panel.
-    pub combined_masks: bool,
     /// Whether the panels' arrows, shown or put away, show only under
     /// the pointer, as all three do once everything is away. Off by
     /// default.
@@ -900,7 +898,6 @@ impl Default for Settings {
             section_orders: Default::default(),
             shares: Default::default(),
             one_section: false,
-            combined_masks: false,
             quiet_arrows: false,
             grid_cell: crate::grid::CELL,
             grid_wheel: true,
@@ -1523,7 +1520,6 @@ mod tests {
             section_orders: Default::default(),
             shares: [("presets".to_string(), 1.5), ("history".to_string(), 0.5)].into(),
             one_section: true,
-            combined_masks: true,
             quiet_arrows: true,
             grid_cell: 256.0,
             grid_wheel: false,
@@ -1656,7 +1652,7 @@ mod tests {
     fn a_file_from_another_version_keeps_what_it_knows() {
         // A field this version has dropped, and ones it has not
         // written yet: neither is a reason to lose the rest.
-        let text = r#"{"export_quality": 60, "export_size": "1024", "grain_seed": 7}"#;
+        let text = r#"{"export_quality": 60, "export_size": "1024", "grain_seed": 7, "combined_masks": false}"#;
         let read: Settings = serde_json::from_str(text).unwrap();
         assert_eq!(read.shared.export.quality, 60.0);
         assert_eq!(read.shared.export.size, "1024");
@@ -1692,6 +1688,19 @@ mod tests {
         // And from before the interface scale, the system's, none seen.
         assert_eq!(read.ui_scale, 100);
         assert_eq!(read.ui_scale_system, 0.0);
+        let written = serde_json::to_value(&read).unwrap();
+        assert!(written.get("combined_masks").is_none());
+        let formerly_enabled: Settings = serde_json::from_str(
+            &text.replace("\"combined_masks\": false", "\"combined_masks\": true"),
+        )
+        .unwrap();
+        assert_eq!(formerly_enabled.shared.export.quality, 60.0);
+        assert!(
+            serde_json::to_value(formerly_enabled)
+                .unwrap()
+                .get("combined_masks")
+                .is_none()
+        );
     }
 
     /// The interface scale is written like every other field, and read

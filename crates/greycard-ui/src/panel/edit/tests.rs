@@ -1342,8 +1342,8 @@ fn a_section_opened_at_the_foot_under_one_at_a_time_comes_into_view() {
     // at each size: the one a click can reach there. (1014 tall, the
     // head's kept time line taken, is the panel 1000 was before it.)
     for (w, h, name) in [
-        (1500.0, 800.0, "DetailSection"),
-        (1683.0, 1014.0, "MixerSection"),
+        (1500.0, 800.0, "GrainSection"),
+        (1683.0, 1014.0, "DetailSection"),
     ] {
         let app = window(3);
         app.window().set_size(slint::LogicalSize::new(w, h));

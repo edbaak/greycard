@@ -1,11 +1,12 @@
 # The Develop tab
 
-The **Develop** tab holds the edits for the whole picture. This
-chapter goes through it top to bottom. For edits to part of the
-picture, see [Masks](masks.md). For presets and undo, see
+The **Develop** panel holds whole-picture and local edits. Choose
+**Global** or a mask in **ADJUSTMENTS** above the sections. This
+chapter goes through the adjustments top to bottom. For edits to
+part of the picture, see [Masks](masks.md). For presets and undo, see
 [Presets, history and several frames](presets-and-history.md).
 
-To keep whole-picture and local edits in one panel, see
+For a workflow through the integrated controls, see
 [Editing with the combined panel](masking-workflow.md).
 
 ## Working with the panel
@@ -102,7 +103,7 @@ panel". The word goes when you click, press a key or scroll.
   for when you turn it back on. Use it to compare before and after.
 - The **reset** arrow at the right of a header puts the whole section,
   its switch too, back to what a new edit has, as one step. It shows only
-  while the section is off its defaults. On the Masks tab it resets the
+  while the section is off its defaults. With a mask selected it resets the
   chosen mask's section, never the mask itself.
 - Some sections also have a **Reset** button in their body.
 - A section marked "raw only" does nothing on a JPEG, PNG, or TIFF.

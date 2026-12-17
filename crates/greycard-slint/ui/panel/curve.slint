@@ -15,7 +15,6 @@ export component CurvesSection inherits Section {
     in-out property <bool> collapsed-curves;
     in-out property <string> picking;
     callback pick-started(string);
-    in-out property <string> target-name;
     callback curve-press(float, float);
     callback curve-move(float, float);
     callback curve-release();
@@ -37,7 +36,6 @@ export component CurvesSection inherits Section {
     callback view-changed();
 
     title: @tr("CURVES");
-    owner: root.target-name;
     icon: @image-url("../icons/spline.svg");
     collapsed <=> root.collapsed-curves;
     switchable: true;

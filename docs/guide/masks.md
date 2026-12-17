@@ -1,16 +1,12 @@
 # Masks
 
 A mask limits an adjustment to part of the picture: a brighter face,
-a darker sky, a warmer lamp. You build masks on the **Masks** tab.
-Each mask has its own shapes and its own sliders, and the global edit
-on the **Develop** tab stays under all of them.
+a darker sky, a warmer lamp. Choose **Global** or a mask from
+**ADJUSTMENTS** at the top of the Develop panel; the sections below
+edit the chosen row. Each mask has its own shapes and sliders, and
+the global edit stays under all of them.
 
-In **Settings > Interface**, turn on **Combine Develop and Masks** to
-choose **Global** or a mask from the list on the Develop panel instead.
-The sections below edit the chosen row. Turn it off to return to the
-separate Develop and Masks tabs. The instructions below name the
-separate Masks tab; in the combined layout, use the list on Develop.
-For a walkthrough of the new layout and controls, see
+For a walkthrough of the layout and controls, see
 [Editing with the combined panel](masking-workflow.md).
 
 ## Quick Brushes
@@ -18,7 +14,7 @@ For a walkthrough of the new layout and controls, see
 A Quick Brush creates a named mask with an adjustment already set, so
 you can start painting straight away.
 
-1. Open a picture and choose the **Masks** tab.
+1. Open a picture in Develop.
 2. Click **+ Quick Brush** beside **+ Mask**, then choose a brush:
 
    | Quick Brush | Starting adjustment | Shortcut |
@@ -37,8 +33,9 @@ you can start painting straight away.
    | **Clarity (+)** | **Clarity** +50 | — |
 
    On a Mac, use **Cmd** instead of **Ctrl**.
-3. Paint over the picture. **Show mask** starts off so you can see
-   the adjustment; switch it on, or press **O**, to see the red mask.
+3. Paint over the picture. In **Automatic**, the overlay starts off
+   so you can see the adjustment; press **O** or choose **Overlay**
+   in the toolbar's **Mask** dropdown to see the red mask.
 4. Change the brush's **Size**, **Feather**, **Opacity**, **Flow**, or operation
    as needed. These changes apply to later strokes, not ones already
    painted. Change the mask's adjustment or other local sliders to
@@ -60,9 +57,9 @@ Masks made by the earlier Brightness prototype are not associated with
 the new Midtones brushes. Delete those test masks if they are no longer
 needed.
 
-## The Masks tab
+## The adjustment list
 
-The **ADJUSTMENTS** list at the top of the tab holds **Global** and
+The **ADJUSTMENTS** list at the top of the panel holds **Global** and
 then your masks. Click a row to choose it. The sections below edit
 what you chose.
 
@@ -92,44 +89,41 @@ With a mask chosen, you see, top to bottom:
 1. **MASK**, headed with the mask's name: **Refine edge** and
    **Opacity**, then **Shapes**, one row per
    shape in the mask, the chosen shape's settings when it has any,
-   and, in the separate layout, **Show mask**, **Invert**, **Add a
-   shape**, and the name field.
-   In the combined layout, the **+** beside the chosen mask in the
+   and its invert icon. The **+** beside the chosen mask in the
    list adds another shape.
 2. **The mask's own sliders:** **WHITE BALANCE**, **LIGHT**,
    **COLOR**, **CURVES**, **COLOR MIXER**, **COLOR GRADING**,
-   **TINT**, **DETAIL**, and **GRAIN**, each headed with the mask's name
-   as you typed it ("Sky 1 · LIGHT").
+   **TINT**, **DETAIL**, and **GRAIN**. The selected list row identifies
+   their target, so their headings do not repeat the mask's name.
 
-### Naming, Show mask, Invert, Refine edge, and Opacity
+### Naming, mask display, Invert, Refine edge, and Opacity
 
-A mask is named for its first shape ("Subject 1", "Linear 2"). In the
-combined layout, double-click its row to rename it, or focus the row
+A mask is named for its first shape ("Subject 1", "Linear 2").
+Double-click its row to rename it, or focus the row
 and press **F2**; you can also right-click it and choose **Rename mask**.
-In the separate layout, type in the name field. A name you type is kept.
+A name you type is kept.
 
-**Show mask** paints the mask red over the picture, stronger where it
+In **Automatic**, the overlay paints the mask red over the picture, stronger where it
 acts more, and as strong as its **Opacity** lets it act. A mask with
-no edit yet shows its red: **Show mask** turns on when you choose it
+no edit yet shows its red: the overlay turns on when you choose it
 or give it a shape, and while you are drawing a shape. A Quick Brush
 starts with it off instead.
 
-The first move of a slider in the mask's own sections turns **Show
-mask** off, so you see the edit rather than the red; reset them and
+The first move of a slider in the mask's own sections turns the
+automatic overlay off, so you see the edit rather than the red; reset them and
 it turns back on. A shape's settings, such as **Feather** or a range,
 **Invert**, **Refine edge**, and the brush leave it as it is, since
 those are about the shape.
 
 **Invert** flips the whole mask: the adjustment then acts everywhere
 the shapes are not.
-In the combined layout, use the invert icon in the **MASK** heading;
+Use the invert icon in the **MASK** heading;
 its highlighted state means the entire mask is inverted. Each shape's
 own invert icon still affects only that shape.
 
-**O** turns the chosen mask's **Show mask** on or off.
+**O** turns the chosen mask's overlay on or off in Automatic.
 
-In the combined layout, the **Mask** dropdown in the toolbar above the image
-replaces the Show mask switch:
+The **Mask** dropdown in the toolbar above the image controls mask viewing:
 
 - **Automatic** keeps the behavior described above, including temporary
   previews when you hover over a mask or shape row.
@@ -147,9 +141,9 @@ visible mode. In Automatic, **O** keeps its existing toggle behavior.
 These are viewing options only: they do not change the edit or export.
 
 Rest the pointer on a mask's row in the list and that mask is painted
-red too in Automatic or the separate layout, so the one to fix is found
+red too in Automatic, so the one to fix is found
 among many; on a shape's row, that
-shape alone is, whether **Show mask** is on or off. On the Retouch
+shape alone is, even when the automatic overlay is off. On the Retouch
 tab, a repair's row draws its outline.
 
 **Refine edge** fits the whole mask's edge to the picture's, after
@@ -172,7 +166,7 @@ is read at that grid too once it is refined.
 
 **Opacity**, under **Refine edge**, pulls the mask's whole look back:
 at 50%, every slider under the mask does half as much, and the mask
-itself, as **Show mask** paints it, is unchanged. It goes with the mask
+itself, as the overlay paints it, is unchanged. It goes with the mask
 in a copy, a paste, a sync, and a preset.
 
 ### The shapes list
@@ -189,10 +183,9 @@ its kind, such as "+ Radial".
 
 ## Adding shapes
 
-Click **New mask**, then choose a shape. In the combined layout, click
+Click **New mask**, then choose a shape. Click
 the **+** beside the chosen mask to choose the operation and shape;
-**(download)** marks a shape whose model is not yet installed. In the
-separate layout, choose under **Add a shape**. The first shape always
+**(download)** marks a shape whose model is not yet installed. The first shape always
 adds. From the second on, the operation sets how the next shape joins:
 
 | Mode | The mask becomes |
@@ -237,11 +230,11 @@ Pressing the **middle button** during the drag does the same.
 Click **Brush** and paint. While a brush is chosen, the button reads
 **Paint**, and new strokes go into the same brush.
 Selecting another shape puts the brush down and hides its readout.
-In the combined layout, selecting the Brush row reactivates it and
+Selecting the Brush row reactivates it and
 brings the readout back.
 
 While the brush is active, a readout in the top toolbar, beside the Mask
-dropdown in the combined layout, shows its Size, Feather, Opacity, Flow,
+dropdown, shows its Size, Feather, Opacity, Flow,
 current operation, and gesture hints. Selecting another shape or putting
 the brush down hides it. The bottom status line remains unchanged.
 
@@ -250,12 +243,11 @@ painting to subtract, or **Command** (**Ctrl** elsewhere) to erase.
 The operation is fixed when the stroke starts; releasing a key during
 the stroke does not change it.
 
-In the combined layout, the **Brush settings** icon beside the chosen
+The **Brush settings** icon beside the chosen
 brush opens Size, Feather, Opacity, Flow, and the Add, Subtract, and
 Erase choices beside the panel. The icon is also available before the
 first stroke. You can paint while the controls are open; close them
-with the icon, the cross, or **Esc**. In the separate layout the
-controls stay in the Masks tab.
+with the icon, the cross, or **Esc**.
 
 | Setting | Does |
 |---|---|
@@ -299,7 +291,7 @@ not rules:
 | Adjust a landscape | 100% | 10–25% | 80–100% |
 | Enhance eyes | 50–100% | 5–15% | 60–80% |
 
-Use **Show mask** to see where you have painted, particularly at low
+Choose **Overlay** in the toolbar to see where you have painted, particularly at low
 Flow. If the effect stops increasing during a stroke, its Opacity
 limit may have been reached; start another stroke to add more. If the
 effect is barely visible, check Flow, Opacity, and the adjustment's

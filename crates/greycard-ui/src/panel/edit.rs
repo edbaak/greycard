@@ -22,9 +22,7 @@ use crate::panel::curve::{
     set_panel_parametric, unless_unmoved,
 };
 use crate::panel::history::show_history;
-use crate::panel::mask::{
-    component_invert, component_names, component_on, heading_name, show_component,
-};
+use crate::panel::mask::{component_invert, component_names, component_on, show_component};
 use crate::panel::retouch::show_patches;
 use crate::worker::{Job, Worker};
 use crate::{App, STATE, Shared, State, WORKER};
@@ -1159,7 +1157,7 @@ pub(crate) fn show_edit(st: &State, edit: &Edit, app: &App, target: Option<usize
     // A chosen adjustment is edited on the Masks tab.
     if target.is_some() {
         app.set_panel_tab("Masks".into());
-    } else if app.get_combined_masks() && app.get_panel_tab() == "Masks" {
+    } else if app.get_panel_tab() == "Masks" {
         app.set_panel_tab("Develop".into());
     }
     app.set_adjustment_on(ModelRc::new(VecModel::from(
@@ -1168,19 +1166,17 @@ pub(crate) fn show_edit(st: &State, edit: &Edit, app: &App, target: Option<usize
             .map(|a| a.enabled)
             .collect::<Vec<_>>(),
     )));
-    if let Some((i, a)) = target.map(|i| (i, &edit.adjustments[i])) {
+    if let Some(a) = target.map(|i| &edit.adjustments[i]) {
         app.set_adjustment_enabled(a.enabled);
         app.set_mask_invert(a.mask.invert);
         app.set_mask_refine(a.mask.refine);
         app.set_mask_opacity(a.strength());
         app.set_adjustment_name(a.name.as_str().into());
-        app.set_target_name(heading_name(&a.name, i).into());
         app.set_component_names(component_names(&a.mask));
         app.set_component_on(component_on(&a.mask));
         app.set_shape_invert(component_invert(&a.mask));
         show_component(&a.mask, app);
     } else {
-        app.set_target_name("".into());
         app.set_has_feather(false);
     }
     show_white(st, edit, app);

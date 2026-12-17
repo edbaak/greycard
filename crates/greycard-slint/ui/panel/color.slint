@@ -238,7 +238,6 @@ export component ColorSection inherits Section {
     in-out property <float> saturation;
     in-out property <float> vibrance;
     in-out property <bool> collapsed-color;
-    in-out property <string> target-name;
     in property <[color]> band-colors;
     in property <color> dull;
     // The track under the global saturation and vibrance sliders: the
@@ -258,7 +257,6 @@ export component ColorSection inherits Section {
     callback view-changed();
 
     title: @tr("COLOR");
-    owner: root.target-name;
     icon: @image-url("../icons/palette.svg");
     collapsed <=> root.collapsed-color;
     switchable: true;
@@ -300,7 +298,6 @@ export component MixerSection inherits Section {
     in-out property <bool> collapsed-mixer;
     in-out property <string> picking;
     callback pick-started(string);
-    in-out property <string> target-name;
     in property <[color]> band-colors;
     in-out property <bool> mixer-enabled;
     in-out property <int> mixer-band;
@@ -320,7 +317,6 @@ export component MixerSection inherits Section {
     callback view-changed();
 
     title: @tr("COLOR MIXER");
-    owner: root.target-name;
     icon: @image-url("../icons/palette.svg");
     collapsed <=> root.collapsed-mixer;
     switchable: true;
@@ -680,7 +676,6 @@ component GradeWheel inherits Rectangle {
 
 export component GradingSection inherits Section {
     in-out property <bool> collapsed-grading;
-    in-out property <string> target-name;
     in-out property <bool> grading-enabled;
     in-out property <int> grade-range;
     in-out property <float> grade-hue;
@@ -708,7 +703,6 @@ export component GradingSection inherits Section {
     callback view-changed();
 
     title: @tr("COLOR GRADING");
-    owner: root.target-name;
     icon: @image-url("../icons/palette.svg");
     collapsed <=> root.collapsed-grading;
     switchable: true;
@@ -868,7 +862,6 @@ export component GradingSection inherits Section {
 
 export component TintSection inherits Section {
     in-out property <bool> collapsed-tint;
-    in-out property <string> target-name;
     in-out property <bool> tint-enabled;
     in-out property <float> tint-hue;
     in-out property <float> tint-amount;
@@ -891,7 +884,6 @@ export component TintSection inherits Section {
     callback view-changed();
 
     title: @tr("TINT");
-    owner: root.target-name;
     icon: @image-url("../icons/palette.svg");
     collapsed <=> root.collapsed-tint;
     // Off, the ring, the sliders and the swatch keep the tint

@@ -1192,22 +1192,6 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             keep(&state.borrow(), |s| s.one_section = on);
         });
     }
-    {
-        let (state, app_weak) = (state.clone(), app.as_weak());
-        app.on_combined_masks_changed(move || {
-            let Some(app) = app_weak.upgrade() else {
-                return;
-            };
-            let on = app.get_combined_masks();
-            let st = state.borrow();
-            keep(&st, |s| s.combined_masks = on);
-            if on && app.get_panel_tab() == "Masks" && app.get_target() == 0 {
-                app.set_panel_tab("Develop".into());
-            }
-            crate::sidebars::show(&app);
-            crate::sidebars::show_tool_dots(&st, &app, &st.develop.edit);
-        });
-    }
     // The panels' arrows only under the pointer: kept as flipped.
     {
         let (state, app_weak) = (state.clone(), app.as_weak());

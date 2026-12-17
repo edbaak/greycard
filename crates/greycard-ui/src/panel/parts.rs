@@ -1294,12 +1294,13 @@ pub(crate) mod tests {
             assert_eq!(by_label(p.label), Some(p));
         }
         assert_eq!(menu[0], "Whole person");
-        // The button says People, under a two-person icon Subject's
-        // one-person icon is told from.
-        let button = slint.split("parts-button := PanelButton {").nth(1).unwrap();
-        assert!(button.contains("text: @tr(\"People\");"));
-        assert!(button.contains("users-round.svg"));
-        assert!(button.contains("parts-menu := PeopleMenu {"));
+        let chooser = slint
+            .split("component ShapeChooser inherits IconButton {")
+            .nth(1)
+            .unwrap();
+        assert!(chooser.contains("parts := PeopleMenu {"));
+        assert!(chooser.contains("kind: \"People\", label:"));
+        assert!(chooser.contains("root.parts-menu-shown = true;"));
         let shared = slint
             .split("component PeopleMenu inherits ContextMenuArea {")
             .nth(1)

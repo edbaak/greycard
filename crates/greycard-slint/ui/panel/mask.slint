@@ -1,7 +1,7 @@
-// The Masks tab: the Adjustments list, pinned above the tab's
+// The integrated Develop panel: the Adjustments list, pinned above its
 // scrolling sections so Global or another mask is one click from any
 // slider, and the chosen mask's own controls, its shapes, and the one
-// row that adds another to it, the first of those sections.
+// settings, the first of those sections.
 
 
 import { Theme, LabelColumn } from "../theme.slint";
@@ -227,7 +227,6 @@ export component AdjustmentsList inherits Section {
     callback paste-mask();
     callback focus-keys();
     callback renamed();
-    in property <bool> combined-masks;
     in property <[string]> component-names;
     in property <string> component-kind;
     in property <bool> depth-offered;
@@ -303,12 +302,6 @@ export component AdjustmentsList inherits Section {
     property <length> rows-height: rows.preferred-height;
     property <length> view-height: list.height;
     changed target => { root.renaming = false; root.reveal-target(); }
-    changed combined-masks => {
-        if (!root.combined-masks && root.renaming) {
-            root.focus-keys();
-            root.renaming = false;
-        }
-    }
     changed rows-height => { root.reveal-target(); }
     changed view-height => { root.reveal-target(); }
     init => {
@@ -320,7 +313,7 @@ export component AdjustmentsList inherits Section {
     }
     Timer {
         interval: 1ms;
-        running: root.combined-masks && root.name-wanted;
+        running: root.name-wanted;
         triggered => {
             root.name-wanted = false;
             if (root.target > 0) {
@@ -343,7 +336,7 @@ export component AdjustmentsList inherits Section {
             height: 0px;
             enabled: false;
             Menu {
-                if root.combined-masks && root.menu-row > 0: MenuItem {
+                if root.menu-row > 0: MenuItem {
                     title: @tr("Rename mask");
                     activated => {
                         root.menu-done();
@@ -411,7 +404,6 @@ export component AdjustmentsList inherits Section {
                     background: on ? Theme.raised : (row.has-hover ? Theme.hover : transparent);
                     animate background { duration: Theme.quick; }
                     row-focus := FocusScope {
-                        enabled: root.combined-masks;
                         focus-gained(reason) => {
                             if (reason == FocusReason.tab-navigation) { root.reveal-row(i); }
                         }
@@ -461,10 +453,10 @@ export component AdjustmentsList inherits Section {
                         clicked => {
                             if (self.skip) { return; }
                             root.target-changed(i);
-                            if (root.combined-masks) { row-focus.focus(); }
+                            row-focus.focus();
                         }
                         double-clicked => {
-                            if (root.combined-masks && i > 0 && !self.skip) {
+                            if (i > 0 && !self.skip) {
                                 root.name-wanted = true;
                             }
                         }
@@ -513,7 +505,7 @@ export component AdjustmentsList inherits Section {
                                 horizontal-stretch: 1;
                                 overflow: elide;
                             }
-                            if root.combined-masks && on && i > 0: add-shape-button := ShapeChooser {
+                            if on && i > 0: add-shape-button := ShapeChooser {
                                 has-shapes: root.component-names.length > 0;
                                 component-kind: root.component-kind;
                                 depth-offered: root.depth-offered;
@@ -553,15 +545,16 @@ export component AdjustmentsList inherits Section {
                 }
             }
         }
-        if root.combined-masks && root.renaming && root.target > 0: list-name-field := TextField {
+        if root.renaming && root.target > 0: list-name-field := TextField {
             x: 2px + Theme.space-2 + 14px + Theme.space-2;
             y: 2px + root.target * root.pitch + list.content-y;
             width: max(48px, frame.width - self.x
-                - (root.combined-masks ? 2 : 1) * Theme.control-height - Theme.scrollbar-band);
+                - 2 * Theme.control-height - Theme.scrollbar-band);
             height: Theme.control-height;
             text <=> root.adjustment-name;
             name: @tr("Mask name");
             property <bool> focus-wanted: true;
+            property <bool> close-wanted: false;
             Timer {
                 interval: 1ms;
                 running: list-name-field.focus-wanted;
@@ -579,7 +572,17 @@ export component AdjustmentsList inherits Section {
             }
             changed has-focus => {
                 Typing.box-focus(self.has-focus);
-                if (!self.has-focus) { root.renaming = false; }
+                self.close-wanted = !self.has-focus;
+            }
+            // A context menu borrows the field's focus. Do not destroy
+            // its owner while the menu is opening or still in use.
+            Timer {
+                interval: 1ms;
+                running: list-name-field.close-wanted;
+                triggered => {
+                    list-name-field.close-wanted = false;
+                    if (!root.menu-shown()) { root.renaming = false; }
+                }
             }
         }
     }
@@ -659,7 +662,6 @@ export component AdjustmentsList inherits Section {
 
 export component BrushSettings inherits VerticalLayout {
     forward-focus: brush-size-slider;
-    in property <bool> show-operation: false;
     in-out property <string> brush-op: "Add";
     in-out property <float> brush-size;
     in-out property <float> brush-feather;
@@ -668,7 +670,7 @@ export component BrushSettings inherits VerticalLayout {
     in property <float> brush-dab-flow-default: 1;
 
     spacing: Theme.space-2;
-    if root.show-operation: brush-operation := Segmented {
+    brush-operation := Segmented {
         tab-stop: false;
         name: @tr("Brush");
         options: ["Add", "Subtract", "Erase"];
@@ -732,7 +734,6 @@ export component BrushSettings inherits VerticalLayout {
 // own invert and reaches its settings by being chosen; then, once,
 // the row that adds another shape to it.
 export component AdjustmentsSection inherits Section {
-    in-out property <[string]> adjustment-names;
     in-out property <bool> collapsed-mask;
     in-out property <int> target;
     in-out property <bool> mask-invert;
@@ -754,15 +755,11 @@ export component AdjustmentsSection inherits Section {
     in-out property <float> depth-far;
     in-out property <float> depth-near-feather;
     in-out property <float> depth-far-feather;
-    // The Depth shape's model is in the store or can be had.
-    in property <bool> depth-offered;
     in property <brush> hue-circle;
     in-out property <string> picking;
     // The color pick's square, its side in the picture's pixels.
     in-out property <int> range-sample;
     callback pick-started(string);
-    in-out property <bool> show-mask;
-    callback show-mask-toggled();
     in-out property <string> placing;
     in-out property <string> adjustment-name;
     in-out property <[string]> component-names;
@@ -780,35 +777,8 @@ export component AdjustmentsSection inherits Section {
     in-out property <int> shape-lit: -1;
     callback shape-lit-changed();
     changed component-names => { root.shape-lit = -1; root.shape-lit-changed(); }
-    in-out property <bool> placing-into;
     in-out property <string> component-kind;
     in property <string> component-heading;
-    in-out property <float> brush-size;
-    in-out property <float> brush-feather;
-    in-out property <float> brush-flow;
-    in-out property <float> brush-dab-flow;
-    in property <float> brush-dab-flow-default: 1;
-    in-out property <string> brush-op;
-    in-out property <string> shape-mode;
-    callback add-shape(string, string);
-    // A part from the People menu, by its label, joined by the mode.
-    callback add-part(string, string);
-    in-out property <bool> parts-menu-shown;
-    // The Landscape button, joined by the mode: the model runs once on
-    // the picture, and a menu of only what it found opens from Rust
-    // once the answer is in, each entry's words and the kind it makes.
-    callback find-landscape(string);
-    callback add-landscape(string);
-    in-out property <[string]> landscape-offers;
-    in-out property <[string]> landscape-kinds;
-    in-out property <bool> landscape-menu-shown;
-    // Whether the menu raised is still the chosen mask's to open.
-    pure callback landscape-menu-wanted() -> bool;
-    // The People or Landscape menu about to open: the window's keys
-    // take the focus first, as Fit's menu does, so the click that
-    // closes it is no click, and a pick leaves the keys with them, not
-    // with the button.
-    callback menu-opening();
     // A person picked for a People shape that a paste or a sync took
     // to other frames as well: the offer's words ("Use this person on
     // all 8 pictures"), empty for none, and the mask its shape is in,
@@ -821,21 +791,14 @@ export component AdjustmentsSection inherits Section {
     callback shape-toggled(int);
     callback invert-shape-toggled(int);
     callback component-changed(int);
-    callback renamed();
     callback view-changed();
-    // Set by New mask: the new mask's name takes the keys, so a name
-    // can be typed at once. Let go once taken.
-    in-out property <bool> name-wanted: false;
-    in property <bool> show-owner: true;
-    in property <bool> combined-masks: false;
     in property <bool> brush-settings-open: false;
     callback brush-settings-asked(length);
 
     title: @tr("MASK");
-    owner: root.show-owner ? root.adjustment-names[root.target] : "";
-    hint: root.combined-masks && root.adjustment-name != "" ? "\u{00b7}  " + root.adjustment-name : "";
+    hint: root.adjustment-name != "" ? "\u{00b7}  " + root.adjustment-name : "";
     icon: @image-url("../icons/layers.svg");
-    action: root.combined-masks && root.target > 0 ? @tr("Invert entire mask") : "";
+    action: root.target > 0 ? @tr("Invert entire mask") : "";
     action-icon: @image-url("../icons/contrast.svg");
     action-checked: root.mask-invert;
     action-clicked => {
@@ -853,43 +816,6 @@ export component AdjustmentsSection inherits Section {
             VerticalLayout {
                 padding: Theme.space-2;
                 spacing: Theme.space-2;
-                if !root.combined-masks: name-field := TextField {
-                    Timer {
-                        interval: 1ms;
-                        running: root.name-wanted;
-                        triggered => {
-                            root.name-wanted = false;
-                            name-field.focus();
-                            name-field.select-all();
-                        }
-                    }
-                    text <=> root.adjustment-name;
-                    placeholder-text: @tr("Name");
-                    // Spoken by a screen reader: the mask's name field
-                    name: @tr("Mask name");
-                    edited(t) => { root.renamed(); }
-                    // Enter or Escape gives the keys back to the
-                    // window.
-                    accepted(t) => { Typing.done += 1; }
-                    key-pressed(e) => {
-                        if (e.text == Key.Escape) { Typing.done += 1; return accept; }
-                        return reject;
-                    }
-                    changed has-focus => { Typing.box-focus(self.has-focus); }
-                }
-                if !root.combined-masks: HorizontalLayout {
-                    spacing: Theme.space-2;
-                    show-mask-toggle := Toggle {
-                        label: @tr("Show mask");
-                        checked <=> root.show-mask;
-                        toggled => { root.show-mask-toggled(); root.view-changed(); }
-                    }
-                    invert-toggle := Toggle {
-                        label: @tr("Invert");
-                        checked <=> root.mask-invert;
-                        toggled => { root.view-changed(); }
-                    }
-                }
                 // The whole mask's edge drawn onto the picture's.
                 refine-slider := EditSlider {
                     label: @tr("Refine edge");
@@ -1042,7 +968,7 @@ export component AdjustmentsSection inherits Section {
                                     clicked => { root.retry-shape(i); }
                                 }
                             }
-                            if root.combined-masks && on && root.component-kind == "Brush" && root.placing == "Brush": brush-settings-button := IconButton {
+                            if on && root.component-kind == "Brush" && root.placing == "Brush": brush-settings-button := IconButton {
                                 icon: @image-url("../icons/sliders-horizontal.svg");
                                 label: @tr("Brush settings");
                                 focusable: true;
@@ -1453,215 +1379,12 @@ export component AdjustmentsSection inherits Section {
                     }
                 }
             }
-            // The brush in hand: its next stroke, wherever "Add a
-            // shape" below put it there from — directly under the
-            // chosen shape's own settings, since it is the chosen
-            // shape's own settings while a brush is chosen.
-            if root.placing == "Brush": VerticalLayout {
-                spacing: Theme.space-2;
-                if !root.combined-masks: BrushSettings {
-                    brush-size <=> root.brush-size;
-                    brush-feather <=> root.brush-feather;
-                    brush-flow <=> root.brush-flow;
-                    brush-dab-flow <=> root.brush-dab-flow;
-                    brush-dab-flow-default: root.brush-dab-flow-default;
-                }
-                HorizontalLayout {
-                    spacing: Theme.space-2;
-                    if !root.combined-masks: Segmented {
-                        // The panel's Tab is the window's: no stop here.
-                        tab-stop: false;
-                        name: @tr("Brush");
-                        options: ["Add", "Subtract", "Erase"];
-                        // Brush: what a stroke does
-                        labels: [@tr("Add"), @tr("Subtract"), @tr("Erase")];
-                        icon: @image-url("../icons/brush.svg");
-                        current <=> root.brush-op;
-                    }
-                    if root.combined-masks && root.component-kind != "Brush": brush-settings-pending-button := IconButton {
-                        icon: @image-url("../icons/sliders-horizontal.svg");
-                        label: @tr("Brush settings");
-                        focusable: true;
-                        quiet: !root.brush-settings-open;
-                        clicked => { root.brush-settings-asked(self.absolute-position.y); }
-                    }
-                }
-            }
-            // Add a shape: the row it joins as, then its kind. Under
-            // the shapes list and the chosen one's own settings (so
-            // the order reads mask, shapes, the chosen shape's
-            // settings, then how to add another).
-            if !root.combined-masks: Text {
-                text: @tr("Add a shape");
-                color: Theme.text-secondary;
-                font-size: Theme.font-xs;
-                font-weight: Theme.weight-medium;
-                vertical-alignment: center;
-                height: Theme.control-height - Theme.space-2;
-            }
-            if !root.combined-masks: Rectangle {
-                VerticalLayout {
-                    spacing: Theme.space-2;
-                    // A mask with no shape yet has nothing to join,
-                    // take from or intersect with: its first shape is
-                    // always Add, so the row that picks among them for
-                    // a second one is not shown to ask a question a
-                    // first shape has no answer to.
-                    if root.component-names.length > 0: shape-mode-row := Segmented {
-                        // The panel's Tab is the window's: no stop here.
-                        tab-stop: false;
-                        // Spoken by a screen reader: the shape mode row
-                        name: @tr("Next shape mode");
-                        options: ["Add", "Subtract", "Intersect"];
-                        // Shape mode: the shape cuts the mask down to where both are
-                        labels: [@tr("Add"), @tr("Subtract"), @tr("Intersect")];
-                        current <=> root.shape-mode;
-                    }
-                    if !root.combined-masks: HorizontalLayout {
-                        spacing: Theme.space-2;
-                        PanelButton {
-                            // Add a shape: the kinds
-                            text: @tr("Linear");
-                            icon: @image-url("../icons/mask-linear.svg");
-                            primary: root.placing == "Linear" && root.placing-into;
-                            clicked => { root.add-shape("Linear", root.shape-mode); }
-                        }
-                        PanelButton {
-                            // Add a shape: the kinds
-                            text: @tr("Radial");
-                            icon: @image-url("../icons/mask-radial.svg");
-                            primary: root.placing == "Radial" && root.placing-into;
-                            clicked => { root.add-shape("Radial", root.shape-mode); }
-                        }
-                        brush-button := PanelButton {
-                            // Add a shape: a brush; once one exists its button says Paint
-                            text: root.component-kind == "Brush" ? @tr("Paint") : @tr("Brush");
-                            icon: @image-url("../icons/brush.svg");
-                            primary: root.placing == "Brush" && root.placing-into;
-                            clicked => { root.add-shape("Brush", root.shape-mode); }
-                        }
-                    }
-                    if !root.combined-masks: HorizontalLayout {
-                        spacing: Theme.space-2;
-                        shape-subject := PanelButton {
-                            text: @tr("Subject");
-                            icon: @image-url("../icons/user-round.svg");
-                            fetches: MaskModels.subject-missing;
-                            clicked => { root.add-shape("Subject", root.shape-mode); }
-                        }
-                        // The Subject model's complement: everything a look
-                        // should reach but the subject, with no shape drawn.
-                        shape-background := PanelButton {
-                            text: @tr("Background");
-                            icon: @image-url("../icons/image.svg");
-                            fetches: MaskModels.subject-missing;
-                            clicked => { root.add-shape("Background", root.shape-mode); }
-                        }
-                    }
-                    if !root.combined-masks: HorizontalLayout {
-                        spacing: Theme.space-2;
-                        // On a chosen sky, clicks that correct it.
-                        PanelButton {
-                            text: root.component-kind == "Sky" ? @tr("picker" => "Pick") : @tr("Sky");
-                            icon: @image-url("../icons/cloud.svg");
-                            fetches: MaskModels.sky-missing;
-                            primary: root.placing == "Sky" && root.placing-into;
-                            clicked => { root.add-shape("Sky", root.shape-mode); }
-                        }
-                        // The picture's water, foliage, mountains and
-                        // buildings, and its sky: only what the model
-                        // found, the largest first.
-                        landscape-button := PanelButton {
-                            // Raised from Rust when the answer is in, and
-                            // opened a turn later from a timer, not from a
-                            // change handler: those run mid-update, even
-                            // inside a frame's draw, and a native menu
-                            // (macOS) runs its own loop while it is up.
-                            // Opened only if Rust still wants it then.
-                            Timer {
-                                interval: 1ms;
-                                running: root.landscape-menu-shown;
-                                triggered => {
-                                    root.landscape-menu-shown = false;
-                                    if (root.landscape-menu-wanted()) {
-                                        root.menu-opening();
-                                        landscape-menu.show({ x: 0, y: landscape-button.height });
-                                    }
-                                }
-                            }
-                            text: @tr("Landscape");
-                            icon: @image-url("../icons/mountain.svg");
-                            fetches: MaskModels.sky-missing;
-                            clicked => { root.find-landscape(root.shape-mode); }
-                            landscape-menu := ContextMenuArea {
-                                width: 0px;
-                                height: 0px;
-                                enabled: false;
-                                Menu {
-                                    for offer[i] in root.landscape-offers: MenuItem {
-                                        title: offer;
-                                        activated => { root.add-landscape(root.landscape-kinds[i]); }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if !root.combined-masks: HorizontalLayout {
-                        spacing: Theme.space-2;
-                        PanelButton {
-                            text: root.component-kind == "Object" ? @tr("picker" => "Pick") : @tr("Object");
-                            icon: @image-url("../icons/mouse-pointer-click.svg");
-                            fetches: MaskModels.object-missing;
-                            primary: root.placing == "Object" && root.placing-into;
-                            clicked => { root.add-shape("Object", root.shape-mode); }
-                        }
-                        // A person whole, or a part of one by name, from
-                        // a menu in three groups under the whole person;
-                        // the labels are the Rust table's
-                        // (`greycard_edit::mask::PARTS`).
-                        parts-button := PanelButton {
-                            // Raised from Rust, for a snapshot of it.
-                            property <bool> want: root.parts-menu-shown;
-                            changed want => {
-                                if (self.want) {
-                                    root.parts-menu-shown = false;
-                                    root.menu-opening();
-                                    parts-menu.show({ x: 0, y: self.height });
-                                }
-                            }
-                            text: @tr("People");
-                            icon: @image-url("../icons/users-round.svg");
-                            fetches: MaskModels.people-missing;
-                            primary: root.placing == "Part";
-                            clicked => {
-                                root.menu-opening();
-                                parts-menu.show({ x: 0, y: self.height });
-                            }
-                            parts-menu := PeopleMenu {
-                                shape-mode: root.shape-mode;
-                                add-part(part, mode) => { root.add-part(part, mode); }
-                            }
-                        }
-                    }
-                    if !root.combined-masks: HorizontalLayout {
-                        spacing: Theme.space-2;
-                        PanelButton {
-                            text: @tr("Luminance");
-                            icon: @image-url("../icons/sun.svg");
-                            clicked => { root.add-shape("Luminance", root.shape-mode); }
-                        }
-                        PanelButton {
-                            text: @tr("Color");
-                            icon: @image-url("../icons/palette.svg");
-                            clicked => { root.add-shape("Color", root.shape-mode); }
-                        }
-                        if root.depth-offered: depth-button := PanelButton {
-                            text: @tr("Depth");
-                            icon: @image-url("../icons/layers.svg");
-                            clicked => { root.add-shape("Depth", root.shape-mode); }
-                    }
-                    }
-                }
+            if root.placing == "Brush" && root.component-kind != "Brush": brush-settings-pending-button := IconButton {
+                icon: @image-url("../icons/sliders-horizontal.svg");
+                label: @tr("Brush settings");
+                focusable: true;
+                quiet: !root.brush-settings-open;
+                clicked => { root.brush-settings-asked(self.absolute-position.y); }
             }
         }
     }

@@ -25,7 +25,6 @@ export component LightSection inherits Section {
     // it says is kept for when the profile's curve is switched off.
     in property <bool> display-curve-inert;
     in-out property <bool> collapsed-light;
-    in-out property <string> target-name;
     /// The open frame is a raw, which Auto reads.
     in property <bool> raw-input;
     /// The picture's light, not a mask's: Auto sets the former only.
@@ -43,7 +42,6 @@ export component LightSection inherits Section {
     callback light-auto();
 
     title: @tr("LIGHT");
-    owner: root.target-name;
     icon: @image-url("../icons/sun.svg");
     collapsed <=> root.collapsed-light;
     switchable: true;
@@ -393,7 +391,6 @@ export component DetailSection inherits Section {
     in-out property <bool> collapsed-detail;
     // A mask's own Detail names the mask it is under, as the other
     // sections of its look do; empty for the picture's.
-    in-out property <string> target-name;
     in-out property <bool> detail-enabled;
     in-out property <float> detail-texture;
     in-out property <float> detail-clarity;
@@ -435,7 +432,6 @@ export component DetailSection inherits Section {
 
     title: @tr("DETAIL");
     icon: @image-url("../icons/blend.svg");
-    owner: root.target-name;
     collapsed <=> root.collapsed-detail;
     switchable: true;
     on <=> root.detail-enabled;
@@ -819,14 +815,12 @@ export component GrainSection inherits Section {
     // sections of its look do; empty for the picture's. A mask's is an
     // Amount alone, -100 to +100, added to the picture's under the
     // mask, at the picture's Size and kind: no Size or kind of its own.
-    in-out property <string> target-name;
     in property <bool> local;
     in-out property <float> local-amount;
     callback view-changed();
 
     title: @tr("GRAIN");
     icon: @image-url("../icons/grip.svg");
-    owner: root.target-name;
     collapsed <=> root.collapsed-grain;
     switchable: true;
     on <=> root.grain-enabled;

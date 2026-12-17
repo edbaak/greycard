@@ -14,15 +14,11 @@ components, with example mask names and settings. They show the
 controls, not an editing session or the effect on a photograph.
 Menus and key names may look a little different on your system.
 
-## 1. Set up the panel and start with Global
+## 1. Start with Global
 
-Open **Settings > Interface** and turn on **Combine Develop and
-Masks**. The separate layout remains the default; you can turn the
-preference off to bring it back.
-
-In the combined layout, the separate Masks button is gone. The
-**ADJUSTMENTS** list above the Develop sections holds **Global** and
-your masks instead.
+Open a picture in Develop. The **ADJUSTMENTS** list above the
+sections holds **Global** and your masks. This is the editing layout;
+there is no separate Masks button or layout preference to turn on.
 
 Choose **Global** for edits to the whole picture. Choose a mask for
 edits to just that area. Switching rows keeps the edits you made to
@@ -162,7 +158,7 @@ you switch masks or adjust sliders.
 
 **O** is still the mask-view shortcut. In Overlay or Grayscale, it
 switches to Off; press it again to restore the last visible mode.
-In Automatic, it keeps the existing Show mask toggle behavior.
+In Automatic, it toggles the automatically managed red overlay.
 
 These are viewing choices only. Grayscale does not make the edit
 black and white, and none of the modes changes an export.
@@ -290,8 +286,6 @@ On a picture you know well:
 - Compare Automatic, Off, Overlay, and Grayscale. Check grayscale
   detail at soft edges, and use O to hide and restore it.
 - Compare whole-mask inversion with shape inversion.
-- Turn the combined-layout preference off and check that the
-  separate Develop and Masks layout returns.
 
 The change is the workflow and where its controls live. Existing
 mask shapes, their adjustments, and picture exports remain the

@@ -1283,10 +1283,10 @@ fn the_tool_strips_dots_follow_the_panel() {
     let mut edit = Edit::default();
     edit.geometry.angle = 3.0;
     let (app, _state) = open_with(edit);
-    assert_eq!(dots(&app), [false, true, false, false]);
+    assert_eq!(dots(&app), [false, true, false]);
     app.set_exposure(0.5);
     app.invoke_view_changed();
-    assert_eq!(dots(&app), [true, true, false, false]);
+    assert_eq!(dots(&app), [true, true, false]);
     app.invoke_select(1);
-    assert_eq!(dots(&app), [false; 4]);
+    assert_eq!(dots(&app), [false; 3]);
 }

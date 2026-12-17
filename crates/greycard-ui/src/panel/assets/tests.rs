@@ -926,8 +926,7 @@ fn find_a_lens_taken_away_lets_go_of_a_held_list() {
     );
     let ways: [(&str, &dyn Fn()); 3] = [
         ("another tab", &|| {
-            // The Masks tab, by its place in the row.
-            crate::testing::click_panel_tab(&app, crate::testing::PANEL_TABS[2])
+            crate::testing::click_panel_tab(&app, "Crop")
         }),
         ("the grid", &|| app.set_grid_open(true)),
         ("the export queue", &|| app.set_frozen(true)),

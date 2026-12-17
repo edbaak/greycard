@@ -2435,10 +2435,6 @@ msgid "Mask name"
 msgstr ""
 
 #: crates/greycard-slint/ui/panel/mask.slint
-msgid "Invert"
-msgstr ""
-
-#: crates/greycard-slint/ui/panel/mask.slint
 msgid "Refine edge"
 msgstr ""
 
@@ -3067,10 +3063,6 @@ msgstr ""
 
 #: crates/greycard-slint/ui/panel/settings-sheet.slint
 msgid "Settings"
-msgstr ""
-
-#: crates/greycard-slint/ui/panel/settings-sheet.slint
-msgid "Combine Develop and Masks"
 msgstr ""
 
 #: crates/greycard-slint/ui/panel/settings-sheet.slint
@@ -7925,10 +7917,6 @@ msgstr ""
 
 #: crates/greycard-ui/src/panel/look_rename.rs
 msgid "Renaming: the edits are being read and written..."
-msgstr ""
-
-#: crates/greycard-ui/src/panel/mask.rs
-msgid "Adjustment {n}"
 msgstr ""
 
 #: crates/greycard-ui/src/panel/mask.rs

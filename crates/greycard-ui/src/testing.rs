@@ -1201,6 +1201,45 @@ pub(crate) fn click_segment(app: &App, id: &str, option: &str) {
     click(app, at.x + size.width / 2.0, at.y + size.height / 2.0);
 }
 
+/// Click an element in the testing backend's child popup coordinates.
+pub(crate) fn click_popup_element(app: &App, element: &i_slint_backend_testing::ElementHandle) {
+    use i_slint_core::window::PopupWindowLocation;
+    use slint::private_unstable_api::re_exports::WindowInner;
+
+    let (x, y) = {
+        let popups = WindowInner::from_pub(app.window()).active_popups();
+        match &popups.last().expect("open popup").location {
+            PopupWindowLocation::ChildWindow(at) => (at.x, at.y),
+            PopupWindowLocation::TopLevel(_) => panic!("a popup in its own window"),
+        }
+    };
+    let at = element.absolute_position();
+    let size = element.size();
+    click(
+        app,
+        x + at.x + size.width / 2.0,
+        y + at.y + size.height / 2.0,
+    );
+}
+
+/// Choose a shape from the selected mask's plus, with the default Add operation.
+pub(crate) fn choose_shape(app: &App, kind: &str) {
+    settle(app);
+    click_id(app, "AdjustmentsList::add-shape-button");
+    let choice = if kind == "Depth" {
+        i_slint_backend_testing::ElementHandle::find_by_element_id(
+            app,
+            "ShapeChooser::depth-choice",
+        )
+        .next()
+    } else {
+        keyed(app, "ShapeChooser::shape-choice", kind)
+    }
+    .unwrap_or_else(|| panic!("no shape choice {kind}"));
+    click_popup_element(app, &choice);
+    settle(app);
+}
+
 /// How many options the `Segmented` row `id` shows; none when the
 /// row is not there.
 pub(crate) fn segments_shown(app: &App, id: &str) -> usize {
@@ -1215,9 +1254,22 @@ pub(crate) fn segments_shown(app: &App, id: &str) -> usize {
         })
 }
 
-/// A click on the panel's tab `tab` (one of [`PANEL_TABS`]).
+/// Open a tool, or select its Global or first mask target.
 pub(crate) fn click_panel_tab(app: &App, tab: &str) {
     assert!(PANEL_TABS.contains(&tab), "no panel tab {tab:?}");
+    if matches!(tab, "Develop" | "Masks") {
+        if app.get_right_hidden() || !matches!(app.get_panel_tab().as_str(), "Develop" | "Masks") {
+            let (at, size) = segment(app, "App::panel-tabs", "Develop");
+            click(app, at.x + size.width / 2.0, at.y + size.height / 2.0);
+        }
+        settle(app);
+        let index = if tab == "Masks" { 1 } else { 0 };
+        if index < slint::Model::row_count(&app.get_adjustment_names()) {
+            app.invoke_target_changed(index as i32);
+        }
+        settle(app);
+        return;
+    }
     let (at, size) = segment(app, "App::panel-tabs", tab);
     click(app, at.x + size.width / 2.0, at.y + size.height / 2.0);
 }

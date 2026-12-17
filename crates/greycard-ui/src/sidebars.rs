@@ -68,13 +68,6 @@ pub(crate) const DEVELOP_TOOLS: &[Entry] = &[
         icon: icon!("crop.svg"),
     },
     Entry {
-        id: "masks",
-        // Tool strip: Local adjustment masks
-        name: || tr!("Masks"),
-        action: "",
-        icon: icon!("circle-dashed.svg"),
-    },
-    Entry {
         id: "remove",
         // Tool strip: Heal, clone, and fill retouch tools
         name: || tr!("Retouch"),
@@ -122,8 +115,8 @@ fn model(entries: &[Entry]) -> ModelRc<SidebarEntry> {
 }
 
 /// Return which Develop tools have non-default edits, in [`DEVELOP_TOOLS`] order:
-/// Crop checks geometry, Masks checks adjustments, Retouch checks patches, and
-/// Edit checks the remaining fields via [`greycard_library::is_default_edit`].
+/// Crop checks geometry, Retouch checks patches, and Edit checks masks and the
+/// remaining fields via [`greycard_library::is_default_edit`].
 pub(crate) fn tool_dots(
     edit: &greycard_edit::Edit,
     path: &std::path::Path,
@@ -140,9 +133,8 @@ pub(crate) fn tool_dots(
         .iter()
         .map(|t| match t.id {
             "crop" => edit.geometry != Default::default(),
-            "masks" => !edit.adjustments.is_empty(),
             "remove" => !edit.retouch.patches.is_empty(),
-            _ => rest(),
+            _ => !edit.adjustments.is_empty() || rest(),
         })
         .collect()
 }
@@ -159,20 +151,6 @@ pub(crate) fn show_tool_dots(st: &crate::State, app: &App, edit: &greycard_edit:
         }
         None => Vec::new(),
     };
-    let combined = app.get_combined_masks();
-    let masks_edited = combined
-        && DEVELOP_TOOLS
-            .iter()
-            .zip(&dots)
-            .any(|(tool, dot)| tool.id == "masks" && *dot);
-    let dots: Vec<bool> = DEVELOP_TOOLS
-        .iter()
-        .zip(dots)
-        .filter_map(|(tool, dot)| {
-            (!(combined && tool.id == "masks"))
-                .then_some(dot || (tool.id == "edit" && masks_edited))
-        })
-        .collect();
     use slint::Model;
     if app.get_develop_tool_dots().iter().ne(dots.iter().copied()) {
         app.set_develop_tool_dots(ModelRc::new(VecModel::from(dots)));
@@ -183,12 +161,7 @@ pub(crate) fn show_tool_dots(st: &crate::State, app: &App, edit: &greycard_edit:
 pub(crate) fn show(app: &App) {
     app.set_module_entries(model(MODULES));
     app.set_module_foot(model(MODULE_FOOT));
-    let tools: Vec<Entry> = DEVELOP_TOOLS
-        .iter()
-        .copied()
-        .filter(|tool| !app.get_combined_masks() || tool.id != "masks")
-        .collect();
-    app.set_develop_tools(model(&tools));
+    app.set_develop_tools(model(DEVELOP_TOOLS));
     app.set_develop_tool_foot(model(DEVELOP_TOOL_FOOT));
     app.set_library_tools(model(LIBRARY_TOOLS));
     app.set_cull_tools(model(CULL_TOOLS));
@@ -234,9 +207,9 @@ mod tests {
         icon("crop").invoke_accessible_default_action();
         assert!(app.get_right_hidden(), "clicking the active tool hides it");
         assert_eq!(app.get_tool_lit(), "");
-        icon("masks").invoke_accessible_default_action();
+        icon("edit").invoke_accessible_default_action();
         assert!(!app.get_right_hidden());
-        assert_eq!(app.get_panel_tab(), "Masks");
+        assert_eq!(app.get_panel_tab(), "Develop");
         crate::testing::press(&app, "q");
         assert_eq!(app.get_panel_tab(), "Retouch");
         crate::testing::press(&app, "q");
@@ -491,20 +464,20 @@ mod tests {
         let raw = std::path::Path::new("a.nef");
         let dots = |e: &Edit| tool_dots(e, raw, None);
         let ids: Vec<_> = DEVELOP_TOOLS.iter().map(|t| t.id).collect();
-        assert_eq!(ids, ["edit", "crop", "masks", "remove"]);
+        assert_eq!(ids, ["edit", "crop", "remove"]);
         let base = Edit::default();
-        assert_eq!(dots(&base), [false; 4]);
+        assert_eq!(dots(&base), [false; 3]);
         let mut e = base.clone();
         e.light.exposure = 0.5;
-        assert_eq!(dots(&e), [true, false, false, false]);
+        assert_eq!(dots(&e), [true, false, false]);
         let mut e = base.clone();
         e.geometry.angle = 2.0;
-        assert_eq!(dots(&e), [false, true, false, false]);
+        assert_eq!(dots(&e), [false, true, false]);
         let mut e = base.clone();
         e.adjustments.push(Adjustment::default());
-        assert_eq!(dots(&e), [false, false, true, false]);
+        assert_eq!(dots(&e), [true, false, false]);
         let mut e = base.clone();
         e.retouch.patches.push(Patch::default());
-        assert_eq!(dots(&e), [false, false, false, true]);
+        assert_eq!(dots(&e), [false, false, true]);
     }
 }

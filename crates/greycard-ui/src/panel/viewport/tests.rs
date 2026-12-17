@@ -822,8 +822,6 @@ fn mask_display_modes_reach_the_view_and_restore_grayscale_on_o() {
     use crate::MaskDisplayMode;
     use crate::panel::startup::{Drawn, develop_view};
     let (app, _state, _worker) = hover_frame(1.0);
-    app.set_combined_masks(true);
-    app.invoke_combined_masks_changed();
     app.set_panel_tab("Masks".into());
     app.invoke_new_mask();
     let (button_at, button_size) = crate::testing::by_id(&app, "TopBar::mask-display-button");
@@ -902,19 +900,13 @@ fn mask_display_modes_reach_the_view_and_restore_grayscale_on_o() {
     assert_eq!(view().show_mask, None);
     app.set_show_mask(true);
     assert_eq!(view().show_mask, Some(0));
-    app.set_combined_masks(false);
-    app.set_mask_display_mode(MaskDisplayMode::Grayscale);
-    assert!(
-        !view().mask_grayscale,
-        "separate layout keeps its existing display"
-    );
+    app.invoke_target_changed(0);
+    assert!(!view().mask_grayscale, "Global has no mask to display");
 }
 
 #[test]
 fn selecting_a_radial_shape_puts_the_quick_brush_down() {
     let (app, state, _worker) = hover_frame(1.0);
-    app.set_combined_masks(true);
-    app.invoke_combined_masks_changed();
     app.invoke_select_quick_brush("exposure-minus".into());
     crate::testing::drag(&app, &[(600.0, 400.0), (620.0, 420.0)]);
     settle_save();
@@ -3539,6 +3531,7 @@ fn the_masks_menus_hand_the_keys_back() {
             ..Default::default()
         });
         st.develop.target = Some(0);
+        crate::panel::edit::show_names(&st.develop.edit, &app);
     }
     app.set_panel_tab("Masks".into());
     app.set_target(1);
@@ -3559,17 +3552,11 @@ fn the_masks_menus_hand_the_keys_back() {
         slint::platform::update_timers_and_animations();
         assert!(!app.get_menu_up(), "the menu is away");
     };
-    let at = |id: &str| {
-        let (p, size) = crate::testing::by_id(&app, id);
-        (p.x + size.width / 2.0, p.y + size.height / 2.0)
-    };
-    let people = at("AdjustmentsSection::parts-button");
-    let landscape = at("AdjustmentsSection::landscape-button");
     let people_up = || crate::testing::count_menu_entries(&app, "Whole person");
 
     // People, from a click on its button: Whole person picked from
     // the keys; then Space presses no People and Right steps.
-    click(&app, people.0, people.1);
+    crate::testing::choose_shape(&app, "People");
     assert_eq!(people_up(), 1, "the menu is up");
     assert!(app.get_menu_up(), "the menu took the keys' focus");
     crate::testing::press(&app, Key::DownArrow);
@@ -3582,7 +3569,7 @@ fn the_masks_menus_hand_the_keys_back() {
     assert_eq!(steps.get(), 1, "Right is the window's");
 
     // People put away with Escape: the same.
-    click(&app, people.0, people.1);
+    crate::testing::choose_shape(&app, "People");
     assert!(app.get_menu_up(), "the menu took the keys' focus");
     crate::testing::press(&app, Key::Escape);
     after_the_menu();
@@ -3594,7 +3581,7 @@ fn the_masks_menus_hand_the_keys_back() {
 
     // Landscape: its button pressed, then the menu raised from
     // Rust once the answer is in, as `landscape::found` does.
-    click(&app, landscape.0, landscape.1);
+    crate::testing::choose_shape(&app, "Landscape");
     assert_eq!(finds.get(), 1);
     let offers = |words: &[&str]| {
         let words: Vec<slint::SharedString> = words.iter().map(|&w| w.into()).collect();
@@ -3834,8 +3821,16 @@ fn auto_light_is_a_button_under_the_light_sliders() {
 
     // The white balance has an Auto of its own above: the Light
     // section's is under its last slider.
-    let (blacks, _) = crate::testing::by_id(&app, "LightSection::blacks-slider");
-    let (at, size) = crate::testing::by_id(&app, "LightSection::auto-button");
+    crate::testing::settle(&app);
+    crate::testing::by_id(&app, "LightSection::auto-button");
+    let blacks = ElementHandle::find_by_element_id(&app, "LightSection::blacks-slider")
+        .next()
+        .expect("Blacks")
+        .absolute_position();
+    let auto_button = ElementHandle::find_by_element_id(&app, "LightSection::auto-button")
+        .next()
+        .expect("Auto");
+    let (at, size) = crate::testing::bounds_of(&auto_button);
     assert!(at.y > blacks.y, "the Auto under the Blacks slider");
     let grid: Vec<[f32; 3]> = (0..4000)
         .map(|i| {
@@ -4805,6 +4800,7 @@ fn shift_and_the_wheel_feather_the_brush() {
     crate::testing::press(&app, "m");
     app.invoke_add_shape("Brush".into(), "Add".into());
     assert_eq!(app.get_placing(), "Brush");
+    app.set_brush_settings_open(true);
     crate::testing::settle(&app);
     let feather = || app.get_brush_feather();
     let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
@@ -5946,7 +5942,6 @@ fn a_frame_with_a_mask() -> (App, Rc<Shared>, Rc<Worker>) {
         st.develop.center = (1500.0, 1000.0);
     }
     app.set_collapsed_curves(false);
-    crate::testing::click_panel_tab(&app, "Masks");
     app.invoke_new_mask();
     (app, state, worker)
 }
@@ -5977,7 +5972,6 @@ fn strokes(app: &App, state: &Rc<Shared>) -> usize {
 }
 
 const CURVE_PICK: &str = "CurvesSection::pick-button";
-const BRUSH: &str = "AdjustmentsSection::brush-button";
 
 /// Issue 363: the curve's dropper taken up, then the brush, and the
 /// brush painted nothing, the dropper still in hand and given the
@@ -5992,7 +5986,7 @@ fn the_brush_taken_after_the_curves_dropper_paints() {
     assert_eq!(app.get_picking(), "Curve");
     crate::testing::click_panel_tab(&app, "Masks");
     app.invoke_target_changed(1);
-    crate::testing::click_id(&app, BRUSH);
+    crate::testing::choose_shape(&app, "Brush");
     assert_eq!(app.get_placing(), "Brush");
     assert_eq!(app.get_picking(), "", "the dropper still in hand");
     drag_on_picture(&app);
@@ -6002,7 +5996,7 @@ fn the_brush_taken_after_the_curves_dropper_paints() {
     let (app, state, _worker) = a_frame_with_a_mask();
     crate::testing::click_id(&app, CURVE_PICK);
     assert_eq!(app.get_picking(), "Curve");
-    crate::testing::click_id(&app, BRUSH);
+    crate::testing::choose_shape(&app, "Brush");
     assert_eq!(app.get_placing(), "Brush");
     assert_eq!(app.get_picking(), "", "the dropper still in hand");
     drag_on_picture(&app);
@@ -6015,7 +6009,7 @@ fn the_brush_taken_after_the_curves_dropper_paints() {
 #[test]
 fn the_curves_dropper_taken_after_the_brush_puts_it_down() {
     let (app, state, _worker) = a_frame_with_a_mask();
-    crate::testing::click_id(&app, BRUSH);
+    crate::testing::choose_shape(&app, "Brush");
     assert_eq!(app.get_placing(), "Brush");
     crate::testing::click_id(&app, CURVE_PICK);
     assert_eq!(app.get_picking(), "Curve");
@@ -6027,7 +6021,7 @@ fn the_curves_dropper_taken_after_the_brush_puts_it_down() {
         "the brush painted under the dropper"
     );
     assert_eq!(app.get_picking(), "Curve", "a curve pick leaves it in hand");
-    crate::testing::click_id(&app, BRUSH);
+    crate::testing::choose_shape(&app, "Brush");
     assert_eq!(app.get_placing(), "Brush");
     assert_eq!(app.get_picking(), "", "the dropper still in hand");
     drag_on_picture(&app);
@@ -6151,7 +6145,7 @@ const TOOLS: [(&str, &str, bool, Arm); 21] = [
         a.invoke_pick_started("Defringe".into())
     }),
     ("Brush", "Masks", true, |a, _| {
-        crate::testing::click_id(a, BRUSH)
+        crate::testing::choose_shape(a, "Brush")
     }),
     ("Curve", "Masks", true, |a, _| {
         crate::testing::click_id(a, CURVE_PICK)

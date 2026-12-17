@@ -48,7 +48,7 @@ the pixels in the chosen mask. On a skin mask, **Vector** shows the
 skin alone against the skin line; on a face mask, **Wave** shows the
 face's level without the background over it.
 
-It works on the **Masks** tab with a mask chosen that has a shape, and
+It works in Develop with a mask chosen that has a shape, and
 is greyed otherwise. It is off each time greycard starts. While it is
 on, the clipping lamps on the histogram follow the mask too. See
 [Masks](masks.md).

@@ -453,15 +453,6 @@ pub(crate) fn component_heading(mask: &Mask, i: usize) -> String {
     format!("{kind} {n}")
 }
 
-/// The chosen adjustment's name as the look sections' titles show it:
-/// trimmed, and by its place in the list when it has none.
-pub(crate) fn heading_name(name: &str, index: usize) -> String {
-    match name.trim() {
-        "" => tr!("Adjustment {n}", n = index + 1),
-        name => name.to_string(),
-    }
-}
-
 /// How far a depth window's fades reach on their sliders: half the
 /// map, as a luminance window's do.
 const FADE_MOST: f32 = 0.5;
@@ -1807,17 +1798,14 @@ fn arm_range_pick(app: &App, state: &Shared, kind: &str) {
 /// mask is on. Its weight is the one the view already computes for
 /// every mask, so a hover asks for no develop.
 pub(crate) fn shown_mask(app: &App, target: Option<usize>) -> Option<usize> {
-    if app.get_combined_masks() {
-        match app.get_mask_display_mode() {
-            crate::MaskDisplayMode::Off => return None,
-            crate::MaskDisplayMode::Overlay | crate::MaskDisplayMode::Grayscale => return target,
-            crate::MaskDisplayMode::Automatic => {}
-        }
+    match app.get_mask_display_mode() {
+        crate::MaskDisplayMode::Off => return None,
+        crate::MaskDisplayMode::Overlay | crate::MaskDisplayMode::Grayscale => return target,
+        crate::MaskDisplayMode::Automatic => {}
     }
-    let lit = usize::try_from(app.get_mask_lit()).ok().filter(|_| {
-        app.get_panel_tab() == "Masks"
-            || (app.get_combined_masks() && app.get_panel_tab() == "Develop")
-    });
+    let lit = usize::try_from(app.get_mask_lit())
+        .ok()
+        .filter(|_| app.get_panel_tab() == "Masks" || app.get_panel_tab() == "Develop");
     lit.or(target.filter(|_| app.get_show_mask()))
 }
 
@@ -2089,7 +2077,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                 return;
             };
             let mut st = state.borrow_mut();
-            if app.get_combined_masks() && app.get_panel_tab() == "Develop" {
+            if app.get_panel_tab() == "Develop" {
                 depth_offered_now(&mut st, &app);
             }
             // A brush, an object or a sky left in hand keeps taking
@@ -2221,7 +2209,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                 return;
             };
             let mut st = state.borrow_mut();
-            if app.get_combined_masks() && app.get_panel_tab() == "Develop" {
+            if app.get_panel_tab() == "Develop" {
                 depth_offered_now(&mut st, &app);
             }
             let mut without_empty = st.develop.edit.clone();
@@ -2615,8 +2603,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             }
             crate::panel::parts::rearm(&mut st, &app);
             let activate_brush =
-                app.get_combined_masks()
-                    && app.get_component_kind() == "Brush"
+                app.get_component_kind() == "Brush"
                     && !st.develop.placing.as_ref().is_some_and(|p| {
                         p.kind.is_brush() && p.component == usize::try_from(c).ok()
                     });
@@ -2641,13 +2628,6 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             let st = state.borrow();
             let edit = read_edit(&app, &st.develop.edit, st.develop.target);
             show_names(&edit, &app);
-            if let Some((i, a)) = st
-                .develop
-                .target
-                .and_then(|i| Some((i, edit.adjustments.get(i)?)))
-            {
-                app.set_target_name(heading_name(&a.name, i).into());
-            }
             drop(st);
             app.invoke_view_changed();
         });

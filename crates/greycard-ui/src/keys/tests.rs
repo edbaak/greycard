@@ -2071,7 +2071,13 @@ fn a_text_box_keeps_the_keys_over_the_picture() {
     press(&app, "m");
     press(&app, Key::Escape);
     assert_eq!(app.get_placing(), "");
-    click_on(&app, "AdjustmentsSection::name-field");
+    let row = crate::testing::keyed(&app, "AdjustmentsList::mask-item", app.get_target())
+        .expect("selected mask row");
+    let (at, size) = crate::testing::bounds_of(&row);
+    crate::testing::click(&app, at.x + 55.0, at.y + size.height / 2.0);
+    press(&app, Key::F2);
+    crate::testing::settle(&app);
+    click_on(&app, "AdjustmentsList::list-name-field");
     over_the_picture(&app);
     type_text(&app, "5");
     assert!(app.get_adjustment_name().ends_with('5'));

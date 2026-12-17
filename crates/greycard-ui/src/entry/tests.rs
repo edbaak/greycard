@@ -585,7 +585,7 @@ fn midtones_sits_between_highlights_and_shadows_and_is_one_step() {
     use slint::platform::Key;
     let app = testing::window(1);
     app.window()
-        .set_size(slint::LogicalSize::new(1500.0, 950.0));
+        .set_size(slint::LogicalSize::new(1500.0, 1200.0));
     let (state, _worker) = testing::state_for(&app, testing::folder(1));
     app.invoke_select(0);
     // The Light section in the first view.
@@ -730,6 +730,8 @@ fn a_slider_reached_by_a_key_is_scrolled_into_view() {
         slint::platform::update_timers_and_animations();
     };
     let (app, state, _worker) = exposure_focused();
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 1100.0));
     app.set_collapsed_wb(true);
     settle();
     let (top, bottom) = panel_view(&app);
@@ -748,11 +750,10 @@ fn a_slider_reached_by_a_key_is_scrolled_into_view() {
         app.get_panel_scroll() < start,
         "the walk never left the first view"
     );
-    // The white balance opened above it by a click on its header:
-    // the slider is pushed down past the view's foot, and the
-    // panel follows it.
+    // Opening white balance above it pushes the slider down; the
+    // panel follows even when the pinned list leaves its header offscreen.
     let (label, _, _) = focused_slider(&app);
-    click_header(&app, "WhiteBalanceSection", top, bottom);
+    app.set_collapsed_wb(false);
     settle();
     assert!(!app.get_collapsed_wb());
     let (again, y0, y1) = focused_slider(&app);
@@ -839,11 +840,7 @@ fn period_keeps_the_keys_down_to_the_vignettes_amount() {
     };
     // The light section brought to the view's top, its body built.
     app.set_collapsed_light(false);
-    let light = ElementHandle::find_by_element_type_name(&app, "LightSection")
-        .next()
-        .expect("the light section");
-    let (top, _) = panel_view(&app);
-    app.set_panel_scroll(app.get_panel_scroll() - (light.absolute_position().y - top));
+    crate::testing::by_id(&app, EXPOSURE);
     frames(60);
     let exposure = find("LightSection::exposure").expect("the exposure's slider");
     let (at, size) = (exposure.absolute_position(), exposure.size());
@@ -853,7 +850,7 @@ fn period_keeps_the_keys_down_to_the_vignettes_amount() {
         set(&app, false);
     }
     app.window()
-        .set_size(slint::LogicalSize::new(1500.0, 500.0));
+        .set_size(slint::LogicalSize::new(1500.0, 700.0));
     frames(60);
     let keys = app.global::<crate::SliderKeys>();
     let mut holder = keys.get_holder();

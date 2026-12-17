@@ -1646,8 +1646,7 @@ export component App inherits Window {
     // the keys handed back: a destroyed field says nothing itself.
     property <string> previous-panel-tab: "Develop";
     changed panel-tab => {
-        if (!(root.combined-masks
-            && (root.previous-panel-tab == "Develop" || root.previous-panel-tab == "Masks")
+        if (!((root.previous-panel-tab == "Develop" || root.previous-panel-tab == "Masks")
             && (root.panel-tab == "Develop" || root.panel-tab == "Masks"))) {
             root.panel-scroll = 0px;
         }
@@ -2049,7 +2048,7 @@ export component App inherits Window {
     in-out property <bool> brush-settings-open: false;
     property <bool> brush-settings-esc-held: false;
     property <length> brush-settings-y;
-    property <bool> brush-settings-available: root.combined-masks && root.placing == "Brush"
+    property <bool> brush-settings-available: root.placing == "Brush"
         && root.target > 0 && root.shown-tab == "Masks" && !root.grid-open && !root.right-hidden;
     changed brush-settings-available => {
         if (!root.brush-settings-available) { root.brush-settings-open = false; }
@@ -2090,9 +2089,6 @@ export component App inherits Window {
     // A double-click on the global Temperature or Tint (`panel::color`):
     // that slider back to the camera's value.
     callback wb-slider-reset(string);
-    // The chosen adjustment's name, after the sections it colors.
-    in-out property <string> target-name: "";
-    property <string> section-target-name: root.combined-masks ? "" : root.target-name;
     callback target-changed(int);
     callback adjustment-toggled(int);
     callback new-mask();
@@ -3474,8 +3470,6 @@ export component App inherits Window {
     /// sections folds the others (`Folds`).
     in-out property <bool> one-section <=> Folds.one-open;
     callback one-section-changed();
-    in-out property <bool> combined-masks: false;
-    callback combined-masks-changed();
     /// The Settings sheet's switch: every panel's arrow is quiet
     /// (`EdgeArrow`), shown or put away, as all three are with
     /// everything away.
@@ -3742,7 +3736,7 @@ export component App inherits Window {
     out property <string> tool-lit: root.right-hidden || root.lightbox
         || (root.frozen && root.workspace == "develop") ? ""
         : root.workspace == "develop"
-            ? (root.panel-tab == "Crop" ? "crop" : root.panel-tab == "Masks" && !root.combined-masks ? "masks"
+            ? (root.panel-tab == "Crop" ? "crop"
                 : root.panel-tab == "Retouch" ? "remove"
                 : root.panel-tab == "Info" ? "info" : "edit")
             : root.fold-view == "cull" ? "cull" : "info";
@@ -3761,7 +3755,7 @@ export component App inherits Window {
             root.panes-by-hand(false, true, false);
         }
         if (root.workspace == "develop") {
-            root.tab-chosen(id == "crop" ? "Crop" : id == "masks" ? "Masks"
+            root.tab-chosen(id == "crop" ? "Crop"
                 : id == "remove" ? "Retouch" : id == "info" ? "Info" : "Develop");
         }
     }
@@ -4628,7 +4622,7 @@ export component App inherits Window {
             if (chord == "O" && !root.grid-open && !root.cull-mode
                 && root.panel-tab == "Masks" && root.target > 0) {
                 if (!e.repeat) {
-                    if (root.combined-masks && root.mask-display-mode != MaskDisplayMode.automatic) {
+                    if (root.mask-display-mode != MaskDisplayMode.automatic) {
                         root.mask-display-changed(root.mask-display-mode == MaskDisplayMode.off
                             ? root.mask-display-last-visible : MaskDisplayMode.off);
                     } else {
@@ -4652,7 +4646,7 @@ export component App inherits Window {
                     } else {
                         root.brighten-quick-brush();
                     }
-                    if (root.combined-masks && root.panel-tab == "Masks" && root.target == 0) {
+                    if (root.panel-tab == "Masks" && root.target == 0) {
                         root.tab-chosen("Develop");
                     }
                 }
@@ -4716,7 +4710,7 @@ export component App inherits Window {
                         // the shape in, and the status line says so.
                         if (root.adjustment-names.length > before) { root.add-shape(kind, "Add"); }
                     }
-                    if (root.combined-masks && root.panel-tab == "Masks" && root.target == 0) {
+                    if (root.panel-tab == "Masks" && root.target == 0) {
                         root.tab-chosen("Develop");
                     }
                 }
@@ -5006,12 +5000,12 @@ export component App inherits Window {
                         wrap: word-wrap;
                     }
                 }
-                // The Masks tab's list of what the panel edits, pinned
+                // The list of what the panel edits, pinned
                 // as the bar is: whatever slider is in hand, Global or
                 // another mask is one click away. The sections scroll
                 // under it, and the scroll counts from its foot, so
                 // the list's own height never moves what they show.
-                if root.shown-tab == "Masks" || (root.combined-masks && root.shown-tab == "Develop"): list-block := VerticalLayout {
+                if root.shown-tab == "Masks" || root.shown-tab == "Develop": list-block := VerticalLayout {
                     padding-left: Theme.space-1;
                     padding-right: Theme.space-1;
                     padding-top: Theme.space-2;
@@ -5051,7 +5045,6 @@ export component App inherits Window {
                         paste-mask => { root.mask-pasted(); }
                         focus-keys => { keys.focus(); }
                         renamed => { root.renamed(); }
-                        combined-masks: root.combined-masks;
                         component-names: root.component-names;
                         component-kind: root.component-kind;
                         depth-offered: root.depth-offered;
@@ -5072,7 +5065,7 @@ export component App inherits Window {
                 }
                 // The list's foot, so a section scrolled up under it
                 // reads as going under and not as round New mask.
-                if root.shown-tab == "Masks" || (root.combined-masks && root.shown-tab == "Develop"): list-foot := Rectangle { height: 1px; background: Theme.border; }
+                if root.shown-tab == "Masks" || root.shown-tab == "Develop": list-foot := Rectangle { height: 1px; background: Theme.border; }
                 // Named so the tests find the view's own edges.
                 panel-view := ScrollPane {
                     content-y <=> root.panel-scroll;
@@ -5163,7 +5156,7 @@ export component App inherits Window {
                     // gives up the rest of its room (the pane's own floor
                     // is 50 px) before the footer is pushed under the
                     // strip.
-                    min-height: root.shown-tab == "Masks" ? 0px : 50px;
+                    min-height: root.shown-tab == "Masks" || root.shown-tab == "Develop" ? 0px : 50px;
                     panel-sections := VerticalLayout {
                         alignment: start;
                         padding: Theme.space-1;
@@ -5299,8 +5292,6 @@ export component App inherits Window {
                                     }
                                 }
                                 if section == "mask" && root.shown-tab == "Masks" && root.target > 0: mask-section := AdjustmentsSection {
-                                    show-owner: !root.combined-masks;
-                                    combined-masks: root.combined-masks;
                                     brush-settings-open: root.brush-settings-open;
                                     brush-settings-asked(y) => {
                                         root.brush-settings-y = y;
@@ -5313,7 +5304,6 @@ export component App inherits Window {
                                     reorder-moved(x, y) => { develop-stack.move(x, y); }
                                     reorder-ended(commit) => { return develop-stack.end(commit); }
                                     one-of-panel: !root.grid-open;
-                                    adjustment-names <=> root.adjustment-names;
                                     target <=> root.target;
                                     mask-invert <=> root.mask-invert;
                                     mask-refine <=> root.mask-refine;
@@ -5333,47 +5323,22 @@ export component App inherits Window {
                                     depth-far <=> root.depth-far;
                                     depth-near-feather <=> root.depth-near-feather;
                                     depth-far-feather <=> root.depth-far-feather;
-                                    depth-offered: root.depth-offered;
                                     hue-circle: root.hue-circle;
                                     picking <=> root.picking;
                                     range-sample <=> root.range-sample;
                                     pick-started(a) => { root.pick-started(a); }
-                                    show-mask <=> root.show-mask;
-                                    show-mask-toggled => { root.show-mask-toggled(); }
                                     collapsed-mask <=> root.collapsed-mask;
                                     opened-alone => { root.alone-as-mask(); }
                                     placing <=> root.placing;
                                     adjustment-name <=> root.adjustment-name;
-                                    name-wanted <=> root.mask-name-wanted;
                                     component-names <=> root.component-names;
                                     component-on <=> root.component-on;
                                     shape-invert <=> root.shape-invert;
                                     shape-failed: root.shape-failed;
                                     retry-shape(a) => { root.retry-shape(a); }
                                     component <=> root.component;
-                                    shape-mode <=> root.shape-mode;
-                                    placing-into <=> root.placing-into;
                                     component-kind <=> root.component-kind;
                                     component-heading: root.component-heading;
-                                    brush-size <=> root.brush-size;
-                                    brush-feather <=> root.brush-feather;
-                                    brush-flow <=> root.brush-flow;
-                                    brush-dab-flow <=> root.brush-dab-flow;
-                                    brush-dab-flow-default: root.brush-dab-flow-default;
-                                    brush-op <=> root.brush-op;
-                                    add-shape(a, b) => { root.add-shape(a, b); }
-                                    // As Fit's menu: the keys before People's or
-                                    // Landscape's opens, and back to them after a
-                                    // pick.
-                                    menu-opening => { keys.focus(); }
-                                    add-part(a, b) => { root.add-part(a, b); root.menu-done(); }
-                                    parts-menu-shown <=> root.parts-menu-shown;
-                                    find-landscape(a) => { root.find-landscape(a); }
-                                    add-landscape(a) => { root.add-landscape(a); root.menu-done(); }
-                                    landscape-offers <=> root.landscape-offers;
-                                    landscape-kinds <=> root.landscape-kinds;
-                                    landscape-menu-shown <=> root.landscape-menu-shown;
-                                    landscape-menu-wanted => { return root.landscape-menu-wanted(); }
                                     people-offer: root.people-offer;
                                     people-offer-mask: root.people-offer-mask;
                                     people-offer-used => { root.people-offer-used(); }
@@ -5382,7 +5347,6 @@ export component App inherits Window {
                                     shape-toggled(a) => { root.shape-toggled(a); }
                                     invert-shape-toggled(a) => { root.invert-shape-toggled(a); }
                                     component-changed(a) => { root.handles-down = false; root.component-changed(a); }
-                                    renamed => { root.renamed(); }
                                     view-changed => { root.view-changed(); }
                                 }
                                 if section == "look" && root.shown-tab == "Develop": LookSection {
@@ -5460,7 +5424,6 @@ export component App inherits Window {
                                     reset-live: root.section-resets.white-balance;
                                     reset-clicked => { root.section-reset(section); }
                                     local: true;
-                                    owner: root.section-target-name;
                                     switchable: true;
                                     on <=> root.local-wb-on;
                                     switched => { root.local-wb-toggled(); }
@@ -5525,7 +5488,6 @@ export component App inherits Window {
                                     display-curve-inert: root.camera-tone-curve && root.camera-profile-has-curve;
                                     collapsed-light <=> root.collapsed-light;
                                     opened-alone => { root.alone-with-masks(); }
-                                    target-name: root.section-target-name;
                                     raw-input: root.raw-input;
                                     auto-shown: root.target == 0;
                                     light-auto => { root.light-auto(); }
@@ -5549,7 +5511,6 @@ export component App inherits Window {
                                     vibrance <=> root.vibrance;
                                     collapsed-color <=> root.collapsed-color;
                                     opened-alone => { root.alone-with-masks(); }
-                                    target-name: root.section-target-name;
                                     band-colors: root.band-colors;
                                     dull: root.dull;
                                     view-changed => { root.view-changed(); }
@@ -5575,7 +5536,6 @@ export component App inherits Window {
                                     opened-alone => { root.alone-with-masks(); }
                                     picking <=> root.picking;
                                     pick-started(a) => { root.pick-started(a); }
-                                    target-name: root.section-target-name;
                                     curve-press(a, b) => { root.curve-press(a, b); }
                                     curve-move(a, b) => { root.curve-move(a, b); }
                                     curve-release => { root.curve-release(); }
@@ -5609,7 +5569,6 @@ export component App inherits Window {
                                     opened-alone => { root.alone-with-masks(); }
                                     picking <=> root.picking;
                                     pick-started(a) => { root.pick-started(a); }
-                                    target-name: root.section-target-name;
                                     band-colors: root.band-colors;
                                     mixer-enabled <=> root.mixer-enabled;
                                     mixer-band <=> root.mixer-band;
@@ -5660,7 +5619,6 @@ export component App inherits Window {
                                     reset-clicked => { root.section-reset(section); }
                                     collapsed-grading <=> root.collapsed-grading;
                                     opened-alone => { root.alone-with-masks(); }
-                                    target-name: root.section-target-name;
                                     grading-enabled <=> root.grading-enabled;
                                     grade-range <=> root.grade-range;
                                     grade-hue <=> root.grade-hue;
@@ -5700,7 +5658,6 @@ export component App inherits Window {
                                     reset-clicked => { root.section-reset(section); }
                                     collapsed-tint <=> root.collapsed-tint;
                                     opened-alone => { root.alone-with-masks(); }
-                                    target-name: root.section-target-name;
                                     tint-enabled <=> root.tint-enabled;
                                     tint-hue <=> root.tint-hue;
                                     tint-amount <=> root.tint-amount;
@@ -5738,7 +5695,6 @@ export component App inherits Window {
                                     reset-clicked => { root.section-reset(section); }
                                     collapsed-detail <=> root.collapsed-detail;
                                     opened-alone => { root.alone-with-masks(); }
-                                    target-name: root.section-target-name;
                                     detail-enabled <=> root.local-detail-enabled;
                                     detail-texture <=> root.local-texture;
                                     detail-clarity <=> root.local-clarity;
@@ -5932,7 +5888,6 @@ export component App inherits Window {
                                     reset-clicked => { root.section-reset(section); }
                                     collapsed-grain <=> root.collapsed-grain;
                                     opened-alone => { root.alone-with-masks(); }
-                                    target-name: root.section-target-name;
                                     local: true;
                                     grain-enabled <=> root.local-grain-enabled;
                                     local-amount <=> root.local-grain-amount;
@@ -7388,7 +7343,6 @@ export component App inherits Window {
                 }
                 BrushSettings {
                     init => { self.focus(); }
-                    show-operation: true;
                     brush-op <=> root.brush-op;
                     brush-size <=> root.brush-size;
                     brush-feather <=> root.brush-feather;
@@ -7405,7 +7359,7 @@ export component App inherits Window {
         visible: !root.chrome-away;
         width: root.width;
         height: root.top-h;
-        mask-display-available: root.combined-masks && root.target > 0
+        mask-display-available: root.target > 0
             && !root.grid-open && !root.cull-mode && !root.placeholder && !root.original-on;
         mask-display-x: view.absolute-position.x + Theme.space-3;
         mask-display-mode: root.mask-display-mode;
@@ -8025,8 +7979,6 @@ export component App inherits Window {
         language-changed => { root.language-changed(); }
         one-section <=> root.one-section;
         one-section-changed => { root.one-section-changed(); }
-        combined-masks <=> root.combined-masks;
-        combined-masks-changed => { root.combined-masks-changed(); }
         quiet-arrows <=> root.quiet-arrows;
         quiet-arrows-changed => { root.quiet-arrows-changed(); }
         section-order-moved: root.section-order-moved;

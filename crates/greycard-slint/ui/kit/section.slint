@@ -11,10 +11,6 @@ import { IconButton } from "button.slint";
 // settings stay as they are, dimmed, for when it is on again.
 export component Section inherits VerticalLayout {
     in property <string> title;
-    // Whose section this is, before the title: a mask's adjustment
-    // on the Masks tab. A long one is cut; the title after it stays.
-    // A name, so shown as typed, where the title is in capitals.
-    in property <string> owner;
     in property <image> icon;
     // A word after the title, muted: a key, say.
     in property <string> hint;
@@ -288,35 +284,21 @@ export component Section inherits VerticalLayout {
                         height: Theme.icon;
                         y: (parent.height - self.height) / 2;
                     }
-                    if root.owner != "": owner-text := Text {
-                        text: root.owner;
-                        min-width: 0px;
-                        horizontal-stretch: 1;
-                        color: Theme.text;
-                        font-size: Theme.font-xs;
-                        font-weight: Theme.weight-semibold;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
                     title-words := Text {
                         // Said by the fold, which it names.
                         accessible-role: none;
-                        text: (root.owner == "" ? "" : "\u{00b7}  ") + root.title;
+                        text: root.title;
                         color: Theme.text;
                         font-size: Theme.font-xs;
                         font-weight: Theme.weight-semibold;
                         letter-spacing: 0.8px;
                         vertical-alignment: center;
-                        // A long title is cut, not the panel widened;
-                        // after an owner, the owner is cut instead.
+                        // A long title is cut, not the panel widened.
                         overflow: elide;
-                        // Never under a few letters, so a narrow header
-                        // still names its section.
-                        min-width: root.owner == "" ? 0px : min(self.preferred-width, 56px);
                     }
                     // Cut first, so a long one (a version's name) never
                     // pushes the header's action off the panel.
-                    if root.hint != "": Text {
+                    if root.hint != "": hint-text := Text {
                         text: root.hint;
                         color: Theme.text-muted;
                         font-size: Theme.font-xs;

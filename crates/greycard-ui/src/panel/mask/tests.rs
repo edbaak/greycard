@@ -1,7 +1,7 @@
 use super::*;
 
 use crate::Pt;
-use crate::testing::{click, window};
+use crate::testing::{choose_shape, click, click_popup_element, window};
 
 /// A row of the Adjustments list, keyed by its place: 0 Global, then
 /// each mask in turn.
@@ -58,8 +58,6 @@ fn combined_brush_settings_are_non_modal_and_escape_keeps_the_brush() {
         st.develop.image_size = (400, 300);
         st.develop.zoom = 1.0;
     }
-    app.set_combined_masks(true);
-    app.invoke_combined_masks_changed();
     app.invoke_select_quick_brush("exposure-minus".into());
     settle_layout(&app);
     assert_eq!(
@@ -149,7 +147,6 @@ fn combined_brush_settings_are_non_modal_and_escape_keeps_the_brush() {
 fn mask_display_modes_keep_the_selected_target_and_ignore_hover_when_explicit() {
     use crate::MaskDisplayMode;
     let app = window(1);
-    app.set_combined_masks(true);
     app.set_mask_lit(1);
     app.set_panel_tab("Masks".into());
     for mode in [MaskDisplayMode::Overlay, MaskDisplayMode::Grayscale] {
@@ -175,8 +172,6 @@ fn combined_mask_header_inverts_the_whole_mask_without_folding() {
     let app = window(1);
     let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
     app.invoke_select(0);
-    app.set_combined_masks(true);
-    app.invoke_combined_masks_changed();
     app.invoke_new_mask();
     settle_layout(&app);
     let invert_title = crate::i18n::text("Invert entire mask");
@@ -198,7 +193,7 @@ fn combined_mask_header_inverts_the_whole_mask_without_folding() {
 }
 
 #[test]
-fn brush_settings_follow_the_active_brush_and_leave_the_legacy_layout_unchanged() {
+fn brush_settings_follow_the_active_brush() {
     let app = window(1);
     app.window()
         .set_size(slint::LogicalSize::new(1500.0, 1000.0));
@@ -206,10 +201,8 @@ fn brush_settings_follow_the_active_brush_and_leave_the_legacy_layout_unchanged(
     app.invoke_select(0);
     state.borrow_mut().develop.source_size = (400, 300);
     state.borrow_mut().develop.image_size = (400, 300);
-    app.set_combined_masks(true);
-    app.invoke_combined_masks_changed();
     app.invoke_new_mask();
-    app.invoke_add_shape("Brush".into(), "Add".into());
+    choose_shape(&app, "Brush");
     settle_layout(&app);
     click_brush_settings(&app);
     assert!(app.get_brush_settings_open());
@@ -237,8 +230,7 @@ fn brush_settings_follow_the_active_brush_and_leave_the_legacy_layout_unchanged(
     settle_layout(&app);
     click_brush_settings(&app);
     assert!(app.get_brush_settings_open());
-    app.set_combined_masks(false);
-    app.invoke_combined_masks_changed();
+    app.invoke_add_shape("Radial".into(), "Add".into());
     crate::testing::settle(&app);
     assert!(!app.get_brush_settings_open());
     assert_eq!(
@@ -251,7 +243,7 @@ fn brush_settings_follow_the_active_brush_and_leave_the_legacy_layout_unchanged(
     );
     assert_eq!(
         crate::testing::count_id(&app, "BrushSettings::brush-dab-flow-slider"),
-        1
+        0
     );
 }
 
@@ -262,8 +254,6 @@ fn combined_panel_switches_between_global_and_mask_without_losing_edits() {
         .set_size(slint::LogicalSize::new(1500.0, 1000.0));
     let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
     app.invoke_select(0);
-    app.set_combined_masks(true);
-    app.invoke_combined_masks_changed();
     assert_eq!(app.get_panel_tab(), "Develop");
     assert!(
         app.get_develop_tools()
@@ -312,14 +302,9 @@ fn combined_panel_switches_between_global_and_mask_without_losing_edits() {
     assert_eq!(app.get_panel_scroll(), -100.0);
     assert_eq!(app.get_exposure(), -1.0);
     assert_eq!(state.borrow().develop.target, Some(0));
-    app.set_combined_masks(false);
-    app.invoke_combined_masks_changed();
-    assert!(
-        app.get_develop_tools()
-            .iter()
-            .any(|tool| tool.id == "masks")
-    );
-    assert_eq!(app.get_panel_tab(), "Masks");
+    app.invoke_target_changed(0);
+    assert_eq!(app.get_exposure(), 0.5);
+    app.invoke_target_changed(1);
     assert_eq!(app.get_exposure(), -1.0);
 }
 
@@ -331,8 +316,6 @@ fn combined_panel_stays_on_global_when_shortcuts_cannot_add_a_mask() {
     let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
     app.invoke_select(0);
     app.set_grid_open(false);
-    app.set_combined_masks(true);
-    app.invoke_combined_masks_changed();
     for _ in 0..MAX_LOCALS {
         app.invoke_new_mask();
     }
@@ -365,8 +348,6 @@ fn combined_panel_keeps_the_mask_list_on_global_and_for_quick_brushes() {
     app.invoke_select(0);
     state.borrow_mut().develop.source_size = (400, 300);
     state.borrow_mut().develop.image_size = (400, 300);
-    app.set_combined_masks(true);
-    app.invoke_combined_masks_changed();
     crate::testing::settle(&app);
     assert!(!mask_row(&app, 0).is_empty());
 
@@ -395,10 +376,9 @@ fn combined_mask_names_are_edited_in_the_list() {
         .set_size(slint::LogicalSize::new(1500.0, 1000.0));
     let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
     app.invoke_select(0);
-    app.set_combined_masks(true);
-    app.invoke_combined_masks_changed();
 
     for (index, name) in [(1, "Sky"), (2, "Face")] {
+        settle(&app);
         crate::testing::click_id(&app, "AdjustmentsList::new-mask-button");
         settle(&app);
         assert_eq!(app.get_target(), index);
@@ -505,8 +485,6 @@ fn combined_name_editing_works_in_a_scrolled_mask_list() {
         .set_size(slint::LogicalSize::new(1500.0, 1000.0));
     let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
     app.invoke_select(0);
-    app.set_combined_masks(true);
-    app.invoke_combined_masks_changed();
     for _ in 0..8 {
         app.invoke_new_mask();
     }
@@ -529,8 +507,6 @@ fn combined_shape_menu_preserves_shape_choices_and_modes() {
         .set_size(slint::LogicalSize::new(1500.0, 1000.0));
     let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
     app.invoke_select(0);
-    app.set_combined_masks(true);
-    app.invoke_combined_masks_changed();
     state.borrow_mut().develop.source_size = (400, 300);
     state.borrow_mut().develop.image_size = (400, 300);
     app.invoke_new_mask();
@@ -617,8 +593,6 @@ fn combined_shape_menu_opens_people_and_landscape_choices() {
         .set_size(slint::LogicalSize::new(1500.0, 1000.0));
     let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
     app.invoke_select(0);
-    app.set_combined_masks(true);
-    app.invoke_combined_masks_changed();
     app.invoke_new_mask();
     settle_layout(&app);
     app.invoke_add_shape("Luminance".into(), "Add".into());
@@ -693,26 +667,6 @@ fn choose_shape_operation(app: &App, mode: &str) {
         .find(|e| crate::testing::key_of(e).as_deref() == Some(mode))
         .expect("operation choice");
     click_popup_element(app, &segment);
-}
-
-fn click_popup_element(app: &App, element: &i_slint_backend_testing::ElementHandle) {
-    use i_slint_core::window::PopupWindowLocation;
-    use slint::private_unstable_api::re_exports::WindowInner;
-
-    let (x, y) = {
-        let popups = WindowInner::from_pub(app.window()).active_popups();
-        match &popups.last().expect("open popup").location {
-            PopupWindowLocation::ChildWindow(at) => (at.x, at.y),
-            PopupWindowLocation::TopLevel(_) => panic!("a popup in its own window"),
-        }
-    };
-    let at = element.absolute_position();
-    let size = element.size();
-    click(
-        app,
-        x + at.x + size.width / 2.0,
-        y + at.y + size.height / 2.0,
-    );
 }
 
 #[test]
@@ -913,6 +867,11 @@ fn ordinary_and_quick_brushes_keep_separate_flow_settings() {
     state.borrow_mut().develop.image_size = (400, 300);
     app.set_panel_tab("Masks".into());
     let reset_flow = || {
+        crate::testing::settle(&app);
+        if !app.get_brush_settings_open() {
+            app.set_brush_settings_open(true);
+        }
+        crate::testing::settle(&app);
         slint::platform::update_timers_and_animations();
         i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(600));
         slint::platform::update_timers_and_animations();
@@ -3053,10 +3012,10 @@ fn pick_on_a_sky_says_what_it_can_do() {
     assert_eq!(sky_pick(false, true), Ok(placing_hint("Sky")));
 }
 
-/// The look sections on the Masks tab are headed with the chosen
-/// adjustment's name, as it is renamed; Global's are not.
+/// The selected row names the adjustment as it is renamed; look
+/// sections keep their own titles instead of repeating that name.
 #[test]
-fn the_look_sections_are_headed_with_the_chosen_adjustment() {
+fn the_selected_row_names_the_adjustment_without_repeating_it_in_look_headings() {
     let app = window(1);
     let (_state, _worker) = crate::testing::state_for(&app, Vec::new());
     app.set_panel_tab("Masks".into());
@@ -3064,15 +3023,24 @@ fn the_look_sections_are_headed_with_the_chosen_adjustment() {
     app.invoke_add_shape("Luminance".into(), "Add".into());
     app.invoke_new_mask();
     app.invoke_add_shape("Color".into(), "Add".into());
-    let second = app.get_target_name();
+    let second = app.get_adjustment_name();
     assert!(!second.is_empty());
     app.invoke_target_changed(1);
-    let first = app.get_target_name();
-    assert_eq!(first, app.get_adjustment_name());
+    let first = app.get_adjustment_name();
     assert_ne!(first, second);
     app.set_adjustment_name("Warm the far hillside".into());
     app.invoke_renamed();
-    assert_eq!(app.get_target_name(), "Warm the far hillside");
+    assert_eq!(
+        app.get_adjustment_names().row_data(1).unwrap(),
+        "Warm the far hillside"
+    );
+    crate::testing::header(&app, "LightSection");
+    assert_eq!(
+        crate::testing::section_part(&app, "LightSection", "Section::row")
+            .and_then(|e| e.accessible_label())
+            .as_deref(),
+        Some(crate::i18n::text("LIGHT").as_str())
+    );
     // A name, so shown as typed, never set in the titles' capitals.
     let typed = crate::testing::count_labeled(&app, "Warm the far hillside");
     assert!(typed > 0);
@@ -3080,15 +3048,6 @@ fn the_look_sections_are_headed_with_the_chosen_adjustment() {
         crate::testing::count_labeled(&app, "WARM THE FAR HILLSIDE"),
         0
     );
-    // Never a bare title: a name blanked in the field is not
-    // taken, and a blank one from a sidecar is its place.
-    app.set_adjustment_name("   ".into());
-    app.invoke_renamed();
-    assert!(!app.get_target_name().trim().is_empty());
-    assert_eq!(heading_name(" ", 1), "Adjustment 2");
-    assert_eq!(heading_name(" Sky 3 ", 1), "Sky 3");
-    app.invoke_target_changed(0);
-    assert_eq!(app.get_target_name(), "");
 }
 
 /// The chosen shape's card is numbered in row order only when its
@@ -3769,6 +3728,7 @@ fn new_mask_brings_the_sections_back_to_their_top() {
     app.set_panel_tab("Masks".into());
     app.invoke_new_mask();
     app.set_panel_scroll(-900.0);
+    crate::testing::settle(&app);
     let (at, size) = crate::testing::by_id(&app, "AdjustmentsList::new-mask-button");
     click(&app, at.x + size.width / 2.0, at.y + size.height / 2.0);
     assert_eq!(state.borrow().develop.edit.adjustments.len(), 2);
@@ -3873,6 +3833,7 @@ fn a_new_masks_name_takes_the_keys() {
     app.set_panel_tab("Masks".into());
     app.set_collapsed_mask(true);
     for (mask, name) in [(1, "Sky"), (2, "Face")] {
+        settle(&app);
         let (at, size) = crate::testing::by_id(&app, "AdjustmentsList::new-mask-button");
         click(&app, at.x + size.width / 2.0, at.y + size.height / 2.0);
         settle(&app);
@@ -3929,66 +3890,48 @@ fn the_shape_buttons_and_new_mask_each_appear_once() {
     // a control already there, finding nothing (a quirk of the
     // testing backend's element cache, not of the layout).
     app.invoke_new_mask();
+    settle_layout(&app);
     assert_eq!(
         crate::testing::count_id(&app, "AdjustmentsList::new-mask-button"),
         1,
         "New mask once"
     );
     settle_layout(&app);
-    let bounds = |id: &str| {
-        let e = ElementHandle::find_by_element_id(&app, id)
-            .next()
-            .unwrap_or_else(|| panic!("{id}"));
-        (e.absolute_position().y, e.size().height)
-    };
-    // The panel scrolled as a wheel would, until the MASK
-    // section's foot, where the shape buttons are, is in view:
-    // the buttons are counted whatever the section's height.
-    let (view_top, view_height) = bounds("App::panel-view");
-    let (section_top, section_height) = bounds("App::mask-section");
-    let over = section_top + section_height - (view_top + view_height);
-    if over > 0.0 {
-        app.set_panel_scroll(app.get_panel_scroll() - over);
-        settle_layout(&app);
-    }
-    // Counted over the whole window, by what they are: panel
-    // buttons carrying the word, in the window's language, so a
-    // second way to the same shape anywhere (the list, a menu) is
-    // caught, and the mixer's Luminance slider is not one.
-    let buttons = |msgid: &str| {
-        let label = slint::SharedString::from(crate::i18n::text(msgid));
-        ElementHandle::find_by_element_type_name(&app, "PanelButton")
-            .filter(|b| {
-                let label = label.clone();
-                b.query_descendants()
-                    .match_predicate(move |e| e.accessible_label().as_ref() == Some(&label))
-                    .find_first()
-                    .is_some()
-            })
-            .count()
-    };
-    for label in [
+    assert_eq!(
+        crate::testing::count_id(&app, "AdjustmentsList::add-shape-button"),
+        1
+    );
+    crate::testing::click_id(&app, "AdjustmentsList::add-shape-button");
+    let choices: Vec<_> = ElementHandle::find_by_element_id(&app, "ShapeChooser::shape-choice")
+        .filter_map(|e| crate::testing::key_of(&e))
+        .collect();
+    assert_eq!(choices.len(), 11);
+    for kind in [
         "Linear",
         "Radial",
         "Brush",
         "Subject",
         "Background",
         "Sky",
+        "Landscape",
         "Object",
+        "People",
         "Luminance",
         "Color",
     ] {
-        assert_eq!(buttons(label), 1, "{label} should appear once");
+        assert_eq!(
+            choices.iter().filter(|key| key.as_str() == kind).count(),
+            1,
+            "{kind} should appear once"
+        );
     }
 }
 
 /// The Add/Subtract/Intersect row only makes sense once the mask
-/// already has a shape to join, take from or intersect with — a
-/// first shape is always Add, whatever it says. A mask "New mask"
-/// just made, with none yet, does not show it; one with a shape
-/// does.
+/// already has a shape to join, take from or intersect with: a first
+/// shape is always Add, so the chooser disables the operation until then.
 #[test]
-fn the_mode_row_is_hidden_until_the_mask_has_a_shape() {
+fn the_mode_choice_is_disabled_until_the_mask_has_a_shape() {
     let empty = window(1);
     // The tall desktop window the test was written at.
     empty
@@ -3997,10 +3940,10 @@ fn the_mode_row_is_hidden_until_the_mask_has_a_shape() {
     let (_state, _worker) = crate::testing::state_for(&empty, Vec::new());
     empty.set_panel_tab("Masks".into());
     empty.invoke_new_mask();
-    assert_eq!(
-        crate::testing::count_id(&empty, "AdjustmentsSection::shape-mode-row"),
-        0
-    );
+    crate::testing::click_id(&empty, "AdjustmentsList::add-shape-button");
+    let subtract = crate::testing::keyed(&empty, "Segmented::seg", "Subtract").unwrap();
+    click_popup_element(&empty, &subtract);
+    assert_eq!(empty.get_shape_mode(), "Add", "the first shape only adds");
 
     let with_shape = window(1);
     // The tall desktop window the test was written at.
@@ -4011,10 +3954,10 @@ fn the_mode_row_is_hidden_until_the_mask_has_a_shape() {
     with_shape.set_panel_tab("Masks".into());
     with_shape.invoke_new_mask();
     with_shape.invoke_add_shape("Subject".into(), "Add".into());
-    assert_eq!(
-        crate::testing::count_id(&with_shape, "AdjustmentsSection::shape-mode-row"),
-        1
-    );
+    crate::testing::click_id(&with_shape, "AdjustmentsList::add-shape-button");
+    let subtract = crate::testing::keyed(&with_shape, "Segmented::seg", "Subtract").unwrap();
+    click_popup_element(&with_shape, &subtract);
+    assert_eq!(with_shape.get_shape_mode(), "Subtract");
 }
 
 /// A window with one adjustment whose only shape is `shape`, chosen
@@ -5130,8 +5073,8 @@ fn the_folded_adjustments_list_names_the_chosen_row() {
         Some(name.clone())
     );
     assert_eq!(
-        said("AdjustmentsSection", "Section::owner-text"),
-        Some(name)
+        said("AdjustmentsSection", "Section::hint-text"),
+        Some(format!("·  {name}"))
     );
 }
 
@@ -5166,10 +5109,10 @@ fn a_short_panel_keeps_its_footer_with_a_long_list() {
                 1500.0,
                 height + crate::testing::TOP_BAR,
             ));
-            app.set_panel_tab("Develop".into());
+            app.invoke_target_changed(0);
             settle_layout(&app);
             let develop = footer_y(&app);
-            app.set_panel_tab("Masks".into());
+            app.invoke_target_changed(10);
             settle_layout(&app);
             let rows = shown(&app);
             // The vectorscope is as tall as the panel is wide:
@@ -5278,42 +5221,29 @@ fn the_masks_sections_keep_their_room_under_the_list() {
                 (top, bottom)
             };
 
-            // At the top, and through the section by Tab from its name.
-            let (top, bottom) = in_view("AdjustmentsSection::name-field");
-            let name = one("AdjustmentsSection::name-field");
-            let x = name.absolute_position().x + name.size().width / 2.0;
-            click(&app, x, (top + bottom) / 2.0);
-            settle_layout(&app);
-            assert!(
-                app.global::<crate::Typing>().get_boxes() > 0,
-                "{what}: the name took the keys"
+            let (top, bottom) = in_view("AdjustmentsSection::refine-slider");
+            let refine = one("AdjustmentsSection::refine-slider");
+            click(
+                &app,
+                refine.absolute_position().x + 8.0,
+                (top + bottom) / 2.0,
             );
+            settle_layout(&app);
             let keys = app.global::<crate::SliderKeys>();
-            for (id, slider) in [
-                ("AdjustmentsSection::show-mask-toggle", false),
-                ("AdjustmentsSection::invert-toggle", false),
-                ("AdjustmentsSection::refine-slider", true),
-                ("AdjustmentsSection::opacity-slider", true),
+            for id in [
+                "AdjustmentsSection::refine-slider",
+                "AdjustmentsSection::opacity-slider",
             ] {
-                press(&app, Key::Tab);
+                if id.ends_with("opacity-slider") {
+                    press(&app, Key::Tab);
+                }
                 settle_layout(&app);
                 let (top, _) = in_view(id);
-                // The control Tab reached: a slider says where the
-                // keys are, a switch flips at a space (and back).
-                if slider {
-                    assert_ne!(keys.get_holder(), 0, "{what}: {id} has the keys");
-                    assert!(
-                        (keys.get_reveal_y() - top).abs() < 0.5,
-                        "{what}: {id} has the keys"
-                    );
-                } else {
-                    let checked = || one(id).accessible_checked();
-                    let before = checked();
-                    press(&app, " ");
-                    assert_ne!(checked(), before, "{what}: {id} has the keys");
-                    press(&app, " ");
-                    assert_eq!(checked(), before);
-                }
+                assert_ne!(keys.get_holder(), 0, "{what}: {id} has the keys");
+                assert!(
+                    (keys.get_reveal_y() - top).abs() < 0.5,
+                    "{what}: {id} has the keys"
+                );
             }
             press(&app, Key::Escape);
 
@@ -5929,6 +5859,7 @@ fn a_hovered_masks_row_lights_its_mask() {
     }
     app.set_panel_tab("Masks".into());
     app.set_target(1);
+    settle_layout(&app);
     // The rows of the masks named Left and Right, the first two.
     let at = |i: usize| {
         let (p, size) = crate::testing::by_key(&app, MASK_ROW, i);
@@ -6018,7 +5949,7 @@ fn a_hovered_masks_row_lights_its_mask() {
     assert_eq!(shown(), Some(0));
     // Off the tab, a row left lit by a tab switch lights nothing.
     to(right);
-    app.set_panel_tab("Develop".into());
+    app.set_panel_tab("Retouch".into());
     assert_eq!(shown(), Some(0));
     app.set_panel_tab("Masks".into());
     to(away);
@@ -6113,23 +6044,30 @@ fn a_shift_drag_holds_a_linear_to_steps_and_a_radial_to_a_circle() {
 /// the answer is a failure said once, nothing offered to fetch.
 #[test]
 fn the_depth_shape_comes_from_its_button_and_reads_the_frames_map() {
-    use crate::testing::{click_id, count_id};
+    use crate::testing::count_id;
     let app = window(1);
     let (state, _worker) = crate::testing::state_for(&app, Vec::new());
     app.set_panel_tab("Masks".into());
     app.invoke_new_mask();
     // Laid out once offered, then taken away.
     app.set_depth_offered(true);
-    crate::testing::by_id(&app, "AdjustmentsSection::depth-button");
-    assert_eq!(count_id(&app, "AdjustmentsSection::depth-button"), 1);
+    crate::testing::click_id(&app, "AdjustmentsList::add-shape-button");
+    assert_eq!(count_id(&app, "ShapeChooser::depth-choice"), 1);
     app.set_depth_offered(false);
     assert_eq!(
-        count_id(&app, "AdjustmentsSection::depth-button"),
+        count_id(&app, "ShapeChooser::depth-choice"),
         0,
         "not offered"
     );
     app.set_depth_offered(true);
-    click_id(&app, "AdjustmentsSection::depth-button");
+    let depth = i_slint_backend_testing::ElementHandle::find_by_element_id(
+        &app,
+        "ShapeChooser::depth-choice",
+    )
+    .next()
+    .expect("Depth offered");
+    click_popup_element(&app, &depth);
+    crate::testing::settle(&app);
     let id = {
         let st = state.borrow();
         let a = &st.develop.edit.adjustments[0];
@@ -7129,7 +7067,7 @@ fn the_invert_tip_goes_with_the_pointer_after_a_click() {
 #[test]
 fn a_text_field_has_its_menu_and_its_cross() {
     use slint::platform::{Key, PointerEventButton};
-    const NAME: &str = "AdjustmentsSection::name-field";
+    const NAME: &str = "AdjustmentsList::list-name-field";
     let app = window(3);
     app.window()
         .set_size(slint::LogicalSize::new(1500.0, 1200.0));
@@ -7146,6 +7084,10 @@ fn a_text_field_has_its_menu_and_its_cross() {
     }
     app.set_panel_tab("Masks".into());
     app.set_target(1);
+    crate::testing::settle(&app);
+    let (row, size) = mask_row(&app, 1)[0];
+    click(&app, row.x + 55.0, row.y + size.height / 2.0);
+    crate::testing::press(&app, Key::F2);
     crate::testing::settle(&app);
     let (at, size) = crate::testing::by_id(&app, NAME);
     let middle = (at.x + size.width / 2.0, at.y + size.height / 2.0);

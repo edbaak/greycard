@@ -319,6 +319,7 @@ mod tests {
                 opacity: 1.0,
             });
             st.develop.target = Some(0);
+            crate::panel::edit::show_names(&st.develop.edit, &app);
         }
         (app, state, worker)
     }
@@ -571,6 +572,7 @@ mod tests {
                 ..Default::default()
             });
             st.develop.target = Some(0);
+            crate::panel::edit::show_names(&st.develop.edit, &app);
         }
         app.set_target(1);
         a_turn();
@@ -586,20 +588,21 @@ mod tests {
         assert!(!app.get_landscape_menu_shown());
     }
 
-    /// The button sits beside Sky and its menu is what was found, each
+    /// The chooser offers Landscape and its menu is what was found, each
     /// entry making its kind.
     #[test]
-    fn the_button_is_beside_sky_and_its_menu_is_what_was_found() {
+    fn the_chooser_offers_landscape_and_its_menu_is_what_was_found() {
         let slint = greycard_slint::MASK_SLINT;
-        let (before, button) = slint
-            .split_once("landscape-button := PanelButton {")
-            .expect("the button");
-        let row = before.rsplit("HorizontalLayout {").next().unwrap();
-        assert!(row.contains("root.add-shape(\"Sky\""), "{row}");
-        assert!(button.contains("text: @tr(\"Landscape\");"));
-        assert!(button.contains("mountain.svg"));
-        assert!(button.contains("root.find-landscape(root.shape-mode)"));
-        let menu = button.split("Menu {").nth(1).unwrap();
+        let chooser = slint
+            .split("component ShapeChooser inherits IconButton {")
+            .nth(1)
+            .expect("the chooser");
+        assert!(chooser.contains("kind: \"Landscape\", label:"));
+        assert!(chooser.contains("root.find-landscape(mode)"));
+        let menu = chooser
+            .split("landscape := ContextMenuArea {")
+            .nth(1)
+            .unwrap();
         assert!(menu.contains("for offer[i] in root.landscape-offers: MenuItem"));
         assert!(menu.contains("root.add-landscape(root.landscape-kinds[i])"));
     }

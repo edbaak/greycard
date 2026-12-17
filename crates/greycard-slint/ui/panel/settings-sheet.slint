@@ -123,8 +123,6 @@ export component SettingsSheet inherits Rectangle {
     /// Opening one of the panel's sections folds the others.
     in-out property <bool> one-section;
     callback one-section-changed();
-    in-out property <bool> combined-masks;
-    callback combined-masks-changed();
     /// The panels' arrows show only under the pointer.
     in-out property <bool> quiet-arrows;
     callback quiet-arrows-changed();
@@ -705,11 +703,6 @@ export component SettingsSheet inherits Rectangle {
                                     label: @tr("One section open at a time");
                                     checked <=> root.one-section;
                                     toggled => { root.one-section-changed(); }
-                                }
-                                Toggle {
-                                    label: @tr("Combine Develop and Masks");
-                                    checked <=> root.combined-masks;
-                                    toggled => { root.combined-masks-changed(); }
                                 }
                                 Toggle {
                                     // Interface: the panels' edge arrows

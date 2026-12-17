@@ -446,7 +446,7 @@ fn esc_cancels_a_drag() {
 #[test]
 fn a_drag_past_the_panes_ends_scrolls_it_and_off_its_side_drops_nothing() {
     let _scratch = Scratch::new("ends");
-    let app = develop(640.0);
+    let app = develop(800.0);
     let view = ElementHandle::find_by_element_id(&app, "App::panel-view")
         .next()
         .unwrap();
