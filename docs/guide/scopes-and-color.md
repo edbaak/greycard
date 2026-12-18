@@ -47,6 +47,21 @@ set in the export sheet, not the camera's raw data. For Adobe RGB
 they read the value on the sRGB curve, not the file's own gamma, so
 the clipping ends are the same and the shadows read differently.
 
+### Pinned RGB readouts
+
+Right-click the picture in Develop and choose **Add RGB readout** to
+keep a spot's R, G, B and L levels on the picture. Add as many as you
+need; they update as the edit changes. Drag a readout or its crosshair
+to measure a new spot. Right-click either to switch all readouts
+between luminance only and RGBL, delete it, or delete them all. The
+display choice also applies to new readouts and lasts until you quit
+the app. Readouts are temporary and go away when you open another photo.
+
+The values use the scopes' reduced analysis picture, so they are
+approximate, not measurements of individual full-resolution pixels.
+They use the export color space and the same L (Rec.709 luma) as the
+scopes, even when that color space is not Rec.709.
+
 ### Reading one mask: Selection
 
 **Selection**, beside the scope choices, makes every scope count only

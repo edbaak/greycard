@@ -218,6 +218,24 @@ msgid "No matching archives."
 msgstr "일치하는 아카이브가 없습니다."
 
 #: crates/greycard-slint/ui/app.slint
+msgid "Show RGBL values"
+msgstr ""
+
+#: crates/greycard-slint/ui/app.slint
+#, fuzzy
+msgid "Show luminance only"
+msgstr "패널 표시"
+
+#: crates/greycard-slint/ui/app.slint
+#, fuzzy
+msgid "Delete readout"
+msgstr "버전 삭제"
+
+#: crates/greycard-slint/ui/app.slint
+msgid "Delete all readouts"
+msgstr ""
+
+#: crates/greycard-slint/ui/app.slint
 msgid "Edit in"
 msgstr "외부 편집"
 
@@ -1846,6 +1864,10 @@ msgstr "하위 폴더 포함"
 #, fuzzy
 msgid "Make local previews..."
 msgstr "카메라 미리 보기"
+
+#: crates/greycard-slint/ui/panel/frame-menu.slint
+msgid "Add RGB readout"
+msgstr ""
 
 #: crates/greycard-slint/ui/panel/frame-menu.slint
 msgid "Copy settings"

@@ -218,6 +218,24 @@ msgid "No matching archives."
 msgstr "一致するアーカイブはありません。"
 
 #: crates/greycard-slint/ui/app.slint
+msgid "Show RGBL values"
+msgstr ""
+
+#: crates/greycard-slint/ui/app.slint
+#, fuzzy
+msgid "Show luminance only"
+msgstr "パネルを表示"
+
+#: crates/greycard-slint/ui/app.slint
+#, fuzzy
+msgid "Delete readout"
+msgstr "バージョンを削除"
+
+#: crates/greycard-slint/ui/app.slint
+msgid "Delete all readouts"
+msgstr ""
+
+#: crates/greycard-slint/ui/app.slint
 msgid "Edit in"
 msgstr "外部編集"
 
@@ -1846,6 +1864,10 @@ msgstr "サブフォルダーを含む"
 #, fuzzy
 msgid "Make local previews..."
 msgstr "カメラのプレビュー"
+
+#: crates/greycard-slint/ui/panel/frame-menu.slint
+msgid "Add RGB readout"
+msgstr ""
 
 #: crates/greycard-slint/ui/panel/frame-menu.slint
 msgid "Copy settings"

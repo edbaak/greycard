@@ -211,6 +211,22 @@ msgid "No matching archives."
 msgstr ""
 
 #: crates/greycard-slint/ui/app.slint
+msgid "Show RGBL values"
+msgstr ""
+
+#: crates/greycard-slint/ui/app.slint
+msgid "Show luminance only"
+msgstr ""
+
+#: crates/greycard-slint/ui/app.slint
+msgid "Delete readout"
+msgstr ""
+
+#: crates/greycard-slint/ui/app.slint
+msgid "Delete all readouts"
+msgstr ""
+
+#: crates/greycard-slint/ui/app.slint
 msgid "Edit in"
 msgstr ""
 
@@ -1802,6 +1818,10 @@ msgstr ""
 
 #: crates/greycard-slint/ui/panel/folders.slint
 msgid "Make local previews..."
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/frame-menu.slint
+msgid "Add RGB readout"
 msgstr ""
 
 #: crates/greycard-slint/ui/panel/frame-menu.slint

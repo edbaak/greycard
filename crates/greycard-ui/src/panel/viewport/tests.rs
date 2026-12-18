@@ -2519,6 +2519,282 @@ fn the_readout_reads_the_spot_under_the_pointer() {
     HOVER_PICTURE.with(|p| p.borrow_mut().take());
 }
 
+#[test]
+fn pinned_readouts_follow_the_picture_and_are_removed() {
+    let (app, state, _worker) = hover_frames(1.0, 2);
+    let picture: Vec<[u8; 4]> = (0..16 * 8)
+        .map(|i| {
+            if i % 16 < 8 {
+                [200, 40, 40, 0]
+            } else {
+                [40, 40, 200, 255]
+            }
+        })
+        .collect();
+    HOVER_PICTURE.with(|p| {
+        *p.borrow_mut() = Some(greycard_viewport::Rgba8 {
+            width: 16,
+            height: 8,
+            pixels: picture,
+        })
+    });
+    let (mx, my) = view_middle(&app);
+    let fit = effective_zoom(
+        &state.borrow(),
+        app.get_view_width() as u32,
+        app.get_view_height() as u32,
+    );
+    app.invoke_readout_add(mx - 1500.0 * fit, my);
+    app.invoke_readout_add(mx + 1500.0 * fit, my);
+    let rows = app.get_rgb_readouts();
+    assert_eq!(rows.row_count(), 2);
+    assert_eq!(rows.row_data(0).unwrap().red, "200");
+    assert_eq!(rows.row_data(1).unwrap().blue, "200");
+    assert_eq!(rows.row_data(0).unwrap().luma, "74");
+
+    // Panning moves the markers; an updated analysis changes their values.
+    let before = rows.row_data(0).unwrap().x;
+    state.borrow_mut().develop.center.0 += 50.0;
+    HOVER_PICTURE.with(|p| {
+        p.borrow_mut()
+            .as_mut()
+            .unwrap()
+            .pixels
+            .fill([10, 20, 30, 255]);
+    });
+    show_readouts(&mut state.borrow_mut(), &app);
+    let rows = app.get_rgb_readouts();
+    assert!(rows.row_data(0).unwrap().x < before);
+    assert_eq!(rows.row_data(0).unwrap().red, "10");
+    assert_eq!(rows.row_data(1).unwrap().blue, "30");
+    app.invoke_readout_remove(0);
+    assert_eq!(app.get_rgb_readouts().row_count(), 1);
+    app.invoke_readout_remove_all();
+    assert_eq!(app.get_rgb_readouts().row_count(), 0);
+
+    app.invoke_readout_add(mx, my);
+    assert_eq!(app.get_rgb_readouts().row_count(), 1);
+    leaving(&mut state.borrow_mut(), &app, 1);
+    assert_eq!(app.get_rgb_readouts().row_count(), 0);
+    assert!(state.borrow().develop.readouts.is_empty());
+    HOVER_PICTURE.with(|p| p.borrow_mut().take());
+}
+
+#[test]
+fn pinned_readouts_rotate_with_the_photo() {
+    let point = Readout {
+        at: (0.2, 0.3),
+        turn: 1,
+        color: None,
+    };
+    for (turn, expected) in [
+        (1, (0.2, 0.3)),
+        (2, (0.7, 0.2)),
+        (3, (0.8, 0.7)),
+        (0, (0.3, 0.8)),
+    ] {
+        let got = readout_point(&point, turn);
+        assert!((got.0 - expected.0).abs() < 1e-6);
+        assert!((got.1 - expected.1).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn dragging_a_pinned_readout_moves_its_sample_without_jumping() {
+    use i_slint_backend_testing::ElementHandle;
+
+    let (app, state, _worker) = hover_frame(1.0);
+    HOVER_PICTURE.with(|p| {
+        *p.borrow_mut() = Some(greycard_viewport::Rgba8 {
+            width: 2,
+            height: 1,
+            pixels: vec![[200, 40, 40, 255], [40, 40, 200, 255]],
+        })
+    });
+    let (mx, my) = view_middle(&app);
+    let fit = effective_zoom(
+        &state.borrow(),
+        app.get_view_width() as u32,
+        app.get_view_height() as u32,
+    );
+    app.invoke_readout_add(mx - 1500.0 * fit, my);
+    app.invoke_readout_add(mx + 1500.0 * fit, my + 30.0);
+    let before = app.get_rgb_readouts().row_data(0).unwrap();
+    assert_eq!(before.red, "200");
+    let other = app.get_rgb_readouts().row_data(1).unwrap();
+    let view = ElementHandle::find_by_element_id(&app, "App::view")
+        .next()
+        .unwrap();
+    let origin = view.absolute_position();
+    let start = (origin.x + before.x + 12.0, origin.y + before.y + 12.0);
+    let distance = 3000.0 * fit;
+    crate::testing::drag(
+        &app,
+        &[
+            start,
+            (start.0 + distance / 3.0, start.1),
+            (start.0 + distance * 2.0 / 3.0, start.1),
+            (start.0 + distance, start.1),
+        ],
+    );
+    let moved = app.get_rgb_readouts().row_data(0).unwrap();
+    assert!((moved.x - before.x - distance).abs() < 1.0);
+    assert!((moved.y - before.y).abs() < 1.0);
+    assert_eq!(moved.red, "40");
+    assert_eq!(moved.blue, "200");
+    let unchanged = app.get_rgb_readouts().row_data(1).unwrap();
+    assert_eq!((unchanged.x, unchanged.y), (other.x, other.y));
+
+    app.invoke_readout_move(0, -100.0, my);
+    app.invoke_readout_move(0, f32::NAN, my);
+    let after = app.get_rgb_readouts().row_data(0).unwrap();
+    assert_eq!((after.x, after.y), (moved.x, moved.y));
+    let cross = (origin.x + moved.x, origin.y + moved.y);
+    crate::testing::drag(
+        &app,
+        &[
+            cross,
+            (cross.0 - distance / 2.0, cross.1),
+            (cross.0 - distance, cross.1),
+        ],
+    );
+    let returned = app.get_rgb_readouts().row_data(0).unwrap();
+    assert!((returned.x - before.x).abs() < 1.0);
+    assert_eq!(returned.red, "200");
+    HOVER_PICTURE.with(|p| p.borrow_mut().take());
+}
+
+#[test]
+fn pinned_readouts_share_luminance_mode_across_photos_and_fit_their_contents() {
+    use i_slint_backend_testing::ElementHandle;
+    use slint::platform::{Key, PointerEventButton};
+
+    let (app, state, _worker) = hover_frames(1.0, 2);
+    HOVER_PICTURE.with(|p| {
+        *p.borrow_mut() = Some(greycard_viewport::Rgba8 {
+            width: 1,
+            height: 1,
+            pixels: vec![[200, 40, 40, 255]],
+        })
+    });
+    let (x, y) = view_middle(&app);
+    app.invoke_readout_add(x - 50.0, y);
+    app.invoke_readout_add(x + 50.0, y);
+    let card = || {
+        ElementHandle::find_by_element_id(&app, "Viewport::readout-card")
+            .next()
+            .expect("the readout card")
+    };
+    let full_size = card().size();
+    assert!(full_size.width < 52.0, "RGBL card width: {full_size:?}");
+    assert!(full_size.height < 76.0, "RGBL card height: {full_size:?}");
+    let view = ElementHandle::find_by_element_id(&app, "App::view")
+        .next()
+        .unwrap();
+    let origin = view.absolute_position();
+    let choose = |label: &str, crosshair: bool| {
+        let row = app.get_rgb_readouts().row_data(0).unwrap();
+        let offset = if crosshair { 0.0 } else { 12.0 };
+        crate::testing::click_with(
+            &app,
+            PointerEventButton::Right,
+            origin.x + row.x + offset,
+            origin.y + row.y + offset,
+        );
+        for _ in 0..crate::testing::downs_to(&app, &crate::i18n::text(label), "readout menu") {
+            crate::testing::press(&app, Key::DownArrow);
+        }
+        crate::testing::press(&app, Key::Return);
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(5));
+    };
+    choose("Show luminance only", true);
+    let rows = app.get_rgb_readouts();
+    assert!(rows.row_data(0).unwrap().luma_only);
+    assert!(rows.row_data(1).unwrap().luma_only);
+    let luma_size = card().size();
+    assert!(luma_size.height < full_size.height / 2.0);
+    assert!(luma_size.width <= full_size.width);
+    app.invoke_readout_add(x, y + 50.0);
+    assert!(app.get_rgb_readouts().row_data(2).unwrap().luma_only);
+    app.invoke_readout_remove_all();
+    app.invoke_readout_add(x, y);
+    assert!(app.get_rgb_readouts().row_data(0).unwrap().luma_only);
+
+    hover_open(&app, &state, 1);
+    assert_eq!(app.get_rgb_readouts().row_count(), 0);
+    state.borrow_mut().develop.shown_turn = Some((1, 0));
+    app.invoke_readout_add(x, y);
+    assert!(app.get_rgb_readouts().row_data(0).unwrap().luma_only);
+    app.invoke_readout_add(x + 50.0, y);
+    choose("Show RGBL values", false);
+    assert!(!app.get_rgb_readouts().row_data(0).unwrap().luma_only);
+    assert!(!app.get_rgb_readouts().row_data(1).unwrap().luma_only);
+    assert_eq!(card().size(), full_size);
+    app.invoke_readout_add(x - 50.0, y);
+    assert!(!app.get_rgb_readouts().row_data(2).unwrap().luma_only);
+    HOVER_PICTURE.with(|p| p.borrow_mut().take());
+}
+
+#[test]
+fn pinned_readouts_are_added_and_deleted_from_context_menus() {
+    use i_slint_backend_testing::ElementHandle;
+    use slint::platform::{Key, PointerEventButton};
+
+    let (app, _state, _worker) = hover_frame(1.0);
+    HOVER_PICTURE.with(|p| {
+        *p.borrow_mut() = Some(greycard_viewport::Rgba8 {
+            width: 1,
+            height: 1,
+            pixels: vec![[42, 43, 44, 255]],
+        })
+    });
+    let view = ElementHandle::find_by_element_id(&app, "App::view")
+        .next()
+        .unwrap();
+    let origin = view.absolute_position();
+    let (x, y) = view_middle(&app);
+    crate::testing::click_with(&app, PointerEventButton::Right, origin.x + x, origin.y + y);
+    let add = crate::i18n::text("Add RGB readout");
+    for _ in 0..crate::testing::downs_to(&app, &add, "frame menu") {
+        crate::testing::press(&app, Key::DownArrow);
+    }
+    crate::testing::press(&app, Key::Return);
+    assert_eq!(app.get_rgb_readouts().row_count(), 1);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(5));
+
+    let row = app.get_rgb_readouts().row_data(0).unwrap();
+    crate::testing::click_with(
+        &app,
+        PointerEventButton::Right,
+        origin.x + row.x + 12.0,
+        origin.y + row.y + 12.0,
+    );
+    let delete = crate::i18n::text("Delete readout");
+    for _ in 0..crate::testing::downs_to(&app, &delete, "readout menu") {
+        crate::testing::press(&app, Key::DownArrow);
+    }
+    crate::testing::press(&app, Key::Return);
+    assert_eq!(app.get_rgb_readouts().row_count(), 0);
+
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(5));
+    app.invoke_readout_add(x - 30.0, y);
+    app.invoke_readout_add(x + 30.0, y);
+    let row = app.get_rgb_readouts().row_data(0).unwrap();
+    crate::testing::click_with(
+        &app,
+        PointerEventButton::Right,
+        origin.x + row.x + 12.0,
+        origin.y + row.y + 12.0,
+    );
+    let delete_all = crate::i18n::text("Delete all readouts");
+    for _ in 0..crate::testing::downs_to(&app, &delete_all, "readout menu") {
+        crate::testing::press(&app, Key::DownArrow);
+    }
+    crate::testing::press(&app, Key::Return);
+    assert_eq!(app.get_rgb_readouts().row_count(), 0);
+    HOVER_PICTURE.with(|p| p.borrow_mut().take());
+}
+
 /// The pointer leaving while the state is borrowed still takes the
 /// color under it off the scope, a frame's time later.
 #[test]
