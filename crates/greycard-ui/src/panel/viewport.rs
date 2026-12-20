@@ -1768,7 +1768,18 @@ fn can_add_readout(st: &State, app: &App, x: f32, y: f32) -> bool {
         || st.develop.peek.is_some()
         || own_develop(st) != Some(0)
         || !source_known(st)
+        || on_original_half(app, x)
         || view_to_frame(st, app, x, y).is_none())
+}
+
+/// Whether a view point (logical pixels) is left of the split's
+/// divider, on the Original, whose values a pin does not read: the
+/// view hides a pin there, and none is put or dragged there.
+fn on_original_half(app: &App, x: f32) -> bool {
+    app.get_beside_on()
+        && app.get_beside_split()
+        && app.get_beside_ready()
+        && x < app.get_view_width() as f32 / app.window().scale_factor() * app.get_beside_at()
 }
 
 fn add_readout(st: &mut State, app: &App, x: f32, y: f32) {

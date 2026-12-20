@@ -2926,6 +2926,49 @@ fn a_crop_handle_over_a_pinned_readout_takes_the_press() {
     HOVER_PICTURE.with(|p| p.borrow_mut().take());
 }
 
+/// In the split view a pin reads the edit, so none shows, is put, or
+/// is dragged left of the divider, on the Original: one the divider
+/// moves past hides, and comes back when it moves back.
+#[test]
+fn pinned_readouts_stay_off_the_splits_original() {
+    use i_slint_backend_testing::ElementHandle;
+
+    let (app, _state, _worker) = hover_frame(1.0);
+    HOVER_PICTURE.with(|p| {
+        *p.borrow_mut() = Some(greycard_viewport::Rgba8 {
+            width: 1,
+            height: 1,
+            pixels: vec![[42, 43, 44, 255]],
+        })
+    });
+    app.set_beside_texture(slint::Image::from_rgba8(slint::SharedPixelBuffer::new(
+        1, 1,
+    )));
+    app.set_beside_ready(true);
+    app.set_beside_split(true);
+    app.set_beside_on(true);
+    app.set_beside_at(0.5);
+    let (x, y) = view_middle(&app);
+    app.invoke_readout_add(x / 2.0, y);
+    assert_eq!(
+        app.get_rgb_readouts().row_count(),
+        0,
+        "none on the Original"
+    );
+    app.invoke_readout_add(x * 1.5, y);
+    assert_eq!(app.get_rgb_readouts().row_count(), 1, "one on the edit");
+    app.invoke_readout_move(0, x / 2.0, y);
+    let pin = app.get_rgb_readouts().row_data(0).unwrap();
+    assert!(pin.x > x, "the drag stops at the divider: {}", pin.x);
+    let cards = || ElementHandle::find_by_element_id(&app, "Viewport::readout-card").count();
+    assert_eq!(cards(), 1);
+    app.set_beside_at(0.9);
+    assert_eq!(cards(), 0, "the divider past it hides it");
+    app.set_beside_at(0.5);
+    assert_eq!(cards(), 1, "and back shows it");
+    HOVER_PICTURE.with(|p| p.borrow_mut().take());
+}
+
 /// The pointer leaving while the state is borrowed still takes the
 /// color under it off the scope, a frame's time later.
 #[test]

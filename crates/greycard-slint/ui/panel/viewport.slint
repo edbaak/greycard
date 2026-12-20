@@ -1131,55 +1131,61 @@ export component Viewport inherits Rectangle {
     // The pinned readouts: a cross at each point, and its card beside
     // it, both taking a drag or a right-click. Declared under the
     // tools' overlays, so a crop's or a shape's handle over a pin takes
-    // the press.
-    for readout in root.rgb-readouts: readout-cross := Rectangle {
-        x: readout.x * 1px - 5px;
-        y: readout.y * 1px - 5px;
-        width: 11px;
-        height: 11px;
-        Rectangle { x: 0; y: 4px; width: 11px; height: 3px; background: #222222; }
-        Rectangle { x: 4px; y: 0; width: 3px; height: 11px; background: #222222; }
-        Rectangle { x: 1px; y: 5px; width: 9px; height: 1px; background: #ffffff; }
-        Rectangle { x: 5px; y: 1px; width: 1px; height: 9px; background: #ffffff; }
-        ReadoutTouch {
-            readout-id: readout.id;
-            luma-only: readout.luma-only;
-            point-x: readout.x;
-            point-y: readout.y;
-            view-x: root.absolute-position.x;
-            view-y: root.absolute-position.y;
-            ctrl-click-menu: root.ctrl-click-menu;
-            move-point(id, x, y) => { root.readout-move(id, x, y); }
-            menu(id, luma-only, x, y) => { root.readout-menu(id, luma-only, x, y); }
+    // the press, and none on the split's Original half, whose values
+    // they do not read.
+    property <length> original-edge: root.beside-shows ? root.width * root.beside-at : 0px;
+    for readout in root.rgb-readouts: Rectangle {
+        if readout.x * 1px >= root.original-edge: readout-cross := Rectangle {
+            x: readout.x * 1px - 5px;
+            y: readout.y * 1px - 5px;
+            width: 11px;
+            height: 11px;
+            Rectangle { x: 0; y: 4px; width: 11px; height: 3px; background: #222222; }
+            Rectangle { x: 4px; y: 0; width: 3px; height: 11px; background: #222222; }
+            Rectangle { x: 1px; y: 5px; width: 9px; height: 1px; background: #ffffff; }
+            Rectangle { x: 5px; y: 1px; width: 1px; height: 9px; background: #ffffff; }
+            ReadoutTouch {
+                readout-id: readout.id;
+                luma-only: readout.luma-only;
+                point-x: readout.x;
+                point-y: readout.y;
+                view-x: root.absolute-position.x;
+                view-y: root.absolute-position.y;
+                ctrl-click-menu: root.ctrl-click-menu;
+                move-point(id, x, y) => { root.readout-move(id, x, y); }
+                menu(id, luma-only, x, y) => { root.readout-menu(id, luma-only, x, y); }
+            }
         }
     }
-    for readout in root.rgb-readouts: readout-card := Rectangle {
-        x: clamp(readout.x * 1px + 8px, 0px, max(0px, root.width - self.width));
-        y: clamp(readout.y * 1px + 8px, 0px, max(0px, root.height - self.height));
-        width: readout-content.preferred-width;
-        height: readout-content.preferred-height;
-        border-radius: 4px;
-        border-width: 1px;
-        border-color: #aaaaaa;
-        background: #222222e8;
-        readout-content := VerticalLayout {
-            padding: 3px;
-            spacing: 0px;
-            if !readout.luma-only: Text { text: "R " + readout.red; color: #ff6666; font-size: Theme.font-xs; }
-            if !readout.luma-only: Text { text: "G " + readout.green; color: #77ee77; font-size: Theme.font-xs; }
-            if !readout.luma-only: Text { text: "B " + readout.blue; color: #8497ff; font-size: Theme.font-xs; }
-            Text { text: "L " + readout.luma; color: #eeeeee; font-size: Theme.font-xs; }
-        }
-        ReadoutTouch {
-            readout-id: readout.id;
-            luma-only: readout.luma-only;
-            point-x: readout.x;
-            point-y: readout.y;
-            view-x: root.absolute-position.x;
-            view-y: root.absolute-position.y;
-            ctrl-click-menu: root.ctrl-click-menu;
-            move-point(id, x, y) => { root.readout-move(id, x, y); }
-            menu(id, luma-only, x, y) => { root.readout-menu(id, luma-only, x, y); }
+    for readout in root.rgb-readouts: Rectangle {
+        if readout.x * 1px >= root.original-edge: readout-card := Rectangle {
+            x: clamp(readout.x * 1px + 8px, 0px, max(0px, root.width - self.width));
+            y: clamp(readout.y * 1px + 8px, 0px, max(0px, root.height - self.height));
+            width: readout-content.preferred-width;
+            height: readout-content.preferred-height;
+            border-radius: 4px;
+            border-width: 1px;
+            border-color: #aaaaaa;
+            background: #222222e8;
+            readout-content := VerticalLayout {
+                padding: 3px;
+                spacing: 0px;
+                if !readout.luma-only: Text { text: "R " + readout.red; color: #ff6666; font-size: Theme.font-xs; }
+                if !readout.luma-only: Text { text: "G " + readout.green; color: #77ee77; font-size: Theme.font-xs; }
+                if !readout.luma-only: Text { text: "B " + readout.blue; color: #8497ff; font-size: Theme.font-xs; }
+                Text { text: "L " + readout.luma; color: #eeeeee; font-size: Theme.font-xs; }
+            }
+            ReadoutTouch {
+                readout-id: readout.id;
+                luma-only: readout.luma-only;
+                point-x: readout.x;
+                point-y: readout.y;
+                view-x: root.absolute-position.x;
+                view-y: root.absolute-position.y;
+                ctrl-click-menu: root.ctrl-click-menu;
+                move-point(id, x, y) => { root.readout-move(id, x, y); }
+                menu(id, luma-only, x, y) => { root.readout-menu(id, luma-only, x, y); }
+            }
         }
     }
     // The color pick's square about the point, what its mean is
