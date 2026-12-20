@@ -2884,6 +2884,48 @@ fn pinned_readouts_are_added_and_removed_from_context_menus() {
     HOVER_PICTURE.with(|p| p.borrow_mut().take());
 }
 
+/// A crop's handle over a pinned readout takes the press: its corner
+/// over the pin's cross, its body over the card. The pin stays put.
+#[test]
+fn a_crop_handle_over_a_pinned_readout_takes_the_press() {
+    use i_slint_backend_testing::ElementHandle;
+    use std::cell::RefCell;
+
+    let (app, _state, _worker) = hover_frame(1.0);
+    HOVER_PICTURE.with(|p| {
+        *p.borrow_mut() = Some(greycard_viewport::Rgba8 {
+            width: 1,
+            height: 1,
+            pixels: vec![[42, 43, 44, 255]],
+        })
+    });
+    let (x, y) = view_middle(&app);
+    app.invoke_readout_add(x, y);
+    let pin = app.get_rgb_readouts().row_data(0).unwrap();
+    let origin = ElementHandle::find_by_element_id(&app, "App::view")
+        .next()
+        .unwrap()
+        .absolute_position();
+    app.set_crop_mode(true);
+    app.set_crop_left(pin.x);
+    app.set_crop_top(pin.y);
+    app.set_crop_width(200.0);
+    app.set_crop_height(200.0);
+    let pressed = Rc::new(RefCell::new(Vec::new()));
+    {
+        let pressed = pressed.clone();
+        app.on_crop_pressed(move |i| pressed.borrow_mut().push(i));
+    }
+    for (offset, id) in [(0.0, 0), (12.0, 8)] {
+        pressed.borrow_mut().clear();
+        click(&app, origin.x + pin.x + offset, origin.y + pin.y + offset);
+        assert_eq!(*pressed.borrow(), [id], "the handle at {offset}");
+    }
+    let after = app.get_rgb_readouts().row_data(0).unwrap();
+    assert_eq!((after.x, after.y), (pin.x, pin.y));
+    HOVER_PICTURE.with(|p| p.borrow_mut().take());
+}
+
 /// The pointer leaving while the state is borrowed still takes the
 /// color under it off the scope, a frame's time later.
 #[test]
