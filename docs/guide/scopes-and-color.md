@@ -55,7 +55,8 @@ need; they update as the edit changes. Drag a readout or its crosshair
 to measure a new spot. Right-click either to switch all readouts
 between **Show L only** and **Show RGB and L**, remove it, or remove
 them all. The display choice also applies to new readouts and lasts
-until you quit the app. Readouts are temporary and go away when you
+until you quit the app. A tool's handles come first where they overlap a readout, and in the
+split view a readout hides while it is on the Original half. Readouts are temporary and go away when you
 open another photo.
 
 The values use the same small area of the scopes' reduced analysis

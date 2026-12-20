@@ -22,3 +22,9 @@ RGB and L. The display choice applies to new readouts and remains
 in effect across photos for the current run. Multiple readouts can be
 pinned at once. Dragging the card or crosshair moves the sampled
 point; moves outside the picture leave the last valid point.
+
+A tool's handles take the press over a readout: with Crop, a mask, or
+Retouch up, a press where a handle and a readout's crosshair overlap
+moves the handle. In the split view a readout cannot read the Original,
+so it is hidden while it sits on that half, and none can be added or
+dragged there.
