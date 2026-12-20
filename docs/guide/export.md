@@ -70,12 +70,12 @@ Use the arrow keys to navigate the menu, Enter to activate a row, Right to open
 | **Pixels** | a number | 1600 | Shown with **Custom**. The sheet shows the size that comes out, such as 1600 × 1067. |
 | **Sharpen** | **Off**, **Low**, **Standard**, **High** | Standard | Sharpens the picture after it is made smaller, since shrinking softens it. It does nothing at **Full** size, and the label is dimmed then. A frame whose edit has an [Output sharpen](develop.md#output-sharpen) takes that instead, and the sheet says so. |
 | **Color** | **sRGB**, **Display P3**, **Rec.2020**, **Adobe RGB**, **ProPhoto RGB**, **Gray Gamma 2.2**, or a profile from **From a file...** | sRGB | sRGB for the web and most screens. Display P3 for recent phones and Macs. Rec.2020 for the widest color. Adobe RGB for a print lab or a workflow that asks for it; it has its own gamma, and the file's profile says so. ProPhoto RGB for a workflow that works in it. **From a file...** exports to an RGB matrix ICC profile you load; see [A profile from a file](#a-profile-from-a-file). Gray Gamma 2.2 writes one grey channel; see [Grey](#grey). |
-| **Embed profile** | on or off | on | Writes the color profile into the file, so other programs show its colors correctly. Leave it on. |
+| **Embed profile** | on or off | on | Writes the color profile into the file, so other programs show its colors correctly. Leave it on. Outside sRGB the profile is always written, and the switch shows on and greyed. |
 | **Metadata** | **All**, **No edit**, **None** | All | What the file says about where it came from. See below. |
 | **Subfolder** | a folder name | empty | Where the file goes. See [Where the files go](#where-the-files-go). |
 | **Name** | a pattern | `{name}` | What each file is called. See [The file's name](#the-files-name). |
 | **If it exists** | **Increment**, **Overwrite**, **Overwrite if changed**, **Skip** | Increment | What happens when a file of that name is already there. See [When a file is already there](#when-a-file-is-already-there). |
-| **Watermark** | **Off**, **Text**, **Image** | Off | A mark laid over the picture. See [Watermark](#watermark). |
+| **Watermark** | **Off**, **Text**, **PNG** | Off | A mark laid over the picture. See [Watermark](#watermark). |
 | **Border** | **Off**, four colors, **Match** | Off | A band of color around the picture. See [Border](#border). |
 | **Folder** | **Choose...** | the last folder chosen | Where **Export** writes, at the foot of the sheet. See [Where the files go](#where-the-files-go). |
 
@@ -133,8 +133,8 @@ only in its World Time setting keeps its time zone.
 
 ### Watermark
 
-Choose **Text** to type a line, such as "© Your Name", and pick
-**White** or **Black**. Choose **Image** and click **Choose...** to
+Choose **Text** to type a line, such as "© Name", and pick
+**White** or **Black**. Choose **PNG** and click **Choose...** to
 pick a PNG; its transparency is kept.
 
 Click a square in the 3 × 3 grid to place the mark (bottom right by

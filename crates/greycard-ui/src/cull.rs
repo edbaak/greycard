@@ -27,7 +27,8 @@ pub use greycard_engine::camera::camera_picture;
 pub(crate) use greycard_engine::camera::{turn_rgb8, turned_size};
 // The rejects' move, in the library beside the archive's.
 pub use crate::rejects::{
-    Moved, Orphans, REJECTS, above_rejects, move_back, move_rejects_as, rejects_dir,
+    Moved, Orphans, REJECTS, above_rejects, move_back, move_back_known, move_rejects_as,
+    move_rejects_known, rejects_dir,
 };
 
 pub mod lightbox;
@@ -406,6 +407,22 @@ pub fn nearest_beside(shown: &[usize], cell: usize, kept: usize) -> Option<usize
     (at..shown.len())
         .chain((0..at).rev())
         .find(|&r| shown[r] != kept)
+}
+
+/// The row of `shown` that takes the place of cell `current` when it
+/// and the cells `gone` says leave the list: the first after it that
+/// stays, else the last before it. The rule a delete or a move of
+/// rejects follows (`panel::cull::drop_files`), read before the list
+/// is read again. None when nothing shown stays.
+pub fn stand_in_row(
+    shown: &[usize],
+    current: usize,
+    mut gone: impl FnMut(usize) -> bool,
+) -> Option<usize> {
+    let at = shown.partition_point(|&c| c <= current);
+    (at..shown.len())
+        .chain((0..at).rev())
+        .find(|&r| shown[r] != current && !gone(shown[r]))
 }
 
 /// The row a step of `by` from row `from` lands on with `kept` standing

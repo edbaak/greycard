@@ -434,6 +434,72 @@ fn the_grain_is_the_references_field() {
     }
 }
 
+/// A black and white film's grain and halation on the GPU, on a
+/// density and an exposure alike on the three channels: the reference's
+/// field as for color (the bounds of [`the_grain_is_the_references_field`]),
+/// and its three channels alike to the bit, as the reference's are: one
+/// random stream and the first channel's numbers on all three.
+#[test]
+fn black_and_white_grain_and_halation_are_one_channels() {
+    let Some(ctx) = context() else { return };
+    let pack = greycard_film::testing::synthetic_pack_bw();
+    let (w, h) = (240, 180);
+    let rect = Rect::new(0, 0, w, h);
+    let alike = |p: [Plane; 3]| {
+        let [a, ..] = &p;
+        [a.clone(), a.clone(), a.clone()]
+    };
+    let d = alike(density(w, h));
+    let raw = alike(planes(w, h, 0.5, 0.0));
+    let same = |p: &[Plane; 3]| p[0].data == p[1].data && p[1].data == p[2].data;
+    for px in [6.0, 2.0] {
+        let sp = SpatialParams {
+            grain: Some(Default::default()),
+            halation: Some(greycard_film::frame::Halation::for_film(
+                &pack.profiles["test_bw"],
+            )),
+            seed: 9,
+            ..SpatialParams::off(px)
+        };
+        let f = Film::new(&pack, "test_bw", "test_bw_print", &Params::new(), &sp).unwrap();
+        let passes = ctx.film_passes(&f).unwrap();
+        let gpu = on_gpu(&ctx, &d, |i| ctx.film_stage(i, &passes, FilmStage::Grain));
+        let cpu = f.grain(&d, w, h, rect, 2);
+        assert!(same(&cpu), "{px} µm: the reference's channels part");
+        assert!(same(&gpu), "{px} µm: the GPU's channels part");
+        let m = compare_grain(&gpu, &cpu, 2e-5);
+        let fresh = compare_grain(
+            &greycard_film::testing::with_seed(&f, sp.seed + 1).grain(&d, w, h, rect, 2),
+            &cpu,
+            0.0,
+        )
+        .worst;
+        println!(
+            "black and white grain at {px} µm: {:.3}% tipped, the worst {:.2e} against a fresh \
+             draw's {fresh:.2e}; means {:.5} {:.5}",
+            100.0 * m.tipped,
+            m.worst,
+            m.means.0,
+            m.means.1
+        );
+        assert!(m.tipped < 0.01, "{px} µm: {:.3}% tipped", 100.0 * m.tipped);
+        assert!(m.worst <= fresh, "{px} µm: {} against {fresh}", m.worst);
+        assert!((m.means.0 - m.means.1).abs() < 1e-4, "{px} µm");
+
+        let gpu = on_gpu(&ctx, &raw, |i| {
+            ctx.film_stage(i, &passes, FilmStage::Halation)
+        });
+        let cpu = f.halation(&raw, w, h, rect, 2);
+        assert!(
+            same(&cpu) && same(&gpu),
+            "{px} µm: the halation's channels part"
+        );
+        let (d, at, peak) = worst(&gpu, &cpu);
+        println!("black and white halation at {px} µm: {d:.2e} of {peak:.1} at {at:?}");
+        assert!(d <= 2e-6 * peak, "{px} µm: {d:.2e} at {at:?}");
+    }
+}
+
 /// Printing and the folded scan with the glare and the unsharp mask,
 /// printed and scanned, and a slide scanned.
 ///
@@ -551,6 +617,74 @@ fn the_whole_print_meets_the_reference_at_two_sizes() {
             }
         }
     }
+}
+
+/// A filter in front of the lens on the GPU: the whole print of a
+/// black and white film through each filter, on a pack whose colors
+/// are their own light, meets the reference as the unfiltered print
+/// does (the bound of [`the_whole_print_meets_the_reference_at_two_sizes`]
+/// without grain). The filter is in the exposing table the device
+/// reads, so no shader knows of it; each filter's print differs from
+/// the unfiltered one, so the check is not of one print five times.
+#[test]
+fn a_filtered_print_meets_the_reference() {
+    use greycard_film::LensFilter;
+    let Some(ctx) = context() else { return };
+    let pack = greycard_film::testing::synthetic_pack_bw_plausible();
+    let (w, h) = (120, 80);
+    let img = scene(w, h);
+    let mut sp = SpatialParams::for_film(&pack.profiles["test_bw"], pixel_um(35.0, w, h), 0x5EED);
+    sp.grain = None;
+    let print = |filter| {
+        let params = Params {
+            lens_filter: filter,
+            ..Params::new()
+        };
+        Film::new(&pack, "test_bw", "test_bw_print", &params, &sp).unwrap()
+    };
+    let plain = print(LensFilter::None).render(&img, Path::Folded, 4);
+    for filter in LensFilter::ALL {
+        let f = print(filter);
+        let cpu = f.render(&img, Path::Folded, 4);
+        let gpu = print_on_gpu(&ctx, &f, &img);
+        let (worst, ..) = print_apart(&gpu, &cpu.data, w, h);
+        println!("{filter:?}: the worst {worst:.2e}");
+        assert!(worst <= 1e-4, "{filter:?}: {worst:.2e}");
+        if filter != LensFilter::None {
+            assert_ne!(cpu.data, plain.data, "{filter:?}");
+        }
+    }
+}
+
+/// A black and white negative printed on a color paper on the GPU: its
+/// filters our solve's and its print's chroma dropped, both in the
+/// tables the device reads, so it meets the reference as any print
+/// does (the bound of [`the_whole_print_meets_the_reference_at_two_sizes`]
+/// without grain), and its output is grey on both.
+#[test]
+fn a_black_and_white_negative_on_color_paper_meets_the_reference() {
+    let Some(ctx) = context() else { return };
+    let pack = greycard_film::testing::synthetic_pack_bw_on_color();
+    let (w, h) = (120, 80);
+    let img = scene(w, h);
+    let mut sp = SpatialParams::for_film(&pack.profiles["test_bw"], pixel_um(35.0, w, h), 0x5EED);
+    sp.grain = None;
+    let f = Film::new(&pack, "test_bw", "test_color_paper", &Params::new(), &sp).unwrap();
+    let cpu = f.render(&img, Path::Folded, 4);
+    let gpu = print_on_gpu(&ctx, &f, &img);
+    let (worst, ..) = print_apart(&gpu, &cpu.data, w, h);
+    let spread = |d: &[f32]| {
+        d.chunks(3)
+            .map(|v| {
+                v.iter().fold(f32::MIN, |a, b| a.max(*b))
+                    - v.iter().fold(f32::MAX, |a, b| a.min(*b))
+            })
+            .fold(0.0f32, f32::max)
+    };
+    let (sc, sg) = (spread(&cpu.data), spread(&gpu));
+    println!("the worst {worst:.2e}; the most apart within a pixel {sc:.2e} and {sg:.2e}");
+    assert!(worst <= 1e-4, "{worst:.2e}");
+    assert!(sc < 2e-3 && sg < 2e-3, "{sc} {sg}");
 }
 
 /// How far the reference's own grain moves a print when drawn afresh:

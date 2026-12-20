@@ -982,11 +982,18 @@ fn leaving_culling_onto_an_x_trans_frame_shows_its_own_menu() {
     cull_select(&mut st, &app, 2);
     leave_cull(&mut st, &app, &worker, None);
     assert_eq!(st.open_mosaic(), OpenMosaic::Known(Mosaic::XTrans));
-    assert_eq!(app.get_demosaic(), "markesteijn-3");
+    assert_eq!(app.get_demosaic(), "markesteijn-3-bilinear");
     let names: Vec<String> = app.get_demosaics().iter().map(|s| s.to_string()).collect();
     assert_eq!(
         names,
-        ["markesteijn-3", "markesteijn-1", "mimizan", "bilinear"]
+        [
+            "markesteijn-3-bilinear",
+            "markesteijn-3",
+            "markesteijn-1",
+            "mimizan-bilinear",
+            "mimizan",
+            "bilinear"
+        ]
     );
     assert_eq!(app.get_demosaic_hint(), "");
     // A frame nothing is known of yet: the menu rests.
@@ -1010,7 +1017,7 @@ fn leaving_culling_onto_an_x_trans_frame_shows_its_own_menu() {
     );
     crate::STATE.with(|s| *s.borrow_mut() = None);
     assert_eq!(app.get_demosaic_hint(), "");
-    assert_eq!(app.get_demosaic(), "markesteijn-3");
+    assert_eq!(app.get_demosaic(), "markesteijn-3-bilinear");
     assert_eq!(
         state.borrow().develop.mosaics.get(&xtrans),
         Some(&OpenMosaic::Known(Mosaic::XTrans))
@@ -6199,7 +6206,7 @@ fn move_back_leaves_a_frame_under_an_offline_root_alone() {
     }
     assert_eq!(app.get_back_count(), 0);
     app.invoke_move_back_asked();
-    assert_eq!(app.get_status(), "no frame chosen is in a rejects folder");
+    assert_eq!(app.get_status(), "no frame selected is in a rejects folder");
     assert!(files[1].exists() && !shoot.join("a.tif").exists());
     drop(state);
     drop(worker);

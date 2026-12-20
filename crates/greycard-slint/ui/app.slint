@@ -14,7 +14,7 @@ export { Theme, ScrollBars, LabelColumn, MenuFit } from "theme.slint";
 import { Tips, EdgeStrip, PanelButton, Segmented, Typing, SliderKeys, SliderHold, BrushFeather, ButtonKeys, Folds, SideHead, ScrollPane, DragEdge, HeldKeys, SectionStack, SectionSlot, SectionDrag, FrameDrag } from "controls.slint";
 // The typed numbers are read on the Rust side (`entry.rs`).
 export { Typing, TypedNumber, SliderKeys, SliderHold, ButtonKeys, Names, Lists, MaskModels } from "controls.slint";
-import { CacheLine, GridHead, GridPlace, StripPlace, StripSpan, LightroomRoot, ReportLine, Pt, ScopeMark, RgbReadout, WheelPoint, WheelGuide, Thumb, ThumbCell, MaskBox, MaskPick, PersonBox, CompareTile, FacetChip, RootChip, CollectionChip, CollectionChoice, CollectionHeld, SortMenu, RecentFolder, FolderRow, FolderTile, HistoryRow, SectionResets, LookRow, ProfileRow, MatchGroup, CarryRow, PresetRow, KeyRow, BindRow, ModelLine, KeywordChip, Fact, Renamed, PathLine, PartLine, FrameTexts, FrameMarks, QueueRow, Panes, TabPanes, SidebarEntry, JobRow } from "structs.slint";
+import { CacheLine, GridHead, GridPlace, StripPlace, StripSpan, LightroomRoot, ReportLine, Pt, ScopeMark, RgbReadout, WheelPoint, WheelGuide, Thumb, ThumbCell, MaskBox, MaskPick, PersonBox, CompareTile, FacetChip, RootChip, CollectionChip, CollectionChoice, CollectionHeld, SortMenu, RecentFolder, FolderRow, FolderTile, HistoryRow, SectionResets, LookRow, ProfileRow, MatchGroup, CarryRow, PresetRow, KeyRow, BindRow, ModelLine, KeywordChip, Fact, Renamed, PathLine, PartLine, FrameTexts, FrameMarks, QueueRow, Panes, TabPanes, SidebarEntry, JobRow, GeotagRow } from "structs.slint";
 import { ViewSection } from "panel/view-section.slint";
 import { LibraryBar } from "panel/library-bar.slint";
 import { BesidePane } from "panel/beside.slint";
@@ -49,6 +49,7 @@ import { MoveConfirmSheet } from "panel/move-confirm-sheet.slint";
 import { LocalPreviewsSheet } from "panel/local-previews-sheet.slint";
 import { LookRenameSheet } from "panel/look-rename-sheet.slint";
 import { TimeShiftSheet } from "panel/time-shift-sheet.slint";
+import { GeotagSheet } from "panel/geotag-sheet.slint";
 import { OverwriteSheet } from "panel/overwrite-sheet.slint";
 import { ArchiveSheet } from "panel/archive-sheet.slint";
 import { JobCard } from "panel/job-card.slint";
@@ -298,6 +299,15 @@ export component App inherits Window {
     /// whether it has something to clear.
     in property <bool> menu-can-clear-history: false;
     callback menu-clear-history();
+    /// The frame menu's Copy position, when the frame right-clicked
+    /// shows one; Paste position, when one is copied; Clear position,
+    /// when a frame chosen has one set here.
+    in property <bool> menu-position-copy: false;
+    in property <bool> menu-position-paste: false;
+    in property <bool> menu-position-clear: false;
+    callback menu-copy-position();
+    callback menu-paste-position();
+    callback menu-clear-position();
     /// The Settings sheet's Edit in list, every app added, by name;
     /// its Add..., and its × on the app at a place.
     in property <[string]> edit-in-list: [];
@@ -1134,6 +1144,10 @@ export component App inherits Window {
     in property <bool> frame-meta-on: false;
     in property <FrameTexts> frame-texts;
     in property <FrameMarks> frame-texts-mixed;
+    /// The selection's position in words, for the METADATA section's
+    /// read-only line: the one every frame chosen shows, empty for
+    /// none, Mixed where two differ (`panel::position`).
+    in property <string> frame-position: "";
     in property <[KeywordChip]> frame-keywords: [];
     /// The text fields' texts and which were typed in since Rust last
     /// put them out (`panel/words.rs` owns both, and which frames the
@@ -1795,6 +1809,9 @@ export component App inherits Window {
     in-out property <float> mask-opacity: 1;
     in-out property <bool> has-feather: false;
     in-out property <float> mask-feather: 0.5;
+    // The chosen linear's curvature (`mask::Shape::Linear`), the
+    // slider's and the wheel's over its middle handle.
+    in-out property <float> mask-curvature: 0;
     // The chosen shape's window when it is a luminance or a color
     // range: Oklab lightness 0 to 1; Oklch hue and widths in degrees,
     // chroma in Oklab's units (`mask::Shape`).
@@ -1827,28 +1844,34 @@ export component App inherits Window {
     in-out property <bool> halation-enabled: true;
     in-out property <bool> diffusion-enabled: true;
     in-out property <bool> lens-blur-enabled: false;
-    // The film simulation (`greycard_edit::Film`): its section shows only
-    // where the film data is on this machine; `film-acting` while it
-    // prints the picture, which takes the display curve's and the look's
-    // place, so those rest.
+    // The film simulation (`greycard_edit::Film`): its controls show
+    // only where the film data is on this machine, and its section
+    // offers the data's download in their place where the data can be
+    // offered (`film-offered`, the start's read of it answered);
+    // `film-acting` while it prints the picture, which takes the display
+    // curve's and the look's place, so those rest.
     in property <bool> film-available: false;
+    in property <bool> film-offered: false;
     in property <bool> film-known: true;
     in-out property <bool> film-enabled: false;
     // As the develop builds its stage: on a raw alone, with the data,
     // both stocks, and a base recorded or a match that did not fail.
     property <bool> film-acting: root.film-available && root.film-enabled && root.film-known && root.raw-input;
-    // The Film tab and its strip button are there only with the data
-    // and a raw.
-    out property <bool> film-shown: root.film-available && root.raw-input;
+    // The Film tab and its strip button are there only with a raw, and
+    // the data or its offer.
+    out property <bool> film-shown: (root.film-available || root.film-offered) && root.raw-input;
     in-out property <string> film-negative;
     in-out property <string> film-paper;
     in property <string> film-negative-name;
     in property <string> film-paper-name;
     in property <[MenuOption]> film-negatives;
     in property <[MenuOption]> film-papers;
+    // The film is a slide, scanned: no paper, its menu stands down.
+    in property <bool> film-scanned: false;
     in-out property <float> film-exposure: 0;
     in-out property <bool> film-halation: true;
     in-out property <bool> film-grain: true;
+    in-out property <string> film-filter: "none";
     in-out property <bool> output-sharpen-enabled: true;
     in-out property <bool> retouch-enabled: true;
     // Which sections are folded away; kept between runs.
@@ -2280,6 +2303,7 @@ export component App inherits Window {
     in-out property <[PersonBox]> person-boxes: [];
     in-out property <float> mask-angle: 0;
     in-out property <[float]> mask-line-angles: [];
+    in-out property <[string]> mask-line-curves: [];
     in-out property <float> mask-rx: 0;
     in-out property <float> mask-ry: 0;
     in-out property <float> mask-feather-scale: 0.5;
@@ -2448,6 +2472,9 @@ export component App inherits Window {
     callback level-end(length, length, length, length);
     /// The Straighten button: the picture's dominant line leveled.
     callback straightened();
+    /// The PERSPECTIVE section's Auto button: the turn, the tilts, and
+    /// the shear set from the picture's own lines.
+    callback perspective-auto();
     /// A stroke of the perspective guide, its two ends. Those before
     /// the last are kept by Rust in source pixels, not here in view
     /// pixels: the view can zoom, pan or change file between strokes.
@@ -2617,7 +2644,7 @@ export component App inherits Window {
     // Follow global on to no offset.
     callback local-wb-slider-reset(string);
     in-out property <bool> denoise: false;
-    in-out property <float> denoise-strength: 1.5;
+    in-out property <float> denoise-strength: 1.0;
     // The learned denoiser's tier by name, "off" for the engine's own.
     in-out property <string> denoise-learned: "off";
     in property <[string]> denoise-tiers;
@@ -2731,21 +2758,30 @@ export component App inherits Window {
     in-out property <bool> lens-profile-on: true;
     in-out property <bool> lens-distortion: true;
     in-out property <bool> lens-ca: true;
-    // The frame's aberration is measured on its mosaic, and the
-    // profile's stands down: the switch has nothing to do.
+    // The frame's aberration can be measured on its mosaic: the
+    // automatic correction there, whatever the profile has.
     in property <bool> lens-ca-measured: false;
+    // The frame's file corrects its own shading (a DNG's gain maps).
+    in property <bool> lens-file-shading: false;
     in-out property <bool> lens-vignetting: true;
-    // Which corrections the profile picked has for the frame: a switch
-    // with nothing to apply stands down, its setting kept.
+    // Which corrections the profile picked has for the frame: Auto with
+    // nothing to apply cannot be picked, its setting kept.
     in property <bool> lens-has-distortion: true;
     in property <bool> lens-has-ca: true;
     in property <bool> lens-has-vignetting: true;
     in-out property <float> lens-manual: 0;
     in-out property <float> lens-ca-red: 0;
     in-out property <float> lens-ca-blue: 0;
+    // The aberration's corrections picked, auto or manual; empty for
+    // none picked, which is auto: the automatic one and the amounts.
+    in-out property <string> lens-ca-mode: "";
     in-out property <bool> lens-auto-scale: true;
     in-out property <float> lens-scale: 1;
     in-out property <bool> lens-defringe: false;
+    // Its hue windows shown: the window's, not the edit's.
+    in-out property <bool> lens-defringe-advanced: false;
+    in-out property <bool> lens-picker-open: true;
+    in-out property <bool> lens-picker-set: false;
     in-out property <float> lens-defringe-radius: 2;
     in-out property <float> lens-defringe-threshold: 13;
     // The two hue windows the pass is gated on: a center on the Oklab
@@ -2776,6 +2812,9 @@ export component App inherits Window {
     in-out property <string> demosaic: "amaze-vng4";
     // The open raw's mosaic's choices, its default first.
     in property <[string]> demosaics;
+    // How many of them a row holds where their names are too long for
+    // one line (X-Trans's, with its blends); 0 for one row.
+    in property <int> demosaics-per-row: 0;
     // What the edit stores. The menu shows the choice resolved for the
     // open raw's mosaic; only a pick changes what is stored.
     in-out property <string> demosaic-stored: "amaze-vng4";
@@ -2813,6 +2852,7 @@ export component App inherits Window {
     // The chosen profile carries a tone curve, and whether it renders
     // in the display curve's place (the edit's `camera.tone_curve`).
     in property <bool> camera-profile-has-curve;
+    in property <bool> camera-profile-own-render;
     in-out property <bool> camera-tone-curve;
     callback camera-profile-picked();
     callback camera-profile-group-toggled(string);
@@ -2915,6 +2955,29 @@ export component App inherits Window {
     in property <bool> time-shift-can-clear;
     callback time-shift-edited();
     callback time-shift-answered(int);
+    /// The Geotag from GPX sheet over the selection, from the frame menu
+    /// (panel/geotag-sheet.slint, `panel::geotag`): Choose files...
+    /// asks for the tracks, a field changed shows the plan anew, and its
+    /// answer is false Cancel, true Geotag.
+    callback geotag-asked();
+    in-out property <bool> geotag-open: false;
+    in property <string> geotag-title;
+    in property <string> geotag-track;
+    in property <[string]> geotag-zones: [];
+    in-out property <int> geotag-zone-index: 0;
+    in-out property <string> geotag-correction: "+0:00:00";
+    in property <[string]> geotag-withins: [];
+    in-out property <int> geotag-within-index: 0;
+    in-out property <bool> geotag-replace: false;
+    in property <string> geotag-refusal;
+    in property <string> geotag-summary;
+    in property <[GeotagRow]> geotag-rows: [];
+    callback geotag-row-clicked(int);
+    in property <int> geotag-count: 0;
+    in property <bool> geotag-ready: false;
+    callback geotag-choose();
+    callback geotag-edited();
+    callback geotag-answered(bool);
     /// An export about to write over files that are there, under the
     /// Overwrite policy: every one of them, until answered (0 no, 1
     /// keep both, 2 overwrite).
@@ -3107,6 +3170,12 @@ export component App inherits Window {
     /// viewport take a denser scrim, so they read on it as on black.
     property <bool> canvas-light: root.canvas-colors[root.canvas-choice].to-hsv().value > 0.5;
     callback canvas-changed();
+    /// The canvas's keys: 0 the next shade, 1 white and back, 2 black
+    /// and back (`panel::viewport::canvas_keyed`).
+    callback canvas-key(int);
+    /// The shade a white or black key goes back to, -1 for none: set
+    /// by those keys, let go of by any other choice of the canvas.
+    in-out property <int> canvas-back: -1;
     /// Picture pixels past 100% drawn as blocks, at whole zooms only;
     /// off, the view past 100% is smooth.
     in-out property <bool> actual-pixels: false;
@@ -3282,6 +3351,8 @@ export component App inherits Window {
     in property <ModelLine> film-data-line;
     in property <string> film-data-fetch-label: "";
     in property <bool> film-data-fetch-enabled: false;
+    // What the data is, as the FILM section says it in its offer.
+    in property <string> film-data-panel-purpose: "";
     callback film-data-fetch();
     // Where the models are kept: the folder's line, whether it is one
     // chosen (Use default shows), whether it can be changed now (no
@@ -3328,6 +3399,9 @@ export component App inherits Window {
     in property <[string]> export-profile-labels: [];
     callback export-profile-choose();
     in-out property <bool> export-embed: true;
+    /// The export's file is not sRGB, so its profile is written
+    /// whatever Embed profile says (deliver.rs `show_embed`).
+    in property <bool> export-embed-forced: false;
     in-out property <string> export-sharpen: "Standard";
     /// What an export does when a file of that name is already there.
     in-out property <string> export-on-exists: "Increment";
@@ -4071,7 +4145,7 @@ export component App inherits Window {
     public pure function sheet-open() -> bool {
         return root.export-open || root.fetch-open || root.preset-open || root.rejects-open
             || root.delete-open || root.look-remove-open || root.move-confirm-open || root.local-previews-open || root.look-rename-open || root.overwrite-open || root.archive-open || root.archive-rejects-open
-            || root.time-shift-open
+            || root.time-shift-open || root.geotag-open
             || root.settings-open || root.sync-open || root.import-open || root.match-open
             || root.root-sheet-open || root.collection-picker-open || root.choice-sheet-open || root.collection-sheet-open || root.preset-group-sheet-open || root.preset-report-open
             || root.lr-open || root.rt-open || root.keys-open;
@@ -4140,6 +4214,7 @@ export component App inherits Window {
     changed local-previews-open => { if (!root.local-previews-open && !root.sheet-open()) { keys.focus(); } }
     changed look-rename-open => { if (!root.look-rename-open && !root.sheet-open()) { keys.focus(); } }
     changed time-shift-open => { if (!root.time-shift-open && !root.sheet-open()) { keys.focus(); } }
+    changed geotag-open => { if (!root.geotag-open && !root.sheet-open()) { keys.focus(); } }
     changed overwrite-open => { if (!root.overwrite-open && !root.sheet-open()) { keys.focus(); } }
     changed archive-open => { if (root.archive-open || !root.sheet-open()) { keys.focus(); } }
     changed archive-rejects-open => {
@@ -4166,6 +4241,7 @@ export component App inherits Window {
         + (root.look-remove-open ? 1 : 0) + (root.move-confirm-open ? 1 : 0) + (root.local-previews-open ? 1 : 0) + (root.look-rename-open ? 1 : 0)
         + (root.overwrite-open ? 1 : 0) + (root.archive-open ? 1 : 0)
         + (root.archive-rejects-open ? 1 : 0) + (root.time-shift-open ? 1 : 0)
+        + (root.geotag-open ? 1 : 0)
         + (root.settings-open ? 1 : 0) + (root.sync-open ? 1 : 0) + (root.import-open ? 1 : 0)
         + (root.match-open ? 1 : 0) + (root.root-sheet-open ? 1 : 0)
         + (root.collection-picker-open ? 1 : 0) + (root.choice-sheet-open ? 1 : 0)
@@ -4328,6 +4404,7 @@ export component App inherits Window {
                 return accept;
             }
             if (chord == "Esc" && root.time-shift-open) { root.time-shift-answered(0); return accept; }
+            if (chord == "Esc" && root.geotag-open) { root.geotag-answered(false); return accept; }
             if (chord == "Esc" && root.overwrite-open) { root.overwrite-answered(0); return accept; }
             if (chord == "Esc" && root.archive-open) { root.archive-answered(false); return accept; }
             if (chord == "Esc" && root.archive-rejects-open) { root.archive-rejects-answered(0); return accept; }
@@ -4387,6 +4464,16 @@ export component App inherits Window {
             // chosen where it cannot be seen.
             if (chord == "Esc" && root.set-count > 1 && !root.sheet-open()) {
                 if (!e.repeat) { root.set-collapsed(); }
+                return accept;
+            }
+            // The canvas's shades, wherever it is the surround: the
+            // Loupe, Develop, Compare, and the lightbox, not the grid,
+            // which has its own ground. Once for a held key.
+            if ((chord == "Shift+L" || chord == "Ctrl+B" || chord == "Ctrl+Shift+B")
+                && !root.sheet-open() && (!root.grid-open || root.lightbox)) {
+                if (!e.repeat) {
+                    root.canvas-key(chord == "Shift+L" ? 0 : chord == "Ctrl+B" ? 1 : 2);
+                }
                 return accept;
             }
             // The lightbox: L in and out, Return to the loupe on the
@@ -4591,12 +4678,23 @@ export component App inherits Window {
                 if (!e.repeat) { root.import-stop(); }
                 return accept;
             }
-            // Last of Escape's: the chosen linear or radial's handles
-            // put down, so the picture is seen without them.
+            // The chosen linear or radial's handles put down, so the
+            // picture is seen without them.
             if (chord == "Esc" && !root.handles-down && root.mask-handles.length > 0
                 && (root.mask-kind == "Linear" || root.mask-kind == "Radial")
                 && !root.tool-in-hand() && !Typing.editing && !root.sheet-open() && !root.grid-open) {
                 root.handles-down = true;
+                return accept;
+            }
+            // Last of Escape's: with the handles away (or a shape with
+            // none), step out of the chosen mask back to Global, staying
+            // on the Masks tab. Held, one press at a time so putting a
+            // tool or the handles down does not jump straight to Global.
+            if (chord == "Esc" && root.target > 0 && root.panel-tab == "Masks"
+                && !root.tool-in-hand() && !root.menu-shown()
+                && !Typing.editing && Typing.boxes == 0
+                && !root.sheet-open() && !root.grid-open) {
+                if (!e.repeat) { root.target-changed(0); }
                 return accept;
             }
             // C, Lightroom's Compare key: from the grid, the lightbox,
@@ -5130,6 +5228,9 @@ export component App inherits Window {
                     all-people => { root.all-people(); }
                     mask-angle <=> root.mask-angle;
                     mask-line-angles <=> root.mask-line-angles;
+                    mask-line-curves <=> root.mask-line-curves;
+                    mask-curvature <=> root.mask-curvature;
+                    mask-curved => { root.view-changed(); }
                     mask-rx <=> root.mask-rx;
                     mask-ry <=> root.mask-ry;
                     mask-feather-scale <=> root.mask-feather-scale;
@@ -5484,6 +5585,7 @@ export component App inherits Window {
                                     frame-meta-on: root.frame-meta-on;
                                     frame-texts: root.frame-texts;
                                     frame-texts-mixed: root.frame-texts-mixed;
+                                    frame-position: root.frame-position;
                                     texts-typed <=> root.texts-typed;
                                     texts-dirty <=> root.texts-dirty;
                                     frame-keywords: root.frame-keywords;
@@ -5557,6 +5659,7 @@ export component App inherits Window {
                                     mask-opacity <=> root.mask-opacity;
                                     has-feather <=> root.has-feather;
                                     mask-feather <=> root.mask-feather;
+                                    mask-curvature <=> root.mask-curvature;
                                     lum-low <=> root.lum-low;
                                     lum-high <=> root.lum-high;
                                     lum-low-feather <=> root.lum-low-feather;
@@ -6089,6 +6192,7 @@ export component App inherits Window {
                                     lens-distortion <=> root.lens-distortion;
                                     lens-ca <=> root.lens-ca;
                                     lens-ca-measured: root.lens-ca-measured;
+                                    lens-file-shading: root.lens-file-shading;
                                     lens-vignetting <=> root.lens-vignetting;
                                     lens-has-distortion: root.lens-has-distortion;
                                     lens-has-ca: root.lens-has-ca;
@@ -6096,9 +6200,13 @@ export component App inherits Window {
                                     lens-manual <=> root.lens-manual;
                                     lens-ca-red <=> root.lens-ca-red;
                                     lens-ca-blue <=> root.lens-ca-blue;
+                                    lens-ca-mode <=> root.lens-ca-mode;
                                     lens-auto-scale <=> root.lens-auto-scale;
                                     lens-scale <=> root.lens-scale;
                                     lens-defringe <=> root.lens-defringe;
+                                    lens-defringe-advanced <=> root.lens-defringe-advanced;
+                                    lens-picker-open <=> root.lens-picker-open;
+                                    lens-picker-set <=> root.lens-picker-set;
                                     lens-defringe-radius <=> root.lens-defringe-radius;
                                     lens-defringe-threshold <=> root.lens-defringe-threshold;
                                     lens-defringe-purple-center <=> root.lens-defringe-purple-center;
@@ -6240,6 +6348,7 @@ export component App inherits Window {
                                     source-note: root.source-note;
                                     demosaic <=> root.demosaic;
                                     demosaics: root.demosaics;
+                                    per-row: root.demosaics-per-row;
                                     menu-hint: root.demosaic-hint;
                                     picked(v) => { root.demosaic-picked(v); }
                                     hot-pixels <=> root.hot-pixels;
@@ -6359,6 +6468,7 @@ export component App inherits Window {
                                     geometry-changed => { root.geometry-changed(); }
                                     geometry-reset => { root.geometry-reset(); }
                                     guide-dropped => { root.guide-dropped(); }
+                                    perspective-auto => { root.perspective-auto(); }
                                     focus-keys => { keys.focus(); }
                                 }
                             }
@@ -6418,7 +6528,7 @@ export component App inherits Window {
                             }
                         }
                         // The Film tab: the film simulation, a raw's,
-                        // where its data is here (`film-shown`); one
+                        // where its data is here or offered (`film-shown`); one
                         // section for now, laid out as a stack so more
                         // can join it.
                         if root.shown-tab == "Film" && root.film-shown: film-stack := SectionStack {
@@ -6445,7 +6555,7 @@ export component App inherits Window {
                                     reorder-moved(x, y) => { film-stack.move(x, y); }
                                     reorder-ended(commit) => { return film-stack.end(commit); }
                                     one-of-panel: !root.grid-open;
-                                    has-reset: true;
+                                    has-reset: root.film-available;
                                     reset-live: root.section-resets.film;
                                     reset-clicked => { root.section-reset(section); }
                                     film-enabled <=> root.film-enabled;
@@ -6456,10 +6566,18 @@ export component App inherits Window {
                                     film-paper-name: root.film-paper-name;
                                     film-negatives: root.film-negatives;
                                     film-papers: root.film-papers;
+                                    film-scanned: root.film-scanned;
                                     film-exposure <=> root.film-exposure;
                                     film-halation <=> root.film-halation;
                                     film-grain <=> root.film-grain;
+                                    film-filter <=> root.film-filter;
                                     develop-changed => { root.develop-changed(); }
+                                    available: root.film-available;
+                                    data-line: root.film-data-line;
+                                    data-purpose: root.film-data-panel-purpose;
+                                    fetch-label: root.film-data-fetch-label;
+                                    fetch-enabled: root.film-data-fetch-enabled;
+                                    fetch => { root.film-data-fetch(); }
                                 }
                             }
                         }
@@ -6625,6 +6743,7 @@ export component App inherits Window {
                                 frame-meta-on: root.frame-meta-on;
                                 frame-texts: root.frame-texts;
                                 frame-texts-mixed: root.frame-texts-mixed;
+                                frame-position: root.frame-position;
                                 texts-typed <=> root.texts-typed;
                                 texts-dirty <=> root.texts-dirty;
                                 frame-keywords: root.frame-keywords;
@@ -6973,6 +7092,7 @@ export component App inherits Window {
                     frame-meta-on: root.frame-meta-on;
                     frame-texts: root.frame-texts;
                     frame-texts-mixed: root.frame-texts-mixed;
+                    frame-position: root.frame-position;
                     texts-typed <=> root.texts-typed;
                     texts-dirty <=> root.texts-dirty;
                     frame-keywords: root.frame-keywords;
@@ -7895,6 +8015,31 @@ export component App inherits Window {
         }
     }
 
+    // The Geotag from GPX sheet over the selection. The keys go back to
+    // the window after.
+    if root.geotag-open: GeotagSheet {
+        geotag-title: root.geotag-title;
+        geotag-track: root.geotag-track;
+        geotag-zones: root.geotag-zones;
+        geotag-zone-index <=> root.geotag-zone-index;
+        geotag-correction <=> root.geotag-correction;
+        geotag-withins: root.geotag-withins;
+        geotag-within-index <=> root.geotag-within-index;
+        geotag-replace <=> root.geotag-replace;
+        geotag-refusal: root.geotag-refusal;
+        geotag-summary: root.geotag-summary;
+        geotag-rows: root.geotag-rows;
+        geotag-row-clicked(row) => { root.geotag-row-clicked(row); }
+        geotag-count: root.geotag-count;
+        geotag-ready: root.geotag-ready;
+        geotag-choose => { root.geotag-choose(); }
+        geotag-edited => { root.geotag-edited(); }
+        geotag-answered(yes) => {
+            root.geotag-answered(yes);
+            if (!root.geotag-open) { keys.focus(); }
+        }
+    }
+
     // The overwrite sheet: the files an export would write over, and
     // keep both or overwrite. The keys go back to the window after.
     if root.overwrite-open: OverwriteSheet {
@@ -8161,6 +8306,7 @@ export component App inherits Window {
         export-profile-labels: root.export-profile-labels;
         export-profile-choose => { root.export-profile-choose(); }
         export-embed <=> root.export-embed;
+        export-embed-forced: root.export-embed-forced;
         export-sharpen <=> root.export-sharpen;
         export-on-exists <=> root.export-on-exists;
         export-subfolder <=> root.export-subfolder;
@@ -8481,6 +8627,11 @@ export component App inherits Window {
             if (!root.sheet-open()) { root.time-shift-asked(); }
             if (!root.time-shift-open) { root.menu-done(); }
         }
+        // The sheet takes the focus itself, as the time shift's does.
+        geotag => {
+            if (!root.sheet-open()) { root.geotag-asked(); }
+            if (!root.geotag-open) { root.menu-done(); }
+        }
         reveal => { root.menu-reveal(); root.menu-done(); }
         go-to-folder-offered: root.menu-go-to-folder;
         go-to-folder => { root.menu-go-to-folder-asked(); root.menu-done(); }
@@ -8494,6 +8645,12 @@ export component App inherits Window {
         reset => { root.menu-reset(); root.menu-done(); }
         can-clear-history: root.menu-can-clear-history;
         clear-history => { root.menu-clear-history(); root.menu-done(); }
+        can-copy-position: root.menu-position-copy;
+        can-paste-position: root.menu-position-paste;
+        can-clear-position: root.menu-position-clear;
+        copy-position => { root.menu-copy-position(); root.menu-done(); }
+        paste-position => { root.menu-paste-position(); root.menu-done(); }
+        clear-position => { root.menu-clear-position(); root.menu-done(); }
         // The sheet takes the focus itself, as the time shift's does.
         export => {
             root.menu-export();

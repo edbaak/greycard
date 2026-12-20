@@ -109,8 +109,8 @@ pub(crate) fn making_line(making: crate::thumbpool::Making) -> String {
     use crate::thumbpool::Making;
     match making {
         Making::Over | Making::Left(0) => String::new(),
-        Making::Left(n) => tr!("making {n} picture..." | "making {n} pictures..." % n),
-        Making::Uncounted => tr!("making pictures..."),
+        Making::Left(n) => tr!("making {n} thumbnail..." | "making {n} thumbnails..." % n),
+        Making::Uncounted => tr!("making thumbnails..."),
     }
 }
 
@@ -219,6 +219,15 @@ pub(crate) fn read_sheet(app: &App) -> Sheet {
     }
 }
 
+/// Whether Embed profile stands down: the file the sheet writes is not
+/// sRGB, so its profile goes in whatever the switch says. Read from
+/// the sheet's own settings, as the export reads them, so a space this
+/// build does not know (taken as sRGB) leaves the switch free.
+pub(crate) fn show_embed(app: &App) {
+    let settings = read_sheet(app).settings();
+    app.set_export_embed_forced(settings.file_space() != greycard_render::export::Space::Srgb);
+}
+
 /// Put a sheet's choices on the panel.
 pub(crate) fn show_sheet(app: &App, s: &Sheet) {
     app.set_export_format(s.format.as_str().into());
@@ -244,6 +253,7 @@ pub(crate) fn show_sheet(app: &App, s: &Sheet) {
     app.set_export_border(s.border);
     app.set_export_border_width(s.border_width);
     app.set_export_border_color(s.border_color.as_str().into());
+    show_embed(app);
 }
 
 /// The picker's word for no preset. A preset cannot take it as a
@@ -732,7 +742,9 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 {
                     e.noise.learned_strength = b;
                 }
-                st.develop.edit.noise.learned_strength = b;
+                crate::panel::edit::landed_under_panel(&mut st, |e| {
+                    e.noise.learned_strength = b;
+                });
                 app.set_denoise_learned_strength(b);
                 // The develop asked since was sent before the blend was
                 // known: the edit is developed again with it, unless the
@@ -767,6 +779,13 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                     .as_ref()
                     .is_some_and(|f| greycard_engine::stages::Facts::raw(f, 0).measures_ca()),
             );
+            // A file that corrects its own shading: Vignetting is Auto
+            // there with no profile, and Off leaves it as shot.
+            app.set_lens_file_shading(frame.as_ref().is_some_and(|f| {
+                greycard_engine::stages::Facts::raw(f, 0)
+                    .file_corrects()
+                    .vignetting
+            }));
             // The highlight fill's switch stands down on a frame the
             // fill does not take, its setting kept; why is the log's.
             let takes = highlight_fill_takes(frame.as_deref());
@@ -1270,7 +1289,7 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                     && fills.depth == crate::worker::DepthReport::Pending
                     && !left
                     && !original)
-                    .then(|| tr!("Making the depth map…"));
+                    .then(|| tr!("Making the depth map..."));
                 // A frame whose masks wait on a shape nothing has
                 // measured yet is read-only, and says so first (§724).
                 // So does a frame standing in under a sidecar that
@@ -2460,7 +2479,7 @@ fn sidecar_beside(st: &State, source: &Path) -> greycard_edit::Sidecar {
         .and_then(|f| st.from_row.get(f))
         .map(|r| r.knows().stars)
     {
-        Some(CameraStars::Given(inside)) => inside,
+        Some(CameraStars::Given(inside)) => *inside,
         _ => Default::default(),
     };
     let offline = crate::rows::offline_root_of(st, source);
@@ -2476,7 +2495,7 @@ fn sidecar_beside(st: &State, source: &Path) -> greycard_edit::Sidecar {
         _ => {
             let knows = greycard_library::held::Knows {
                 lift: Lift::Left,
-                stars: CameraStars::Given(inside),
+                stars: CameraStars::Given(Box::new(inside)),
             };
             greycard_library::held::from_disk_knowing(source, None, fresh, |_, _| None, knows)
                 .sidecar
@@ -3361,6 +3380,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
         let (state, app_weak) = (state.clone(), app.as_weak());
         app.on_export_sheet_changed(move || {
             if let Some(app) = app_weak.upgrade() {
+                show_embed(&app);
                 show_edited(&app, &state.borrow().work.export_presets);
             }
         });

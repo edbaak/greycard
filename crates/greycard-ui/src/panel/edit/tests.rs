@@ -26,6 +26,7 @@ fn the_profiled_strength_slider_runs_over_the_edit_s_range() {
     };
     assert_eq!(field("minimum"), greycard_edit::Noise::STRENGTH_MIN);
     assert_eq!(field("maximum"), greycard_edit::Noise::STRENGTH_MAX);
+    assert_eq!(field("default"), greycard_edit::Noise::default().strength);
 
     let app = window(1);
     let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
@@ -973,6 +974,128 @@ fn the_wheel_lets_go_of_a_section_being_brought_into_view() {
     assert_eq!(app.get_panel_scroll(), 0.0, "and it stays there");
 }
 
+/// X-Trans's six methods take three rows of two, each shown by the
+/// name presets and the command line use; Bayer's six and a resting
+/// menu's one stay on one line.
+#[test]
+fn the_x_trans_demosaics_take_three_rows() {
+    use crate::panel::browser::OpenMosaic;
+    use greycard_core::raw::Mosaic;
+    let app = window(1);
+    show_demosaic(OpenMosaic::Known(Mosaic::XTrans), Demosaic::default(), &app);
+    assert_eq!(app.get_demosaics_per_row(), 2);
+    let shown: Vec<String> = app.get_demosaics().iter().map(|s| s.to_string()).collect();
+    assert_eq!(
+        shown,
+        [
+            "markesteijn-3-bilinear",
+            "markesteijn-3",
+            "markesteijn-1",
+            "mimizan-bilinear",
+            "mimizan",
+            "bilinear"
+        ]
+    );
+    assert_eq!(app.get_demosaic(), "markesteijn-3-bilinear");
+    show_demosaic(OpenMosaic::Known(Mosaic::Bayer), Demosaic::default(), &app);
+    assert_eq!(app.get_demosaics().row_count(), 6);
+    assert_eq!(app.get_demosaics_per_row(), 0);
+    show_demosaic(OpenMosaic::Unknown, Demosaic::Markesteijn3Bilinear, &app);
+    assert_eq!(app.get_demosaics_per_row(), 0);
+}
+
+/// The X-Trans menu, its names drawn in the panel's font, fits the
+/// panel at its narrowest and widest with room to spare: no option runs
+/// past the panel's view, and each row's names at their own width take
+/// at most 90% of the row, so a font a tenth wider still fits.
+#[test]
+fn the_x_trans_demosaics_fit_the_panel_with_room() {
+    use crate::panel::browser::OpenMosaic;
+    use greycard_core::raw::Mosaic;
+    use i_slint_backend_testing::ElementHandle;
+    crate::testing::drawing_backend();
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 4000.0));
+    let _st = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    app.set_panel_tab("Develop".into());
+    for (_, _, set) in FOLDS {
+        set(&app, true);
+    }
+    app.set_collapsed_demosaic(false);
+    app.set_raw_input(true);
+    // The options drawn for `names`, in the menu's order.
+    let drawn = |names: &[String]| -> Vec<ElementHandle> {
+        let mut found: Vec<_> = ElementHandle::find_by_element_id(&app, "Segmented::seg")
+            .filter(|e| {
+                e.accessible_label()
+                    .is_some_and(|l| names.contains(&l.to_string()))
+            })
+            .collect();
+        found.sort_by(|a, b| {
+            let at = |e: &ElementHandle| (e.absolute_position().y, e.absolute_position().x);
+            at(a).partial_cmp(&at(b)).unwrap()
+        });
+        found
+    };
+    let mosaic = Mosaic::XTrans;
+    {
+        for width in [280.0, 334.0] {
+            app.set_right_size(width);
+            show_demosaic(OpenMosaic::Known(mosaic), Demosaic::default(), &app);
+            crate::testing::settle(&app);
+            let names: Vec<String> = app.get_demosaics().iter().map(|s| s.to_string()).collect();
+            let per = match app.get_demosaics_per_row() {
+                0 => names.len(),
+                n => n as usize,
+            };
+            let view = ElementHandle::find_by_element_id(&app, "App::panel-view")
+                .next()
+                .expect("the panel's view");
+            let right = view.absolute_position().x + view.size().width;
+            let options = drawn(&names);
+            assert_eq!(
+                options.len(),
+                names.len(),
+                "{mosaic:?}: every method drawn at {width}"
+            );
+            for e in &options {
+                let end = e.absolute_position().x + e.size().width;
+                assert!(
+                    end <= right + 0.5,
+                    "{:?} ends at {end}, past the panel's {right}, at {width}",
+                    e.accessible_label()
+                );
+            }
+            // Each row as laid out spans the menu's width; its options
+            // at their own width are what a row of them alone, past a
+            // name too long for any row, gives each: the least.
+            let spans: Vec<f32> = options
+                .chunks(per)
+                .map(|row| {
+                    let (first, last) = (&row[0], &row[row.len() - 1]);
+                    last.absolute_position().x + last.size().width - first.absolute_position().x
+                })
+                .collect();
+            for (row, span) in names.chunks(per).zip(spans) {
+                let mut alone: Vec<slint::SharedString> =
+                    row.iter().map(|n| n.as_str().into()).collect();
+                alone.push("w".repeat(120).into());
+                app.set_demosaics(slint::ModelRc::new(slint::VecModel::from(alone)));
+                app.set_demosaics_per_row(0);
+                crate::testing::settle(&app);
+                let least: f32 = drawn(row).iter().map(|e| e.size().width + 2.0).sum::<f32>() - 2.0;
+                assert!(
+                    least <= 0.9 * span,
+                    "{mosaic:?} at {width}: {row:?} want {least} of the row's {span}, \
+                     over 90%"
+                );
+            }
+        }
+    }
+}
+
 /// The DEMOSAIC menu lists the open raw's mosaic's methods and
 /// selects what its develop runs; read back untouched it keeps the
 /// stored choice; a pick through the window's callback is stored,
@@ -988,15 +1111,22 @@ fn the_demosaic_menu_follows_the_open_raw_s_mosaic() {
     show_demosaic(OpenMosaic::Known(Mosaic::XTrans), Demosaic::Amaze, &app);
     assert_eq!(
         names(&app),
-        ["markesteijn-3", "markesteijn-1", "mimizan", "bilinear"]
+        [
+            "markesteijn-3-bilinear",
+            "markesteijn-3",
+            "markesteijn-1",
+            "mimizan-bilinear",
+            "mimizan",
+            "bilinear"
+        ]
     );
-    assert_eq!(app.get_demosaic(), "markesteijn-3");
+    assert_eq!(app.get_demosaic(), "markesteijn-3-bilinear");
     assert_eq!(app.get_demosaic_hint(), "");
     // Opening, or another slider: the stored choice stays.
     assert_eq!(read_demosaic(&app), Demosaic::Amaze);
     // A click on the method already shown stores it.
-    app.invoke_demosaic_picked("markesteijn-3".into());
-    assert_eq!(read_demosaic(&app), Demosaic::Markesteijn3);
+    app.invoke_demosaic_picked("markesteijn-3-bilinear".into());
+    assert_eq!(read_demosaic(&app), Demosaic::Markesteijn3Bilinear);
     // One, then three: three.
     app.invoke_demosaic_picked("markesteijn-1".into());
     app.invoke_demosaic_picked("markesteijn-3".into());
@@ -2639,6 +2769,94 @@ fn negative_reads_and_shows_its_edit_and_opens_at_zero() {
         assert!(read.negative.enabled);
         assert_eq!(read.negative.exposure, 0.0, "{film_type}");
     }
+}
+
+/// The negative's Points, one slider with Black and White its ends: a
+/// screen reader meets each end as a slider of its own; an end moved
+/// at or past the other, by a drag or a key, pushes it along and
+/// keeps White 0.05 over Black; and the edit reads the points as the
+/// two sliders wrote them.
+#[test]
+fn the_negatives_points_keep_their_gap() {
+    use crate::testing::{press, press_shift, range_end, range_end_at, settle};
+    use i_slint_backend_testing::{AccessibleRole, mock_elapsed_time};
+    use slint::platform::Key;
+    const POINTS: &str = "NegativeSection::points-slider";
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 4000.0));
+    for (_, _, set) in FOLDS {
+        set(&app, true);
+    }
+    app.set_collapsed_negative(false);
+    app.set_negative_enabled(true);
+    app.set_negative_film_type("color-negative".into());
+    app.set_negative_auto_black_white(false);
+    settle(&app);
+    let ends = || (app.get_negative_black(), app.get_negative_white());
+    let close =
+        |(a, b): (f32, f32), (c, d): (f32, f32)| (a - c).abs() < 1e-4 && (b - d).abs() < 1e-4;
+    let read = || {
+        let n = read_edit(&app, &Edit::default(), None).negative;
+        (n.black[0], n.white[0])
+    };
+    let set = |black: f32, white: f32| {
+        app.set_negative_black(black);
+        app.set_negative_white(white);
+        // A press now is never the second of a double-click.
+        mock_elapsed_time(std::time::Duration::from_secs(2));
+    };
+
+    set(0.5, 2.0);
+    for (end, label, value) in [("low", "Black", "0.5"), ("high", "White", "2")] {
+        let e = range_end(&app, POINTS, end);
+        assert_eq!(e.accessible_role(), Some(AccessibleRole::Slider), "{end}");
+        assert_eq!(e.accessible_label().as_deref(), Some(label));
+        assert_eq!(e.accessible_value().as_deref(), Some(value));
+        assert_eq!(e.accessible_value_minimum(), Some(0.0));
+        assert_eq!(e.accessible_value_maximum(), Some(4.0));
+        assert_eq!(e.accessible_value_step(), Some(0.05));
+        assert_eq!(e.accessible_enabled(), Some(true));
+    }
+    assert_eq!(read(), (0.5, 2.0));
+
+    // Black dragged past White: White stays a gap over it.
+    let (wx, _) = range_end_at(&app, POINTS, "high");
+    let (x, y) = range_end_at(&app, POINTS, "low");
+    crate::testing::drag(&app, &[(x, y), (x + 10.0, y), (wx + 30.0, y)]);
+    let (black, white) = ends();
+    assert!(black > 2.0, "{black}");
+    assert!(close((black, white), (black, black + 0.05)), "{:?}", ends());
+    assert!(close(read(), ends()), "{:?}", read());
+    // White dragged past Black: Black stays a gap under it.
+    set(1.5, 3.0);
+    let (bx, _) = range_end_at(&app, POINTS, "low");
+    let (x, y) = range_end_at(&app, POINTS, "high");
+    crate::testing::drag(&app, &[(x, y), (x - 10.0, y), (bx - 30.0, y)]);
+    let (black, white) = ends();
+    assert!(white < 1.5, "{white}");
+    assert!(close((black, white), (white - 0.05, white)), "{:?}", ends());
+    assert!(close(read(), ends()), "{:?}", read());
+
+    // The keys, Black's by a press on its handle, which moves nothing.
+    set(0.5, 2.0);
+    let (x, y) = range_end_at(&app, POINTS, "low");
+    crate::testing::click(&app, x, y);
+    assert_eq!(ends(), (0.5, 2.0));
+    set(1.0, 1.05);
+    press(&app, Key::UpArrow);
+    assert!(close(ends(), (1.05, 1.1)), "{:?}", ends());
+    press(&app, Key::DownArrow);
+    assert!(close(ends(), (1.0, 1.1)), "{:?}", ends());
+    press_shift(&app, Key::UpArrow);
+    assert!(close(ends(), (1.25, 1.3)), "{:?}", ends());
+    // White's, by period: a step down at the gap pushes Black down.
+    press(&app, ".");
+    press(&app, Key::DownArrow);
+    assert!(close(ends(), (1.2, 1.25)), "{:?}", ends());
+    press(&app, Key::UpArrow);
+    assert!(close(ends(), (1.2, 1.3)), "{:?}", ends());
+    assert!(close(read(), ends()), "{:?}", read());
 }
 
 /// What the window told the worker it shows of frame 0: at `zoom`, with

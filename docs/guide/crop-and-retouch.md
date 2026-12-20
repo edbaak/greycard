@@ -62,7 +62,7 @@ frame back to no crop.
 the same way under **Original**, a ratio and **Custom**, so on a photo
 shot on end it is on for the frame's own shape. The row shows the ratio the
 crop holds, and the switch's hint says what a click makes it, such as
-"Stands 3:2 up as 2:3." Under **Free** the crop can be any shape, so
+"Stands 3:2 up as 2:3". Under **Free** the crop can be any shape, so
 the switch is greyed and does nothing.
 A square is the same either way up, so picking **1:1** turns the
 switch off and greys it too.
@@ -144,6 +144,17 @@ next. If the lines cannot be used, the status line says why and you can
 draw again; when only the second pair was at fault, the first is kept.
 A tilt past 40° stops there, and the pair that asked for it still leans
 a little.
+
+**Auto** finds the lines by itself: the long straight edges near
+upright and near level, such as a building's sides and its windows'
+sills. When both kinds agree, it sets what **Four lines** would; when
+only one kind does, it sets the angle and that kind's tilt, as
+**Verticals** or **Horizontals** would, and leaves the other tilt and
+**Shear** at zero. Edges that do not meet at
+one point, such as the two sides of a corner seen at once, are left
+out. If it finds nothing it can use, nothing changes and the status line
+says so; trace the lines with a guide instead. A second click changes
+nothing.
 
 A strong correction can leave the picture out of proportion, a tower
 too tall for the building under it. Two more sliders put that right:

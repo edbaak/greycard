@@ -22,6 +22,11 @@
 
 use crate::{Edit, Sidecar, VERSION};
 
+/// The file level a position in the meta holds ([`FILE_LEVELS`]): a
+/// named number, since other open work claims levels too and the
+/// number is settled at landing.
+pub const POSITION_LEVEL: u32 = 23;
+
 /// A level: its number, the field it is for, and whether an edit holds
 /// that field away from what an earlier build reads it as.
 pub struct Level {
@@ -36,6 +41,9 @@ pub struct Level {
 /// drop the section on a write. A slide holds nothing: Slide adds no
 /// stage, so an older build shows the identical picture.
 pub const NEGATIVE_LEVEL: u32 = 24;
+
+/// The level of a linear gradient's curvature.
+pub const CURVATURE_LEVEL: u32 = 31;
 
 /// Every level, in order.
 pub const LEVELS: &[Level] = &[
@@ -163,7 +171,7 @@ pub const LEVELS: &[Level] = &[
     // 2026-12-15: the Mimizan demosaic chosen. An earlier build reads the
     // name as its default (`newer_loose`), develops the frame with
     // Markesteijn on X-Trans or AMaZE+VNG4 on Bayer, and would write
-    // the default over it. 23 is promised (`PROMISED`, in the tests).
+    // the default over it. 23 is the meta's position (`POSITION_LEVEL`).
     Level {
         level: 25,
         name: "Demosaic::Mimizan",
@@ -192,6 +200,59 @@ pub const LEVELS: &[Level] = &[
         level: 28,
         name: "look_lut.enabled",
         holds: |e| !e.look_lut.enabled && !e.look_lut.lut.is_none(),
+    },
+    // 2026-12-16: a mode picked for the lateral aberration. An
+    // earlier build runs what the mode holds back, the aberration
+    // measured on the mosaic, and would drop the choice.
+    Level {
+        level: 29,
+        name: "Lens::ca_mode",
+        holds: |e| e.lens.ca_mode.is_some(),
+    },
+    // 2026-12-17: the file's own `ProfileToneCurve` on a DNG with no
+    // gain table map (`Edit::own_tone_curve`). A build at 29 draws the
+    // frame without it and would drop it.
+    Level {
+        level: 30,
+        name: "own_tone_curve",
+        holds: |e| e.own_tone_curve,
+    },
+    // 2026-12-18: a linear gradient bent, in a mask switched off or not.
+    // A build before it draws the gradient straight and would drop the
+    // curvature. A straight one holds nothing.
+    Level {
+        level: CURVATURE_LEVEL,
+        name: "Shape::Linear.curvature",
+        holds: |e| {
+            e.adjustments
+                .iter()
+                .flat_map(|a| &a.mask.components)
+                .any(|c| c.shape.is_curved())
+        },
+    },
+    // 2026-12-18: a filter in front of the film's lens, the film on or
+    // off. A build at 28 reads the edit without it, prints the frame
+    // unfiltered, and would drop it.
+    Level {
+        level: 32,
+        name: "film.filter",
+        holds: |e| e.film.filter != crate::LensFilter::None,
+    },
+    // 2026-12-18: a demosaic blended with bilinear (Markesteijn's or
+    // Mimizan's) stored, chosen or carried by a sync. An earlier build
+    // reads the name as its default (`newer_loose`), develops an
+    // X-Trans frame with Markesteijn alone, and would write the default
+    // over it. Its default resolving to the blend stores nothing, and
+    // holds nothing.
+    Level {
+        level: 33,
+        name: "Demosaic, blended with bilinear",
+        holds: |e| {
+            matches!(
+                e.demosaic,
+                crate::Demosaic::Markesteijn3Bilinear | crate::Demosaic::MimizanBilinear
+            )
+        },
     },
 ];
 
@@ -226,6 +287,14 @@ pub const FILE_LEVELS: &[FileLevel] = &[
                     .iter()
                     .any(|set| !set.is_unset())
         },
+    },
+    // 2026-12-14: where the frame was taken (`Meta::position`), a
+    // place or withheld, and the time it was set at. A build at 22
+    // reads the meta without it and would drop it on its next save.
+    FileLevel {
+        level: POSITION_LEVEL,
+        name: "meta position",
+        holds: |s| s.meta.position.is_some() || !s.meta_at.position.is_unset(),
     },
 ];
 
@@ -289,7 +358,7 @@ mod tests {
     /// level landed ahead of. This build would take a file at one for
     /// its own, so a release waits for them or gives them up; each
     /// leaves this list as it lands.
-    const PROMISED: &[u32] = &[23];
+    const PROMISED: &[u32] = &[];
 
     /// The levels run strictly up from the schema's next, by one, so
     /// none is ever skipped, but for those promised, or given twice, and
@@ -377,17 +446,18 @@ mod tests {
         assert_eq!(write_floor([&edit]), VERSION);
     }
 
-    /// The Mimizan demosaic holds level 25; every other choice holds
-    /// none, and a film beside it still 25.
+    /// The Mimizan demosaic holds level 25 and either blended with
+    /// bilinear 33; every other choice holds none, and a film beside
+    /// Mimizan still 25.
     #[test]
-    fn the_mimizan_demosaic_holds_level_25() {
+    fn the_later_demosaics_hold_their_levels() {
         let mut edit = Edit::default();
         for d in crate::Demosaic::ALL {
             edit.demosaic = *d;
-            let want = if *d == crate::Demosaic::Mimizan {
-                25
-            } else {
-                VERSION
+            let want = match d {
+                crate::Demosaic::Mimizan => 25,
+                crate::Demosaic::Markesteijn3Bilinear | crate::Demosaic::MimizanBilinear => 33,
+                _ => VERSION,
             };
             assert_eq!(write_floor([&edit]), want, "{d:?}");
         }
@@ -420,6 +490,25 @@ mod tests {
         assert_eq!(write_floor([&edit]), 28);
         edit.look_lut.enabled = true;
         assert_eq!(write_floor([&edit]), VERSION);
+    }
+
+    /// A filter in front of the film's lens holds level 32, the film on
+    /// or off; none holds nothing of it, and a film beside it only 21.
+    #[test]
+    fn a_film_filter_holds_level_32_on_or_off() {
+        let mut edit = Edit::default();
+        edit.film.enabled = true;
+        assert_eq!(write_floor([&edit]), 21);
+        for &f in crate::LensFilter::ALL {
+            edit.film.filter = f;
+            let want = if f == crate::LensFilter::None { 21 } else { 32 };
+            assert_eq!(write_floor([&edit]), want, "{f:?}");
+        }
+        edit.film.filter = crate::LensFilter::Red;
+        edit.film.enabled = false;
+        assert_eq!(write_floor([&edit]), 32);
+        let level = LEVELS.iter().find(|l| l.level == 32).unwrap();
+        assert!((level.holds)(&edit));
     }
 
     /// An edit with a Depth shape, switched off or not, holds level 12,
@@ -519,6 +608,20 @@ mod tests {
         assert!(write_floor([&edit]) < 17);
     }
 
+    /// An embedded DNG's own tone curve (without a gain table map) holds
+    /// level 30 and counts as a develop.
+    #[test]
+    fn the_files_own_tone_curve_holds_level_30() {
+        let mut edit = Edit {
+            own_tone_curve: true,
+            ..Edit::default()
+        };
+        assert_eq!(write_floor([&edit]), 30);
+        assert!(!edit.develops_as(&Edit::default()));
+        edit.own_tone_curve = false;
+        assert!(write_floor([&edit]) < 30);
+    }
+
     #[test]
     fn a_stretch_holds_level_15_and_a_shear_16() {
         let mut edit = Edit::default();
@@ -532,6 +635,21 @@ mod tests {
         edit.geometry.stretch = 0.0;
         assert_eq!(write_floor([&edit]), 16);
         assert!(!(LEVELS[4].holds)(&edit) && (LEVELS[5].holds)(&edit));
+    }
+
+    /// A position in the meta, a place or withheld, holds its file
+    /// level, and a position's time alone (one set and cleared) too; no
+    /// state holds it, and a meta without one holds nothing.
+    #[test]
+    fn a_position_holds_its_file_level() {
+        let mut s = Sidecar::default();
+        assert_eq!(file_floor(&s), VERSION);
+        s.meta.position = Some(crate::meta::Place::Withheld);
+        assert_eq!(file_floor(&s), POSITION_LEVEL);
+        s.meta.position = crate::meta::Position::new(1.0, 2.0, None).map(crate::meta::Place::At);
+        assert_eq!(file_floor(&s), POSITION_LEVEL);
+        assert_eq!(write_floor([&Edit::default()]), VERSION);
+        const { assert!(KNOWN >= POSITION_LEVEL, "this build knows the level") };
     }
 
     /// An edit whose crop may pass the picture's edge holds level 18,
@@ -549,6 +667,33 @@ mod tests {
         edit.geometry.angle = 5.0;
         edit.geometry.crop = Some(crate::geometry::Crop::of([0.1, 0.1, 0.5, 0.5]));
         assert_eq!(write_floor([&edit]), 13);
+    }
+
+    /// A curved linear gradient holds the curvature's level, switched
+    /// off or not and bent either way; a straight one holds none.
+    #[test]
+    fn a_curved_linear_holds_its_level_and_a_straight_one_none() {
+        let mut edit = Edit::default();
+        edit.adjustments.push(crate::Adjustment {
+            mask: crate::mask::Mask {
+                components: vec![crate::mask::Component::default()],
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert_eq!(write_floor([&edit]), VERSION);
+        for bent in [0.5, -0.01] {
+            for enabled in [true, false] {
+                let c = &mut edit.adjustments[0].mask.components[0];
+                c.enabled = enabled;
+                c.shape = crate::mask::Shape::Linear {
+                    from: [0.5, 0.2],
+                    to: [0.5, 0.4],
+                    curvature: bent,
+                };
+                assert_eq!(write_floor([&edit]), CURVATURE_LEVEL);
+            }
+        }
     }
 
     /// An edit with the Negative section on holds its level, even

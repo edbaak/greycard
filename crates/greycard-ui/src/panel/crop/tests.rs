@@ -2121,6 +2121,97 @@ fn straighten_levels_the_line_where_it_lies() {
     assert!((app.get_geo_angle() - first).abs() < 0.1);
 }
 
+/// Auto perspective reads the picture's upright and level lines and
+/// sets what made them lean: a facade's uprights and courses drawn
+/// through a turn of 2 and a vertical tilt of 12 stand true again. A
+/// second press changes nothing, and a picture with no lines sets
+/// nothing and says so.
+#[test]
+fn auto_perspective_stands_a_facade_up() {
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    let (w, h) = (600usize, 400usize);
+    {
+        let mut st = state.borrow_mut();
+        st.develop.source_size = (w as u32, h as u32);
+        st.develop.shown_size = (w as u32, h as u32);
+        st.develop.shown_turn = Some((0, crate::panel::edit::current_turn(&st)));
+    }
+    let leaning = greycard_edit::geometry::Geometry {
+        angle: 2.0,
+        vertical: 12.0,
+        ..Default::default()
+    };
+    let (fw, fh) = (w as f32, h as f32);
+    // Lines straight on the plane, taken to the source.
+    let mut lines = Vec::new();
+    for x in [90.0, 210.0, 390.0, 510.0] {
+        lines.push([(x, 20.0), (x, 380.0)]);
+    }
+    for y in [60.0, 200.0, 340.0] {
+        lines.push([(20.0, y), (580.0, y)]);
+    }
+    let lines: Vec<[(f32, f32); 2]> = lines
+        .iter()
+        .map(|l| l.map(|p| leaning.to_source(p, fw, fh)))
+        .collect();
+    // Dark bars three pixels wide on a light ground.
+    let picture: Vec<[f32; 3]> = (0..w * h)
+        .map(|i| {
+            let (x, y) = ((i % w) as f32, (i / w) as f32);
+            let mut v = 0.6f32;
+            for [(x0, y0), (x1, y1)] in &lines {
+                let (dx, dy) = (x1 - x0, y1 - y0);
+                let t = (((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0);
+                let d = (x - x0 - t * dx).hypot(y - y0 - t * dy);
+                v -= 0.5 / (1.0 + ((d - 1.5) / 0.4).exp());
+            }
+            [v.max(0.02); 3]
+        })
+        .collect();
+    let wait = || {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(
+            crate::panel::edit::SAVE_MS + 100,
+        ))
+    };
+    wait();
+    let steps = state.borrow().sidecars[0].history.len();
+    let press = |picture: Vec<[f32; 3]>| {
+        super::STRAIGHTEN_PICTURE.with(|p| *p.borrow_mut() = Some((picture, w)));
+        app.invoke_perspective_auto();
+        wait();
+    };
+    press(picture.clone());
+    let got = [
+        app.get_geo_angle(),
+        app.get_geo_vertical(),
+        app.get_geo_horizontal(),
+        app.get_geo_shear(),
+    ];
+    for (got, want) in got.iter().zip([2.0, 12.0, 0.0, 0.0]) {
+        assert!((got - want).abs() < 0.3, "{got:?}, not {want}");
+    }
+    // The uprights stand on one plane x, end to end.
+    let geometry = super::read_geometry(&app);
+    for [a, b] in &lines[..4] {
+        let (a, b) = (geometry.to_plane(*a, fw, fh), geometry.to_plane(*b, fw, fh));
+        assert!((a.0 - b.0).abs() < 1.5, "{a:?} {b:?}");
+    }
+    assert_eq!(state.borrow().sidecars[0].history.len(), steps + 1);
+    press(picture);
+    assert_eq!(state.borrow().sidecars[0].history.len(), steps + 1);
+    app.invoke_undo();
+    assert_eq!(app.get_geo_vertical(), 0.0);
+    press(vec![[0.2; 3]; w * h]);
+    assert_eq!(app.get_geo_vertical(), 0.0);
+    assert!(
+        app.get_status().starts_with("perspective not set"),
+        "{}",
+        app.get_status()
+    );
+}
+
 /// A crop the view's whole width has its side handles at the view's
 /// edges, and one its whole height its bottom handle over the strip's
 /// bar. Nothing lies over them, so a press there is the handle's.
@@ -2985,23 +3076,23 @@ fn the_orientation_row_says_what_it_does() {
     app.set_panel_tab("Crop".into());
     let tip = orientation_tip;
     pick(&app, "Free");
-    assert_eq!(tip(&app), "Pick a ratio to turn it upright.");
+    assert_eq!(tip(&app), "Pick a ratio to turn it upright");
     pick(&app, "1:1");
     assert!(
         !app.get_portrait_live(),
         "a square is the same either way up"
     );
-    assert_eq!(tip(&app), "A square is the same either way up.");
+    assert_eq!(tip(&app), "A square is the same either way up");
     pick(&app, "5:4");
-    assert_eq!(tip(&app), "Stands 5:4 up as 4:5.");
+    assert_eq!(tip(&app), "Stands 5:4 up as 4:5");
     click_portrait(&app);
-    assert_eq!(tip(&app), "Lays 4:5 down as 5:4.");
+    assert_eq!(tip(&app), "Lays 4:5 down as 5:4");
     pick(&app, "7:5");
-    assert_eq!(tip(&app), "Lays 5:7 down as 7:5.");
+    assert_eq!(tip(&app), "Lays 5:7 down as 7:5");
     click_portrait(&app);
-    assert_eq!(tip(&app), "Stands 7:5 up as 5:7.");
+    assert_eq!(tip(&app), "Stands 7:5 up as 5:7");
     pick(&app, "Custom");
-    assert_eq!(tip(&app), "Stands the crop up, or lays it down.");
+    assert_eq!(tip(&app), "Stands the crop up, or lays it down");
 }
 
 /// Under 1:1 the switch is greyed, so a flag left on there said

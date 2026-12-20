@@ -67,7 +67,7 @@ Kept in {kept_in}.",
         license = greycard_lens::store::LICENSE.0,
         url = greycard_lens::store::LICENSE.1,
         kept_in = greycard_lens::Store::user().map_or_else(
-            |_| tr!("no cache directory"),
+            |_| tr!("no cache folder"),
             |s| s.root().display().to_string()
         ),
     );
@@ -81,7 +81,7 @@ Kept in {kept_in}.",
     app.set_fetch_text(text.into());
     app.set_fetch_note(
         if unprompted {
-            tr!("You can also download them later, in the Lens section.")
+            tr!("They can also be downloaded later, in the Lens section.")
         } else {
             String::new()
         }
@@ -90,7 +90,7 @@ Kept in {kept_in}.",
     // Unasked, declining is for good, and the button says so.
     app.set_fetch_no(
         if unprompted {
-            tr!("Don't ask again")
+            tr!("Do not ask again")
         } else {
             tr!("Not now")
         }
@@ -172,7 +172,7 @@ pub(crate) fn offered(
     app.set_fetch_note(
         if falls_back {
             tr!(
-                "Your Subject model runs on the CPU here; a GPU version is {size} MB. {note}",
+                "The Subject model runs on the CPU here; a GPU version is {size} MB. {note}",
                 size = mb(model.bytes()),
                 note = note
             )
@@ -199,7 +199,7 @@ Kept in {kept_in}.",
             license = model.license.name,
             url = model.license.url,
             kept_in = st.develop.store.as_ref().map_or_else(
-                || tr!("no cache directory"),
+                || tr!("no cache folder"),
                 |s| s.root().display().to_string()
             ),
         )
@@ -321,7 +321,7 @@ Kept in {kept_in}.",
             license = runtime.license.name,
             url = runtime.license.url,
             kept_in = st.develop.store.as_ref().map_or_else(
-                || tr!("no cache directory"),
+                || tr!("no cache folder"),
                 |s| s.root().display().to_string()
             ),
         )
@@ -440,7 +440,7 @@ pub(crate) fn show_presets_missing(st: &State, app: &App) {
 /// The settings' words for the shipped presets not in the store.
 pub(crate) fn presets_missing_words(store: bool, missing: &[String]) -> String {
     if !store {
-        return tr!("No configuration directory to keep presets in.");
+        return tr!("No configuration folder to keep presets in.");
     }
     match missing {
         [] => tr!("Every default preset is in the list."),
@@ -492,7 +492,7 @@ const STATUS_ROOM: usize = 80;
 pub(crate) fn import_presets(st: &mut State, app: &App, paths: &[PathBuf]) {
     let Some(store) = st.develop.preset_store.as_ref() else {
         tracing::warn!("preset import: no configuration directory to save into");
-        app.set_status(tr!("no configuration directory to keep presets in").into());
+        app.set_status(tr!("no configuration folder to keep presets in").into());
         return;
     };
     // A folder is its preset files, each with the group it gives them
@@ -1128,6 +1128,21 @@ pub(crate) fn lens_frame_shown(st: &mut State, app: &App) {
     }
 }
 
+/// The picker under the lens in force, open for a frame with no
+/// profile and shut for one with, set once the frame's lens is read
+/// (`follow` when it is another frame); a click on it after that keeps
+/// what it chose for the frame.
+fn show_lens_picker(app: &App, follow: bool, report: &LensReport, profiled: bool) {
+    if follow {
+        app.set_lens_picker_set(false);
+    }
+    if app.get_lens_picker_set() || matches!(report, LensReport::Unread) {
+        return;
+    }
+    app.set_lens_picker_open(!profiled);
+    app.set_lens_picker_set(true);
+}
+
 /// [`show_lens`] for a frame just opened, `opened` when it is another
 /// frame than the last: the filter is cleared, and the Maker row shows
 /// the maker of the lens the edit chose.
@@ -1220,6 +1235,7 @@ fn show_lens_as(
     app.set_lens_has_ca(has.chromatic_aberration);
     app.set_lens_has_vignetting(has.vignetting);
     app.set_lens_available(carries.is_some());
+    show_lens_picker(app, follow, report, carries.is_some());
     app.set_lens_source(lens_source(report, chosen).unwrap_or_default().into());
     if !chosen.is_from_file() {
         app.set_lens_profile(label.into());
@@ -1310,11 +1326,12 @@ fn chosen_lacks_curve(st: &State) -> bool {
 
 /// What the tone curve's switch shows for `edit`: on the file's own
 /// profile, whether the edit asks for the frame's own render
-/// (`Edit::wants_own_render`); on a DCP, whether it asks for the DCP's
-/// curve.
+/// (`Edit::wants_own_render`) or its embedded curve
+/// (`Edit::wants_own_tone_curve`); on a DCP, whether it asks for the
+/// DCP's curve.
 pub(crate) fn tone_switch(edit: &greycard_edit::Edit) -> bool {
     if edit.camera.profile.is_embedded() {
-        edit.wants_own_render()
+        edit.wants_own_render() || edit.wants_own_tone_curve()
     } else {
         edit.camera.tone_curve
     }
@@ -1328,6 +1345,16 @@ pub(crate) fn own_render_offered(st: &State) -> bool {
         .frame
         .as_ref()
         .is_some_and(|(f, _)| f.own_render())
+}
+
+/// Whether the open frame carries an embedded `ProfileToneCurve`
+/// (`RawFrame::own_tone_curve`), offered behind the **Profile tone
+/// curve** switch on the Embedded profile.
+pub(crate) fn own_curve_offered(st: &State) -> bool {
+    st.develop
+        .frame
+        .as_ref()
+        .is_some_and(|(f, _)| f.own_tone_curve().is_some())
 }
 
 /// What the CAMERA PROFILE section lists for the open file: the
@@ -1415,10 +1442,13 @@ pub(crate) fn show_profiles(st: &State, edit: &greycard_edit::camera::Camera, ap
     // and as the edit has it for a file not there, so a step of the
     // edit does not take the switch off (`read_edit` reads it only
     // where shown).
-    // On the file's own profile, the switch is the file's own render,
-    // for a frame that carries one.
+    // On the file's own profile, the switch is the file's own render
+    // (when the frame carries a gain table map, with or without a
+    // curve) or the file's own `ProfileToneCurve` (when it carries a
+    // curve alone).
+    app.set_camera_profile_own_render(embedded && own_render_offered(st));
     app.set_camera_profile_has_curve(if embedded {
-        own_render_offered(st)
+        own_render_offered(st) || own_curve_offered(st)
     } else {
         match st.develop.profiles.iter().find(|e| e.name == chosen) {
             Some(e) => e.tone_curve,
@@ -1435,7 +1465,7 @@ pub(crate) fn show_profiles(st: &State, edit: &greycard_edit::camera::Camera, ap
                     "No profiles yet. Put DCP files in this folder: {folder}",
                     folder = super::name_mark(dir.display())
                 ),
-                None => tr!("No profile directory on this machine."),
+                None => tr!("No profile folder on this machine."),
             },
             (_, 0) => String::new(),
             (_, n) => {
@@ -1965,7 +1995,7 @@ pub(crate) fn show_looks(st: &State, chosen: &greycard_edit::look::LookLut, app:
                 "No looks yet. Add .cube or HaldCLUT .png files to this folder: {folder}",
                 folder = super::name_mark(dir.display())
             ),
-            None => tr!("No look directory on this machine."),
+            None => tr!("No look folder on this machine."),
         },
         None => String::new(),
     };
@@ -2617,7 +2647,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                         "preset {}: no configuration directory to save into",
                         preset.name
                     );
-                    app.set_status(tr!("no configuration directory to save into").into());
+                    app.set_status(tr!("no configuration folder to save into").into());
                 }
             }
             refresh_presets(&mut st, &app);
@@ -2702,7 +2732,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                     app.set_status(tr!("restoring the default presets: {why}", why = e).into());
                 }
                 None => {
-                    app.set_status(tr!("no configuration directory to restore into").into());
+                    app.set_status(tr!("no configuration folder to restore into").into());
                 }
             }
             refresh_presets(&mut st, &app);

@@ -299,6 +299,7 @@ fn a_panic_in_a_job_is_the_failure_that_job_was_waited_on_for() {
         shape: Shape::Linear {
             from: [0.0, 0.0],
             to: [1.0, 1.0],
+            curvature: 0.0,
         },
         model: None,
     };
@@ -558,13 +559,19 @@ fn the_gpu_x_trans_ca_is_within_its_figure() {
     let held = ctx.ca_xtrans_held(w, h, true) as f64 / px as f64;
     println!("the X-Trans CA holds {held:.2} B a pixel with its follower");
     assert!(held <= COST.ca_xtrans as f64, "{held} a pixel");
-    assert_eq!(COST.making(px, Gpu::Unified), COST.making_unified * px);
+    assert_eq!(
+        COST.making(px, Gpu::Unified, false),
+        COST.making_unified * px
+    );
     let more = Cost {
         ca_xtrans: 60,
         ..COST
     };
-    assert_eq!(more.making(px, Gpu::Unified), 60 * px);
-    assert_eq!(more.making(px, Gpu::Discrete), COST.making_memory * px);
+    assert_eq!(more.making(px, Gpu::Unified, false), 60 * px);
+    assert_eq!(
+        more.making(px, Gpu::Discrete, false),
+        COST.making_memory * px
+    );
 }
 
 /// `develop_job` on `frame` under `edit` at the frame's `turn`,
@@ -862,6 +869,7 @@ fn an_export_makes_a_masks_white_balance_from_its_own_develop() {
                 shape: Shape::Linear {
                     from: [0.5, 10.0],
                     to: [0.5, 11.0],
+                    curvature: 0.0,
                 },
                 ..Default::default()
             }],
@@ -936,6 +944,7 @@ fn a_masks_offset_follows_the_global_and_its_light_does_not() {
                 shape: Shape::Linear {
                     from: [0.5, 10.0],
                     to: [0.5, 11.0],
+                    curvature: 0.0,
                 },
                 ..Default::default()
             }],
@@ -4062,9 +4071,8 @@ fn a_request_stops_a_prefetch_between_its_stages() {
 
 /// A frame whose edit asks for the learned denoiser is skipped before
 /// anything is read: its model would run for seconds with no stage to
-/// stop between, and its pair would hold a gigabyte on the shelf. So
-/// is the frame whose base is the one in hand, another version of the
-/// open file under the same base.
+/// stop between. So is the frame whose base is the one in hand,
+/// another version of the open file under the same base.
 #[test]
 fn a_learned_frame_and_the_open_one_are_not_prefetched() {
     use super::prefetch::{Ahead, Fetched, prefetch, said, watch};
@@ -4385,12 +4393,9 @@ fn shelved_bytes(path: &std::path::Path) -> u64 {
         }),
         Fetched::Landed
     );
-    let facts = super::decode::open(path)
-        .expect("our DNG decodes")
-        .0
-        .walked()
-        .facts(0);
-    let reckoned = base_estimate(&facts);
+    let input = super::decode::open(path).expect("our DNG decodes").0;
+    let facts = input.walked().facts(0);
+    let reckoned = base_estimate(&facts) + super::shelf::kept_bytes(&input);
     assert!(
         reckoned >= shelf.bytes(),
         "{reckoned} against {}",
@@ -4475,7 +4480,7 @@ fn a_prefetch_counts_the_sharpen_s_set_still_held() {
     assert!(set > 0, "the develop's sharpen holds its set");
     let (dir, paths) = dngs("prefetch-set", &["pf-set-n.dng"], 96, 64);
     let n = neighbor_at(&paths[0], Edit::default(), Side::Next);
-    let made = (96 * 64 * 12) + COST.making(96 * 64, Gpu::Unified);
+    let made = (96 * 64 * 12) + COST.making(96 * 64, Gpu::Unified, false);
     // Sized as a frame of one pixel on the CPU would be, so the room
     // the budget keeps is a making's and not the set's.
     let (held, room) = COST.charged(1, Gpu::None, Uses::NONE);
@@ -4591,6 +4596,161 @@ fn the_shelf_s_budget_is_worked_out_again_at_each_open() {
     worker.stop();
     crate::testing::remove_dir_retry(&dir);
     crate::testing::remove_dir_retry(&dir2);
+}
+
+/// A return to a frame whose base is on the shelf takes the decode
+/// kept beside it: the file is not decoded again, and the base is
+/// still taken back.
+#[test]
+fn a_return_to_a_shelved_frame_takes_its_decode() {
+    use super::prefetch::said;
+    use super::shelf::Budget;
+    let (dir, p) = dngs("shelf-decode", &["sd-0.dng", "sd-1.dng"], 96, 64);
+    let (worker, rx) = walking_worker();
+    worker.shelf_by_test(Budget::Bytes(1 << 30));
+    let wait = std::time::Duration::from_secs(60);
+    let count = |name: &str, what: &str| {
+        said(name)
+            .iter()
+            .filter(|l| **l == format!("the {what} of {name} from the shelf"))
+            .count()
+    };
+    let open = |path: &std::path::Path, generation: u64| {
+        worker.send(open_default(path, generation));
+        assert_eq!(rx.recv_timeout(wait).expect("a develop"), generation);
+    };
+    open(&p[0], 1);
+    open(&p[1], 2);
+    assert_eq!(count("sd-0.dng", "decode"), 0, "a first open decodes");
+    open(&p[0], 3);
+    assert_eq!(
+        count("sd-0.dng", "decode"),
+        1,
+        "the return takes the decode"
+    );
+    assert_eq!(count("sd-0.dng", "base"), 1, "and the base with it");
+    worker.stop();
+    crate::testing::remove_dir_retry(&dir);
+}
+
+/// A file written since its base was shelved is decoded again: its
+/// modification time moved, so the decode kept is of bytes that are
+/// gone, and the base made from them is not taken either.
+#[test]
+fn a_file_written_since_is_decoded_again() {
+    use super::prefetch::said;
+    use super::shelf::Budget;
+    let (dir, p) = dngs("shelf-decode-written", &["sw-0.dng", "sw-1.dng"], 96, 64);
+    let (worker, rx) = walking_worker();
+    worker.shelf_by_test(Budget::Bytes(1 << 30));
+    let wait = std::time::Duration::from_secs(60);
+    let count = |name: &str, what: &str| {
+        said(name)
+            .iter()
+            .filter(|l| **l == format!("the {what} of {name} from the shelf"))
+            .count()
+    };
+    let open = |path: &std::path::Path, generation: u64| {
+        worker.send(open_default(path, generation));
+        assert_eq!(rx.recv_timeout(wait).expect("a develop"), generation);
+    };
+    open(&p[0], 1);
+    open(&p[1], 2);
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+    std::fs::File::options()
+        .write(true)
+        .open(&p[0])
+        .and_then(|f| f.set_modified(later))
+        .expect("the file's time moved");
+    open(&p[0], 3);
+    assert_eq!(count("sw-0.dng", "decode"), 0, "written since: decoded");
+    assert_eq!(count("sw-0.dng", "base"), 0, "and its base made again");
+    worker.stop();
+    crate::testing::remove_dir_retry(&dir);
+}
+
+/// Where the value of the orientation tag sits in the bytes of a
+/// little-endian TIFF, in its first directory.
+fn orientation_value_at(bytes: &[u8]) -> usize {
+    assert_eq!(&bytes[..4], b"II*\0", "a little-endian TIFF");
+    let word = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+    let ifd = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    (0..word(ifd) as usize)
+        .map(|i| ifd + 2 + 12 * i)
+        .find(|&entry| word(entry) == 0x0112)
+        .map(|entry| entry + 8)
+        .expect("an orientation tag")
+}
+
+/// A file whose orientation tag was written in place since its base
+/// was shelved, by a tool that keeps the file's length and puts its
+/// modification time back, is decoded again: the hash of its ends
+/// moved, so the decode kept is not trusted, and the new decode's word
+/// on the frame keeps the base from being taken. On Unix the change
+/// time says so before the hash does. The DNG is one of greycard's own
+/// writing, whose first directory is after its pixels: the tag is in
+/// the file's last 64 KB, not its first.
+#[test]
+fn a_file_rewritten_with_its_time_put_back_is_decoded_again() {
+    use super::prefetch::said;
+    use super::shelf::Budget;
+    use std::io::{Seek, SeekFrom, Write};
+    let (dir, p) = dngs("shelf-decode-rewritten", &["sr-0.dng", "sr-1.dng"], 96, 64);
+    // A time in whole seconds, which every file system puts back as it
+    // was: WSL's drvfs drops the nanoseconds of a time set.
+    std::fs::File::options()
+        .write(true)
+        .open(&p[0])
+        .and_then(|f| {
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30))
+        })
+        .expect("the file's time set");
+    let (worker, rx) = walking_worker();
+    worker.shelf_by_test(Budget::Bytes(1 << 30));
+    let wait = std::time::Duration::from_secs(60);
+    let count = |name: &str, what: &str| {
+        said(name)
+            .iter()
+            .filter(|l| **l == format!("the {what} of {name} from the shelf"))
+            .count()
+    };
+    let open = |path: &std::path::Path, generation: u64| {
+        worker.send(open_default(path, generation));
+        assert_eq!(rx.recv_timeout(wait).expect("a develop"), generation);
+    };
+    open(&p[0], 1);
+    open(&p[1], 2);
+    let before = std::fs::metadata(&p[0]).expect("the file's stat");
+    let at = orientation_value_at(&std::fs::read(&p[0]).expect("the file's bytes"));
+    let block = greycard_library::hash::HEAD as u64;
+    assert!(
+        at as u64 >= block && at as u64 >= before.len() - block,
+        "the tag is past the file's head, in its last block"
+    );
+    let mut file = std::fs::File::options()
+        .write(true)
+        .open(&p[0])
+        .expect("the file opens to write");
+    file.seek(SeekFrom::Start(at as u64))
+        .expect("the tag's value");
+    // A quarter turn, where the frame was written upright.
+    file.write_all(&6u16.to_le_bytes())
+        .expect("the tag written");
+    file.set_modified(before.modified().expect("its time"))
+        .expect("its time put back");
+    drop(file);
+    let after = std::fs::metadata(&p[0]).expect("the file's stat");
+    assert_eq!(after.len(), before.len(), "the same length");
+    assert_eq!(
+        after.modified().ok(),
+        before.modified().ok(),
+        "the same time"
+    );
+    open(&p[0], 3);
+    assert_eq!(count("sr-0.dng", "decode"), 0, "rewritten since: decoded");
+    assert_eq!(count("sr-0.dng", "base"), 0, "and its base made again");
+    worker.stop();
+    crate::testing::remove_dir_retry(&dir);
 }
 
 /// With room for one base, a compare of two frames keeps both: walking
@@ -5909,6 +6069,7 @@ fn edit_without_its_models() -> Edit {
                     shape: Shape::Linear {
                         from: [0.55, 0.3],
                         to: [0.549, 0.3],
+                        curvature: 0.0,
                     },
                     ..Component::default()
                 },
@@ -6245,6 +6406,7 @@ fn the_edits_pictures_are_refined() {
                 shape: Shape::Linear {
                     from: [0.51, 0.3],
                     to: [0.5, 0.3],
+                    curvature: 0.0,
                 },
                 ..Component::default()
             }],
@@ -6352,6 +6514,7 @@ fn masked_sharpen(sharpen: f32, global: bool) -> Edit {
         shape: greycard_edit::mask::Shape::Linear {
             from: [0.5, 10.0],
             to: [0.5, 11.0],
+            curvature: 0.0,
         },
         ..Default::default()
     });
@@ -7299,6 +7462,7 @@ fn rounds_whose_fill_fails_each_time_end() {
         shape: Shape::Linear {
             from: [0.2, 0.5],
             to: [0.8, 0.5],
+            curvature: 0.0,
         },
         model: None,
     });
@@ -7325,6 +7489,7 @@ fn leaving_the_editor_pauses_the_fills() {
         shape: Shape::Linear {
             from: [0.2, 0.5],
             to: [0.8, 0.5],
+            curvature: 0.0,
         },
         model: None,
     });
@@ -7373,6 +7538,7 @@ fn the_worker_gives_the_card_back_when_its_fills_are_done() {
         shape: Shape::Linear {
             from: [0.2, 0.5],
             to: [0.8, 0.5],
+            curvature: 0.0,
         },
         model: None,
     });
@@ -7396,6 +7562,7 @@ fn the_worker_gives_the_card_back_when_its_fills_are_done() {
         shape: Shape::Linear {
             from: [0.2, 0.5],
             to: [0.8, 0.5],
+            curvature: 0.0,
         },
         model: None,
     });
@@ -7445,6 +7612,7 @@ fn on_unified_memory_the_removals_are_let_go_only_when_needed() {
         shape: Shape::Linear {
             from: [0.2, 0.5],
             to: [0.8, 0.5],
+            curvature: 0.0,
         },
         model: None,
     };
@@ -7560,6 +7728,7 @@ fn on_unified_memory_a_frame_switch_lets_go_only_when_needed() {
             shape: Shape::Linear {
                 from: [0.2, 0.5],
                 to: [0.8, 0.5],
+                curvature: 0.0,
             },
             model: None,
         });
@@ -7582,6 +7751,7 @@ fn on_unified_memory_a_frame_switch_lets_go_only_when_needed() {
             shape: Shape::Linear {
                 from: [0.2, 0.5],
                 to: [0.8, 0.5],
+                curvature: 0.0,
             },
             model: None,
         });
@@ -7748,6 +7918,7 @@ fn fills_said_at(
         shape: Shape::Linear {
             from: [0.2, 0.5],
             to: [0.8, 0.5],
+            curvature: 0.0,
         },
         model: None,
     };
@@ -8400,6 +8571,7 @@ fn a_fill_job_lets_go_for_a_removal_and_clears_it_after() {
             shape: Shape::Linear {
                 from: [0.2, 0.5],
                 to: [0.8, 0.5],
+                curvature: 0.0,
             },
             model: None,
         });
@@ -10641,6 +10813,39 @@ fn a_save_waits_for_its_develop_past_another_job() {
     rig.quiet();
 }
 
+/// A rig let go of right after the keeper says it kept the edit's
+/// pictures, while it is still busy writing the rest, leaves no folder
+/// behind: the rig stops the worker, its pool, and the keeping before
+/// the folder's removal, so nothing writes the folder again after it.
+#[test]
+fn a_rig_let_go_of_mid_keep_leaves_no_folder() {
+    let Some(ctx) = greycard_gpu::Context::own().ok() else {
+        skipped("a rig let go of mid keep");
+        return;
+    };
+    let rig = crate::testing::edited::rig("let-go");
+    rig.worker.set_context(ctx);
+    let dir = rig.dir.to_path_buf();
+    // Clarity: a develop of its own, whose pictures the keeper makes
+    // after the develop lands on the device.
+    let mut clearer = Edit::for_picture();
+    clearer.detail.clarity = 0.4;
+    rig.save(&clearer, 0);
+    rig.worker.send(crate::worker::Job::Develop {
+        edit: clearer,
+        generation: 2,
+        turn: 0,
+        of: None,
+    });
+    rig.kept();
+    drop(rig);
+    let asked = std::time::Instant::now();
+    while asked.elapsed() < std::time::Duration::from_secs(3) {
+        assert!(!dir.exists(), "the folder came back: {}", dir.display());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// Two sets on the worker back to back, the same file for each, under
 /// Skip and under Increment: the second sees the first's file on the
 /// disk, as it did a frame at a time, though that file was written on
@@ -10967,6 +11172,7 @@ fn the_worker_waits_for_the_windows_pictures_before_its_next_job() {
         shape: Shape::Linear {
             from: [0.2, 0.5],
             to: [0.8, 0.5],
+            curvature: 0.0,
         },
         model: None,
     });

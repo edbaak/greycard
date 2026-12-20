@@ -67,7 +67,7 @@ use self::decode::open;
 use self::develop::develop_job;
 use self::{
     base::{FrameKept, KeptMaskPicture, Stages, WorkerModels, spent, timed, window_steps},
-    decode::{lens_report, open_told, timed_open},
+    decode::{kept_open, lens_report, open_told, timed_open},
     develop::{Round, develop_aside, develop_round},
     engine::{left_out_of, left_out_words, run},
     export::{Written, export_open, export_other, seeded, walk_for_export},
@@ -89,7 +89,7 @@ pub use self::{
     prefetch::{DEEPEST, Depth, Heading, Neighbor, ReadFirst, RemoteFs, STREAK_FOR_ONE, Side},
     seen::Seen,
     shelf::FileNow,
-    thumbs::{file_stat, thumb_key, thumb_tag, thumbnail},
+    thumbs::{file_stat, thumb_key, thumb_tag, thumbnail, thumbnail_of_raw},
 };
 
 /// A developed picture for the viewport: half floats for it to

@@ -567,6 +567,8 @@ mod tests {
             paper: "p".into(),
             scene_stops: 0.0,
             print_stops: 0.0,
+            scan: false,
+            filter: Default::default(),
             halation: true,
             grain: true,
             size: None,

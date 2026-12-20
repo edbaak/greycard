@@ -266,6 +266,11 @@ drag of a slider is one step however long you hold it still along the
 way: nothing is recorded while you hold it, and the step comes a
 moment after you let it go.
 
+A step is one control. Move the Exposure and then the Shadows and
+that is two steps, however quickly you go from one to the other. Keep
+moving one slider, by pressing **+** or **-** or turning the wheel, and
+it stays one step at its last value until you pause for a moment.
+
 Each step is named for what it did:
 
 | A step from | Reads like |
@@ -312,7 +317,7 @@ balance on".
   frame. Press Y or \\ to leave it; it also goes off when you crop,
   place or paint a mask, retouch, pick with a dropper, or leave
   Develop.
-- **Reset to Original**, in the section's head while the edit is not
+- **Reset to original**, in the section's head while the edit is not
   the Original, puts the edit back there as one step, "Reset to
   Original", which Ctrl+Z takes back. It is there with the section
   folded too.
@@ -536,13 +541,13 @@ menu. On a Mac, Control+click does the same.
   frames (greyed until you have copied something)
 - **Sync 4 frames to** the frame on screen, with more than one frame
   selected
-- **Reset to Original**, every selected frame's edit back to the
+- **Reset to original**, every selected frame's edit back to the
   Original, one step on each (see [History](#history))
 - **New version** and **New version from the original**, and on a
   version **Rename version...**, **Swap with the original** and
   **Delete version...**; **Compare versions** on a frame that has
   versions (see [Versions of a frame](#versions-of-a-frame))
-- **Lightbox**, or **Leave lightbox** (see
+- **Lightbox**, or **Close lightbox** (see
   [the lightbox](culling.md#the-lightbox))
 - **Rating**, **Pick**, **Reject**, **Unflag**, **Label**
 - **Clear history**, greyed unless the history has a step between the

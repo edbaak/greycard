@@ -358,6 +358,23 @@ export struct FilterChip {
     code: int,
 }
 
+/// One frame on the Geotag from GPX sheet: its name, its capture time,
+/// what a geotag would do to it, in words, and whether it is left as it
+/// is, off the track or with no time to match by; whether Geotag writes
+/// its position (`will`), and whether it was left out by hand (`left`):
+/// a click on the line of either turns it to the other; and whether
+/// Geotag moves a position it had further than a street's width
+/// (`far`), its line in red.
+export struct GeotagRow {
+    name: string,
+    time: string,
+    said: string,
+    off: bool,
+    will: bool,
+    left: bool,
+    far: bool,
+}
+
 /// Single item in the filmstrip filter pill summary.
 /// `kind` is "pick", "unflagged", "reject", "stars" (`value`+), "stars-exact",
 /// "no-label", "label" (label code in `value`), "text", "facets", "dot", or "more".
@@ -366,10 +383,13 @@ export struct FilterMark {
     value: int,
 }
 
-/// A keyword on the selection, in the METADATA section: the word, and
+/// A keyword on the selection, in the METADATA section: the word as
+/// the meta keeps it (what taking it off or spreading it sends), the
+/// word as it is shown (`meta::shown`, a `\/` read as a slash), and
 /// whether every frame chosen carries it (one on only some is dimmed).
 export struct KeywordChip {
     word: string,
+    shown: string,
     all: bool,
 }
 

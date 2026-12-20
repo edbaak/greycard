@@ -5,6 +5,7 @@
 //! which the core's tests run too.
 
 pub mod dcp;
+pub mod exports;
 pub mod heif;
 pub mod own_render;
 pub mod panorama;
@@ -20,6 +21,7 @@ pub mod raf;
 /// closed (declare it before them, or close them first). A test that
 /// fails keeps its folder, named on stderr, for a look afterward.
 #[derive(Debug)]
+#[must_use = "the folder is removed when the guard drops"]
 pub struct Scratch(std::path::PathBuf);
 
 impl Scratch {

@@ -113,6 +113,11 @@ pub struct DevelopSettings {
     /// `None` leaves the map off, as it is by default. A frame with no
     /// map has nothing to apply.
     pub gain_table: Option<f32>,
+    /// Whether a DNG's own `GainMap` opcodes (`OpcodeList2` and
+    /// `OpcodeList3`), its correction of the lens's shading, are
+    /// applied. On by default; off leaves the vignetting as shot. The
+    /// file's other opcodes run either way.
+    pub file_shading: bool,
 }
 
 // The editor's thumbnail of a raw with no preview is a develop under
@@ -136,6 +141,7 @@ impl Default for DevelopSettings {
             orientation: None,
             clip_codes: false,
             gain_table: None,
+            file_shading: true,
         }
     }
 }
@@ -231,13 +237,23 @@ pub enum DemosaicMethod {
     /// about half the time of three. See [`xtrans`].
     Markesteijn1,
     /// Markesteijn's X-Trans demosaic in three passes and eight
-    /// directions, the X-Trans default: the sharper. See [`xtrans`].
+    /// directions: the sharper. See [`xtrans`].
     Markesteijn3,
+    /// Markesteijn's three passes where there is detail, bilinear where
+    /// there is only noise, the X-Trans default: the colored strokes
+    /// Markesteijn draws in flat noise gone, its edges kept. See
+    /// [`dual::demosaic_markesteijn_bilinear`].
+    Markesteijn3Bilinear,
     /// Dragan Bojovic's Mimizan, X-Trans only: luminance and color
     /// separated by their carriers under a prior searched on the frame
     /// itself, not interpolated. Many times the time of Markesteijn.
     /// See [`mimizan`].
     Mimizan,
+    /// Mimizan where there is detail and three quarters bilinear where
+    /// there is only noise, by the X-Trans blend's mask: Mimizan's
+    /// detail, with flat noise even and less colored than the
+    /// default's. Mimizan's time. See [`dual::blend_mimizan_bilinear`].
+    MimizanBilinear,
 }
 
 impl DemosaicMethod {
@@ -250,7 +266,9 @@ impl DemosaicMethod {
         DemosaicMethod::AmazeVng4,
         DemosaicMethod::Markesteijn1,
         DemosaicMethod::Markesteijn3,
+        DemosaicMethod::Markesteijn3Bilinear,
         DemosaicMethod::Mimizan,
+        DemosaicMethod::MimizanBilinear,
     ];
 
     /// A Bayer mosaic's methods, the default first.
@@ -265,8 +283,10 @@ impl DemosaicMethod {
 
     /// An X-Trans mosaic's methods, the default first.
     const XTRANS: &[DemosaicMethod] = &[
+        DemosaicMethod::Markesteijn3Bilinear,
         DemosaicMethod::Markesteijn3,
         DemosaicMethod::Markesteijn1,
+        DemosaicMethod::MimizanBilinear,
         DemosaicMethod::Mimizan,
         DemosaicMethod::Bilinear,
     ];
@@ -292,7 +312,8 @@ impl DemosaicMethod {
     }
 
     /// The method a `mosaic` takes when nothing else is asked:
-    /// AMaZE+VNG4 on Bayer, Markesteijn's three passes on X-Trans.
+    /// AMaZE+VNG4 on Bayer, Markesteijn's three passes blended with
+    /// bilinear on X-Trans.
     pub fn default_for_kind(mosaic: Mosaic) -> DemosaicMethod {
         Self::for_kind(mosaic).first().copied().unwrap_or_default()
     }
@@ -334,7 +355,13 @@ impl DemosaicMethod {
 
     /// Whether this blends two demosaics by contrast (see [`dual`]).
     pub fn is_dual(self) -> bool {
-        matches!(self, DemosaicMethod::RcdVng4 | DemosaicMethod::AmazeVng4)
+        matches!(
+            self,
+            DemosaicMethod::RcdVng4
+                | DemosaicMethod::AmazeVng4
+                | DemosaicMethod::Markesteijn3Bilinear
+                | DemosaicMethod::MimizanBilinear
+        )
     }
 
     pub fn name(self) -> &'static str {
@@ -347,7 +374,9 @@ impl DemosaicMethod {
             DemosaicMethod::AmazeVng4 => "amaze-vng4",
             DemosaicMethod::Markesteijn1 => "markesteijn-1",
             DemosaicMethod::Markesteijn3 => "markesteijn-3",
+            DemosaicMethod::Markesteijn3Bilinear => "markesteijn-3-bilinear",
             DemosaicMethod::Mimizan => "mimizan",
+            DemosaicMethod::MimizanBilinear => "mimizan-bilinear",
         }
     }
 }
@@ -436,7 +465,8 @@ pub fn demosaic_cfa_balanced(
 }
 
 /// [`demosaic_cfa_balanced`], asking `give_way` part way through a
-/// method slow enough to stop there, [`DemosaicMethod::Mimizan`] alone:
+/// method slow enough to stop there, [`DemosaicMethod::Mimizan`] and
+/// [`DemosaicMethod::MimizanBilinear`] alone:
 /// None when it said yes. The others run through and never ask.
 #[allow(clippy::too_many_arguments)]
 fn demosaic_cfa_until(
@@ -491,11 +521,25 @@ fn demosaic_cfa_until(
             pattern,
             xtrans::Passes::Three,
         )),
+        DemosaicMethod::Markesteijn3Bilinear => {
+            dual::demosaic_markesteijn_bilinear(samples, width, height, pattern, contrast)
+                .map(|(rgb, stats)| (rgb, Some(stats)))
+        }
         DemosaicMethod::Mimizan => {
             return mimizan::demosaic_mimizan_until(
                 samples, width, height, pattern, gains, give_way,
             )
             .map(|rgb| rgb.map(|rgb| (rgb, None)));
+        }
+        DemosaicMethod::MimizanBilinear => {
+            let Some(mut rgb) =
+                mimizan::demosaic_mimizan_until(samples, width, height, pattern, gains, give_way)?
+            else {
+                return Ok(None);
+            };
+            let stats =
+                dual::blend_mimizan_bilinear(&mut rgb, samples, width, height, pattern, contrast)?;
+            Ok((rgb, Some(stats)))
         }
     }
     .map(Some)
@@ -571,6 +615,9 @@ pub struct Prepared {
     /// reconstruction's clips and the cut after it are this many times
     /// the gains.
     pub headroom: f32,
+    /// Whether the samples were cut at the ceiling after the gains:
+    /// every prepare but [`prepare_unclipped`]'s.
+    pub clipped: bool,
     /// The mosaic the chromatic aberration correction is measured on,
     /// when it is not `samples`: the frame as it develops without its
     /// headroom, kept from the prepare until the correction lets it go
@@ -585,6 +632,10 @@ pub struct Prepared {
     /// The demosaic the frame takes: the settings' resolved for its
     /// mosaic ([`resolve_settings`]).
     pub demosaic: DemosaicMethod,
+    /// The dual demosaic's threshold as the settings set it, which
+    /// [`Prepared::denoise_options`] reads: a fixed one moves the share
+    /// of the noise the demosaic keeps.
+    pub dual_contrast: dual::DualContrast,
     /// The orientation the move into the working space shows the frame
     /// in: the settings' or the file's own tag.
     pub orientation: Orientation,
@@ -636,6 +687,47 @@ impl Prepared {
     /// gains, transformed for them. `None` when it was not measured.
     pub fn noise_model(&self) -> Option<noise::NoiseModel> {
         self.noise.map(|e| e.model.after_gains(self.gains))
+    }
+
+    /// The limit the file's gain maps hold each camera channel to
+    /// ([`apply_dng_warps`]): the cut's level when the samples were
+    /// cut, else each channel's own balanced clip, its gain, as
+    /// [`demosaic`] holds them. Under the largest gain alone, a channel
+    /// that saturated below it would not be held, and a map's gain
+    /// under one would take it off its clip.
+    pub fn warp_limit(&self) -> [f32; 3] {
+        if self.clipped {
+            [self.ceiling * self.headroom; 3]
+        } else {
+            self.gains
+        }
+    }
+
+    /// `options` for the profiled denoise of this frame's demosaic: the
+    /// share of the noise its pixels keep ([`denoise::kept_variance`]),
+    /// all of it on a monochrome sensor or a frame with no mosaic.
+    pub fn denoise_options(&self, options: &denoise::DenoiseOptions) -> denoise::DenoiseOptions {
+        options.with_kept(kept_for(
+            self.pattern.as_ref(),
+            self.demosaic,
+            self.dual_contrast,
+            self.monochrome,
+        ))
+    }
+}
+
+/// The share of the noise model's variance a pixel keeps after
+/// `method` demosaics `pattern` at the dual threshold `contrast`: all
+/// of it with no mosaic or on a monochrome sensor.
+fn kept_for(
+    pattern: Option<&CfaPattern>,
+    method: DemosaicMethod,
+    contrast: dual::DualContrast,
+    monochrome: bool,
+) -> [f32; 3] {
+    match pattern {
+        Some(pattern) if !monochrome => denoise::kept_variance(pattern, method, contrast),
+        _ => [1.0; 3],
     }
 }
 
@@ -750,6 +842,7 @@ fn prepare_inner(
         measure_noise || wants_noise(settings),
         settings.hot_pixels,
         headroom,
+        settings.file_shading,
         &mut laps,
     )?;
 
@@ -869,6 +962,7 @@ fn prepare_inner(
         noise,
         ceiling,
         headroom,
+        clipped: clip,
         ca_reference,
         highlights: stats,
         segments: segment_stats,
@@ -876,6 +970,7 @@ fn prepare_inner(
         hot_pixels,
         sharpen_radius,
         demosaic: settings.demosaic,
+        dual_contrast: settings.dual_contrast,
         orientation: settings.orientation.unwrap_or(frame.orientation),
         monochrome: frame.layout == SensorLayout::Monochrome,
         clip_codes,
@@ -1079,7 +1174,7 @@ pub fn demosaic_prepared_until(
             width,
             height,
             &model,
-            options,
+            &prepared.denoise_options(options),
             prepared.monochrome,
         )?),
         _ => None,
@@ -1103,7 +1198,15 @@ pub fn finish(
     settings: &DevelopSettings,
 ) -> Result<Developed> {
     let mut image = WorkingImage::from_data(prepared.width, prepared.height, rgb)?;
-    apply_matrix(&mut image.data, prepared.white_balance.matrix_f32());
+    // The matrix waits for the first stage that reads the working
+    // space; when none does, it goes in with the turn, one pass for
+    // both ([`orient_matrixed`]).
+    let mut matrix = Some(prepared.white_balance.matrix_f32());
+    let mut into_working = |image: &mut WorkingImage| {
+        if let Some(cols) = matrix.take() {
+            apply_matrix(&mut image.data, cols);
+        }
+    };
     // The profile's map, straight after the matrix it is defined
     // against, and before anything that moves a pixel: this is the
     // last of the camera's own color. A map that does nothing is not
@@ -1112,12 +1215,15 @@ pub fn finish(
         && let Some(map) = profile.map_at_cct(prepared.white_balance.temp_tint.cct)?
         && !map.is_identity()
     {
-        profile::MapStage::new(map)?.apply(&mut image);
+        let stage = profile::MapStage::new(map)?;
+        into_working(&mut image);
+        stage.apply(&mut image);
     }
     // The file's gain table map, where DNG puts it: after the profile's
     // map and before its look table, and before the turn, while the
     // picture is still the image the map is over.
     if let (Some(stops), Some(at)) = (settings.gain_table, &prepared.gain_table) {
+        into_working(&mut image);
         gain_table::apply(&mut image, at, stops);
     }
     // Then its look table, where DNG puts it: after the map and before
@@ -1130,9 +1236,14 @@ pub fn finish(
         && !look.is_identity()
     {
         let stops = settings.look_baseline + profile.baseline_exposure_offset.unwrap_or(0.0);
-        profile::MapStage::look((**look).clone(), stops)?.apply(&mut image);
+        let stage = profile::MapStage::look((**look).clone(), stops)?;
+        into_working(&mut image);
+        stage.apply(&mut image);
     }
-    let image = orient(image, prepared.orientation);
+    let image = match matrix {
+        Some(cols) => orient_matrixed(image, prepared.orientation, cols),
+        None => orient(image, prepared.orientation),
+    };
     let clip_level = prepared.ceiling * CLIP_FRACTION;
     Ok(Developed {
         image,
@@ -1166,24 +1277,41 @@ pub fn develop_with(
 ) -> Result<Developed> {
     let prepared = prepare_with(frame, settings, false, ca)?;
     let (mut rgb, dual, denoise) = demosaic_prepared(&prepared, settings)?;
-    apply_dng_warps(frame, &mut rgb, prepared.width, prepared.height, 1);
+    let limit = prepared.warp_limit();
+    apply_dng_warps(
+        frame,
+        &mut rgb,
+        (prepared.width, prepared.height),
+        1,
+        limit,
+        settings.file_shading,
+    );
     finish(prepared, rgb, dual, denoise, settings)
 }
 
-/// The frame's DNG warps on its demosaiced camera RGB, binned by `bin`:
-/// the lens's distortion as the file corrects it, on the camera's own
-/// geometry, before the move into the working space turns it.
+/// The frame's `OpcodeList3` corrections (gain maps and warps) on its
+/// demosaiced camera RGB, binned by `bin`: the lens's shading and
+/// distortion as the file corrects them, in file order, on the camera's
+/// own geometry, before the move into the working space turns it.
+/// `limit` caps gain map outputs per camera channel so clipped samples
+/// stay clipped and neutral. Without `shading` the gain maps are left
+/// out ([`DevelopSettings::file_shading`]) and the warps run alone.
 pub fn apply_dng_warps(
     frame: &RawFrame,
     rgb: &mut Vec<f32>,
-    width: usize,
-    height: usize,
+    (width, height): (usize, usize),
     bin: usize,
+    limit: [f32; 3],
+    shading: bool,
 ) {
     if let Some(area) = warp::area_of(frame) {
-        let at = warp::WarpPlacement::binned(area, bin);
-        warp::apply_warps(rgb, width, height, at, &frame.dng.warps);
-        log::debug!("DNG warps: {} applied", frame.dng.warps.len());
+        let ops = warp::post_ops_of(frame);
+        let ops = warp::shaded(&ops, shading);
+        warp::apply_post_ops(rgb, width, height, area, bin, limit, &ops);
+        log::debug!(
+            "DNG OpcodeList3: {} opcode(s) applied",
+            frame.dng.post.len()
+        );
     }
 }
 
@@ -1212,6 +1340,7 @@ pub fn demosaic(frame: &RawFrame, settings: &DevelopSettings) -> Result<Demosaic
         wants_noise(settings),
         settings.hot_pixels,
         1.0,
+        settings.file_shading,
         &mut Laps::start(),
     )?;
     let mut rgb = match &pattern {
@@ -1235,12 +1364,24 @@ pub fn demosaic(frame: &RawFrame, settings: &DevelopSettings) -> Result<Demosaic
             width,
             height,
             &estimate.model.after_gains(gains),
-            options,
+            &options.with_kept(kept_for(
+                pattern.as_ref(),
+                settings.demosaic,
+                settings.dual_contrast,
+                frame.layout == SensorLayout::Monochrome,
+            )),
             frame.layout == SensorLayout::Monochrome,
         )?;
     }
     // A linear DNG carries no opcode list: the lens's warp goes in.
-    apply_dng_warps(frame, &mut rgb, width, height, 1);
+    apply_dng_warps(
+        frame,
+        &mut rgb,
+        (width, height),
+        1,
+        gains,
+        settings.file_shading,
+    );
     apply_gains_rgb(&mut rgb, gains.map(|g| 1.0 / g));
     rgb.par_iter_mut().for_each(|s| *s = s.clamp(0.0, 1.0));
 
@@ -1352,6 +1493,7 @@ fn balanced_samples(
     estimate_noise: bool,
     hot_pixels: Option<hotpixels::HotPixelOptions>,
     top: f32,
+    shading: bool,
     laps: &mut Laps,
 ) -> Result<BalancedSamples> {
     let normalized = normalize_levels_to(frame, top);
@@ -1363,7 +1505,7 @@ fn balanced_samples(
     // A DNG's first two opcode lists go on the linear samples before
     // anything reads them, as the specification runs them: the noise
     // measured and every pass after see the mosaic the file meant.
-    apply_dng_mosaic(frame, &mut samples, width, height, crop);
+    apply_dng_mosaic(frame, &mut samples, (width, height), crop, shading);
     laps.lap("DNG opcodes");
 
     let mut noise = None;
@@ -1495,13 +1637,14 @@ fn take_repairs(samples: &mut [f32], cut: &[f32]) {
 /// The frame's DNG opcodes of its first two lists on its cropped,
 /// normalized samples, in their order. A crop that reaches outside the
 /// area the second list is measured in (which no camera writes) leaves
-/// that list undone, said in the log.
+/// that list undone, said in the log. Without `shading` its gain maps
+/// are left out ([`DevelopSettings::file_shading`]).
 fn apply_dng_mosaic(
     frame: &RawFrame,
     samples: &mut [f32],
-    width: usize,
-    height: usize,
+    (width, height): (usize, usize),
     crop: Rect,
+    shading: bool,
 ) {
     if frame.dng.mosaic.is_empty() {
         return;
@@ -1525,7 +1668,7 @@ fn apply_dng_mosaic(
     let (mut maps, mut held, mut curves, mut moved, mut made) = (0, 0, 0, 0, 0);
     for op in &frame.dng.mosaic {
         match op {
-            MosaicOp::GainMap(map) if inside => {
+            MosaicOp::GainMap(map) if inside && shading => {
                 held += gain_map::apply_gain_maps(
                     samples,
                     width,
@@ -1882,8 +2025,39 @@ pub fn apply_matrix(rgb: &mut [f32], cols: [[f32; 3]; 3]) {
     });
 }
 
+/// One pixel through [`apply_matrix`]'s matrix, the same sums in the
+/// same order.
+#[inline]
+fn matrix_pixel(cols: [[f32; 3]; 3], [r, g, b]: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|ch| cols[0][ch] * r + cols[1][ch] * g + cols[2][ch] * b)
+}
+
 /// Rotate or flip an image into display orientation.
 pub fn orient(image: WorkingImage, orientation: Orientation) -> WorkingImage {
+    orient_through(image, orientation, |px| px)
+}
+
+/// [`apply_matrix`] then [`orient`], in one pass when there is a turn:
+/// the matrix is the pixel's alone, so it goes in as the turn copies.
+fn orient_matrixed(
+    mut image: WorkingImage,
+    orientation: Orientation,
+    cols: [[f32; 3]; 3],
+) -> WorkingImage {
+    if orientation == Orientation::Normal {
+        apply_matrix(&mut image.data, cols);
+        return image;
+    }
+    orient_through(image, orientation, |px| matrix_pixel(cols, px))
+}
+
+/// [`orient`] with each pixel taken through `f` on its way; `f` is not
+/// run when there is no turn.
+fn orient_through(
+    image: WorkingImage,
+    orientation: Orientation,
+    f: impl Fn([f32; 3]) -> [f32; 3] + Sync,
+) -> WorkingImage {
     if orientation == Orientation::Normal {
         return image;
     }
@@ -1914,10 +2088,10 @@ pub fn orient(image: WorkingImage, orientation: Orientation) -> WorkingImage {
         .par_chunks_mut(ow * 3)
         .enumerate()
         .for_each(|(oy, row)| {
-            for ox in 0..ow {
+            for (ox, px) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
                 let (sx, sy) = source(ox, oy);
-                let src = &image.data[(sy * w + sx) * 3..(sy * w + sx) * 3 + 3];
-                row[ox * 3..ox * 3 + 3].copy_from_slice(src);
+                let at = (sy * w + sx) * 3;
+                *px = f([image.data[at], image.data[at + 1], image.data[at + 2]]);
             }
         });
     out
@@ -2305,6 +2479,240 @@ pub(crate) mod tests {
         assert!(plain.image.data.iter().any(|v| *v > 0.1));
     }
 
+    /// With the file's shading off (Vignetting Off) a DNG's gain maps,
+    /// in either list, are left out and nothing else is: the frame
+    /// develops, demosaics, and develops reduced to the bit as the same
+    /// file with no map, its warp still run.
+    #[test]
+    fn a_dngs_shading_off_is_the_file_without_its_maps() {
+        use crate::opcodes::{MosaicOp, PostOp, Warp, WarpPlane};
+        let mut plain = flat_frame();
+        if let Samples::U16(s) = &mut plain.samples {
+            for v in s.iter_mut() {
+                *v = 100 + (*v - 100) / 2;
+            }
+        }
+        let mut lens = WarpPlane::identity();
+        lens.radial[2] = 0.03;
+        plain.dng.post = vec![PostOp::Warp(Warp {
+            planes: vec![lens],
+            center_x: 0.5,
+            center_y: 0.5,
+            reciprocal: false,
+        })];
+        let mut mapped = plain.clone();
+        mapped.dng.mosaic = vec![MosaicOp::GainMap(crate::opcodes::even_map(
+            4,
+            4,
+            2,
+            2,
+            |x, y| 0.6 + 0.1 * (x + y) as f32,
+        ))];
+        let mut post = crate::opcodes::even_map(4, 4, 2, 2, |x, _| 0.7 + 0.2 * x as f32);
+        post.planes = 3;
+        mapped.dng.post.insert(0, PostOp::GainMap(post));
+        let on = DevelopSettings {
+            hot_pixels: None,
+            chromatic_aberration: None,
+            ..Default::default()
+        };
+        let off = DevelopSettings {
+            file_shading: false,
+            ..on.clone()
+        };
+        let bits = |v: &[f32]| v.iter().map(|s| s.to_bits()).collect::<Vec<_>>();
+        let develop_of = |f: &RawFrame, s: &DevelopSettings| develop(f, s).unwrap().image.data;
+        assert_eq!(
+            bits(&develop_of(&mapped, &off)),
+            bits(&develop_of(&plain, &on))
+        );
+        assert_ne!(
+            bits(&develop_of(&mapped, &on)),
+            bits(&develop_of(&plain, &on)),
+            "the maps act when on"
+        );
+        let demosaic_of = |f: &RawFrame, s: &DevelopSettings| demosaic(f, s).unwrap().image.data;
+        assert_eq!(
+            bits(&demosaic_of(&mapped, &off)),
+            bits(&demosaic_of(&plain, &on))
+        );
+        let reduced_of = |f: &RawFrame, s: &DevelopSettings| {
+            reduced::develop_reduced_by(f, s, None, 2)
+                .unwrap()
+                .developed
+                .image
+                .data
+        };
+        assert_eq!(
+            bits(&reduced_of(&mapped, &off)),
+            bits(&reduced_of(&plain, &on))
+        );
+        // The plain file has nothing for the switch to leave.
+        assert_eq!(
+            bits(&develop_of(&plain, &off)),
+            bits(&develop_of(&plain, &on))
+        );
+    }
+
+    /// `develop` applies `OpcodeList3` gain maps after demosaicing and
+    /// clamps each channel at the develop's ceiling so a blown corner
+    /// stays neutral even when the map's per-channel gains differ.
+    #[test]
+    fn a_dngs_post_gain_maps_go_on_the_develop() {
+        let settings = DevelopSettings {
+            highlights: HighlightMode::Clip,
+            hot_pixels: None,
+            chromatic_aberration: None,
+            ..Default::default()
+        };
+        // The flat frame at half its level: every sample under the
+        // white, since a clipped one is held at it (below).
+        let mut frame = flat_frame();
+        if let Samples::U16(s) = &mut frame.samples {
+            for v in s.iter_mut() {
+                *v = 100 + (*v - 100) / 2;
+            }
+        }
+        let plain = develop(&frame, &settings).unwrap();
+        let mut half = crate::opcodes::even_map(4, 4, 2, 2, |_, _| 0.5);
+        half.planes = 3;
+        frame.dng.post = vec![crate::opcodes::PostOp::GainMap(half)];
+        let halved = develop(&frame, &settings).unwrap();
+        for (a, b) in plain.image.data.iter().zip(&halved.image.data) {
+            assert!(close(*a * 0.5, *b), "{a} halved is not {b}");
+        }
+        assert!(plain.image.data.iter().any(|v| *v > 0.1));
+
+        // 24x24 frame: left half (x < 12) unclipped 0.5 grey, right half (x >= 12) blown white.
+        let pattern = CfaPattern::rggb();
+        let (w, h) = (24, 24);
+        let mut samples = Vec::with_capacity(w * h);
+        for y in 0..h {
+            for x in 0..w {
+                samples.push(if x >= 12 {
+                    1100u16
+                } else {
+                    match pattern.color_at(y, x) {
+                        CfaColor::Red => 350,
+                        CfaColor::Green => 600,
+                        CfaColor::Blue => 225,
+                        CfaColor::Other(_) => unreachable!(),
+                    }
+                });
+            }
+        }
+        let mut map = crate::opcodes::even_map(w as u32, h as u32, 1, 1, |_, _| 1.0);
+        map.plane = 0;
+        map.planes = 3;
+        map.map_planes = 3;
+        map.gains = vec![1.8, 1.4, 2.0];
+        let mut blown = flat_frame();
+        blown.width = w;
+        blown.height = h;
+        blown.samples = Samples::U16(samples);
+        blown.dng.post = vec![crate::opcodes::PostOp::GainMap(map)];
+
+        let px = |dev: &Developed, x: usize, y: usize| -> [f32; 3] {
+            let i = (y * w + x) * 3;
+            [
+                dev.image.data[i],
+                dev.image.data[i + 1],
+                dev.image.data[i + 2],
+            ]
+        };
+
+        for (mode, expected_clip) in [
+            (HighlightMode::Clip, 1.0f32),
+            (HighlightMode::InpaintOpposed, 4.0f32),
+        ] {
+            let dev = develop(
+                &blown,
+                &DevelopSettings {
+                    highlights: mode,
+                    hot_pixels: None,
+                    chromatic_aberration: None,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut expected_unclipped = vec![0.5 * 1.8, 0.5 * 1.4, 0.5 * 2.0];
+            apply_matrix(&mut expected_unclipped, dev.white_balance.matrix_f32());
+            let unclipped = px(&dev, 4, 12);
+            assert!(
+                close(unclipped[0], expected_unclipped[0])
+                    && close(unclipped[1], expected_unclipped[1])
+                    && close(unclipped[2], expected_unclipped[2]),
+                "{mode:?} unclipped {unclipped:?} != {expected_unclipped:?}"
+            );
+            let corner = px(&dev, 23, 23);
+            assert!(
+                close(corner[0], expected_clip)
+                    && close(corner[1], expected_clip)
+                    && close(corner[2], expected_clip),
+                "{mode:?} corner {corner:?} != {expected_clip}"
+            );
+        }
+
+        // Gains under one hold a blown corner at its clip too, where
+        // they still darken the grey beside it.
+        let Some(crate::opcodes::PostOp::GainMap(map)) = blown.dng.post.first_mut() else {
+            unreachable!()
+        };
+        map.gains = vec![0.8, 0.9, 0.95];
+        let dev = develop(&blown, &settings).unwrap();
+        let mut expected_unclipped = vec![0.5 * 0.8, 0.5 * 0.9, 0.5 * 0.95];
+        apply_matrix(&mut expected_unclipped, dev.white_balance.matrix_f32());
+        let unclipped = px(&dev, 4, 12);
+        assert!(
+            (0..3).all(|c| close(unclipped[c], expected_unclipped[c])),
+            "unclipped {unclipped:?} != {expected_unclipped:?}"
+        );
+        let corner = px(&dev, 23, 23);
+        assert!(corner.iter().all(|v| close(*v, 1.0)), "corner {corner:?}");
+    }
+
+    /// A merge's prepare is unclipped: its ceiling is the largest gain,
+    /// where each channel clips at its own. The file's gain maps hold
+    /// each channel at its own clip, as [`demosaic`] does, so a sample
+    /// the sensor saturated stays at its clip under a gain below one;
+    /// held at the largest gain, it would fall under its clip and read
+    /// as unclipped. A clipped prepare holds all three at its cut.
+    #[test]
+    fn an_unclipped_prepare_holds_each_channel_at_its_own_clip() {
+        let settings = DevelopSettings {
+            highlights: HighlightMode::Clip,
+            hot_pixels: None,
+            chromatic_aberration: None,
+            ..Default::default()
+        };
+        let mut frame = flat_frame();
+        let mut map = crate::opcodes::even_map(4, 4, 1, 1, |_, _| 0.8);
+        map.planes = 3;
+        frame.dng.post = vec![crate::opcodes::PostOp::GainMap(map)];
+        let prepared = prepare_unclipped(&frame, &settings, false).unwrap();
+        assert!(!prepared.clipped);
+        assert_eq!(prepared.gains, [2.0, 1.0, 4.0]);
+        assert_eq!(prepared.ceiling, 4.0);
+        assert_eq!(prepared.warp_limit(), prepared.gains);
+        // Each channel saturated at its balanced clip, then a grey
+        // under every clip.
+        let mut rgb = vec![2.0, 1.0, 4.0, 0.5, 0.5, 0.5];
+        apply_dng_warps(&frame, &mut rgb, (2, 1), 1, prepared.warp_limit(), true);
+        assert_eq!(&rgb[..3], &[2.0, 1.0, 4.0], "the clips are held");
+        assert!(rgb[3..].iter().all(|v| close(*v, 0.4)), "{rgb:?}");
+        // The largest gain alone as the limit lets red and green fall.
+        let mut loose = vec![2.0, 1.0, 4.0];
+        apply_dng_warps(&frame, &mut loose, (1, 1), 1, [prepared.ceiling; 3], true);
+        assert!(loose[0] < 2.0 && loose[1] < 1.0, "{loose:?}");
+
+        let clipped = prepare(&frame, &settings, false).unwrap();
+        assert!(clipped.clipped);
+        assert_eq!(
+            clipped.warp_limit(),
+            [clipped.ceiling * clipped.headroom; 3]
+        );
+    }
+
     /// A DNG's sample maps go on the linear samples: a polynomial of
     /// half the sample develops as the frame at half its gain.
     #[test]
@@ -2608,6 +3016,27 @@ pub(crate) mod tests {
         let cols = [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
         apply_matrix(&mut rgb, cols);
         assert_eq!(rgb, vec![0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+    }
+
+    /// The matrix taken in with the turn is the matrix and then the
+    /// turn, to the bit, for every tag.
+    #[test]
+    fn the_matrix_with_the_turn_is_the_matrix_then_the_turn() {
+        let data: Vec<f32> = (0..3 * 5 * 3).map(|i| (i as f32 * 0.37).sin()).collect();
+        let img = WorkingImage::from_data(5, 3, data).unwrap();
+        let cols = [[0.9, 0.1, -0.05], [0.2, 1.1, 0.03], [-0.1, -0.2, 1.3]];
+        for tag in (1..=8u16).map(|c| Orientation::from_exif(c).unwrap()) {
+            let mut matrixed = img.clone();
+            apply_matrix(&mut matrixed.data, cols);
+            let apart = orient(matrixed, tag);
+            let together = orient_matrixed(img.clone(), tag, cols);
+            assert_eq!(
+                (together.width, together.height),
+                (apart.width, apart.height),
+                "{tag:?}"
+            );
+            assert_eq!(together.data, apart.data, "{tag:?}");
+        }
     }
 
     #[test]
@@ -3190,13 +3619,15 @@ pub(crate) mod tests {
         );
         assert_eq!(
             DemosaicMethod::default_for(&xtrans),
-            DemosaicMethod::Markesteijn3
+            DemosaicMethod::Markesteijn3Bilinear
         );
         assert_eq!(
             DemosaicMethod::for_pattern(&xtrans),
             &[
+                DemosaicMethod::Markesteijn3Bilinear,
                 DemosaicMethod::Markesteijn3,
                 DemosaicMethod::Markesteijn1,
+                DemosaicMethod::MimizanBilinear,
                 DemosaicMethod::Mimizan,
                 DemosaicMethod::Bilinear
             ]
@@ -3223,16 +3654,73 @@ pub(crate) mod tests {
         let bayer = CfaPattern::rggb().shifted(1, 0);
         let xtrans = CfaPattern::xtrans();
         use DemosaicMethod::*;
-        assert_eq!(Amaze.for_mosaic(&xtrans), Markesteijn3);
-        assert_eq!(AmazeVng4.for_mosaic(&xtrans), Markesteijn3);
+        assert_eq!(Amaze.for_mosaic(&xtrans), Markesteijn3Bilinear);
+        assert_eq!(AmazeVng4.for_mosaic(&xtrans), Markesteijn3Bilinear);
+        assert_eq!(Markesteijn3.for_mosaic(&xtrans), Markesteijn3);
+        assert_eq!(Markesteijn3Bilinear.for_mosaic(&bayer), AmazeVng4);
         assert_eq!(Markesteijn1.for_mosaic(&bayer), AmazeVng4);
         assert_eq!(Markesteijn3.for_mosaic(&bayer), AmazeVng4);
         assert_eq!(Markesteijn1.for_mosaic(&xtrans), Markesteijn1);
         assert_eq!(Mimizan.for_mosaic(&xtrans), Mimizan);
         assert_eq!(Mimizan.for_mosaic(&bayer), AmazeVng4);
+        assert_eq!(MimizanBilinear.for_mosaic(&xtrans), MimizanBilinear);
+        assert_eq!(MimizanBilinear.for_mosaic(&bayer), AmazeVng4);
         assert_eq!(Rcd.for_mosaic(&bayer), Rcd);
         assert_eq!(Bilinear.for_mosaic(&xtrans), Bilinear);
         assert_eq!(Bilinear.for_mosaic(&bayer), Bilinear);
+    }
+
+    /// Mimizan blended with bilinear is Mimizan, then its blend, a floor
+    /// of Mimizan kept, to the bit, and reports it; asked to give way it
+    /// gives way, as Mimizan does.
+    #[test]
+    fn mimizan_bilinear_is_mimizan_then_the_blend() {
+        let (w, h) = (72, 60);
+        let pattern = CfaPattern::xtrans().shifted(2, 1);
+        let mut seed = 0x9E3779B97F4A7C15u64;
+        let samples: Vec<f32> = (0..w * h)
+            .map(|i| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let edge = if i % w < w / 2 { 0.15 } else { 0.5 };
+                edge + 0.02 * ((seed >> 40) as f32 / (1u64 << 24) as f32 - 0.5)
+            })
+            .collect();
+        let contrast = dual::DualContrast::Fixed(0.3);
+        let gains = Some([1.8, 1.0, 1.5]);
+        let (got, stats) = demosaic_cfa_balanced(
+            &samples,
+            w,
+            h,
+            &pattern,
+            DemosaicMethod::MimizanBilinear,
+            contrast,
+            gains,
+        )
+        .unwrap();
+        let mut want = mimizan::demosaic_mimizan(&samples, w, h, &pattern, gains).unwrap();
+        let blended =
+            dual::blend_mimizan_bilinear(&mut want, &samples, w, h, &pattern, contrast).unwrap();
+        assert!(
+            got.iter()
+                .zip(&want)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        assert_eq!(stats, Some(blended));
+        assert!(blended.flat_fraction > 0.0, "{blended:?}");
+        let gave_way = demosaic_cfa_until(
+            &samples,
+            w,
+            h,
+            &pattern,
+            DemosaicMethod::MimizanBilinear,
+            contrast,
+            gains,
+            &|| true,
+        )
+        .unwrap();
+        assert!(gave_way.is_none());
     }
 
     /// The demosaic itself refuses a method of the other mosaic, in
@@ -3324,9 +3812,10 @@ pub(crate) mod tests {
     }
 
     /// Every stage before the demosaic runs on X-Trans, the demosaic is
-    /// Markesteijn's or bilinear, and a flat grey comes out flat and
+    /// an X-Trans one or bilinear, and a flat grey comes out flat and
     /// grey whatever the method. The frame is flat and clean, so no
-    /// stage finds anything to do.
+    /// stage finds anything to do. Only a blend reports what it decided:
+    /// the default, and every Bayer method, which resolves to it.
     #[test]
     fn an_xtrans_frame_develops_under_every_method() {
         let frame = xtrans_frame();
@@ -3350,10 +3839,10 @@ pub(crate) mod tests {
                 "{method:?}: {:?}",
                 d.noise
             );
-            assert!(
-                d.denoise.is_some_and(|s| s.scales == 0) && d.dual.is_none(),
-                "{method:?}"
-            );
+            assert!(d.denoise.is_some_and(|s| s.scales == 0), "{method:?}");
+            let ran = d.demosaic.expect("a mosaic");
+            assert_eq!(ran, method.for_mosaic(&CfaPattern::xtrans()));
+            assert_eq!(d.dual.is_some(), ran.is_dual(), "{method:?}");
             let first = d.image.pixels().next().unwrap();
             for px in d.image.pixels() {
                 for c in 0..3 {

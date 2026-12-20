@@ -3750,11 +3750,14 @@ pub(crate) fn move_rejects(st: &mut State, app: &App, worker: &Worker) {
     let rejected: Vec<usize> = (0..st.files.len())
         .filter(|&i| to_move_out(st, i))
         .collect();
-    let moved = match cull::move_rejects_as(
+    let out: Vec<PathBuf> = rejected.iter().map(|&i| st.files[i].clone()).collect();
+    let marks = crate::delete::marks_of(st.views.index_reader.as_ref(), &out);
+    let moved = match cull::move_rejects_known(
         &st.files,
         &rejected,
         cull::Orphans::WriteOver,
         st.views.jpegs_apart,
+        marks.as_ref(),
     ) {
         Ok(m) => m,
         Err(e) => {
@@ -3842,7 +3845,7 @@ fn left_words(skipped: &[(usize, String)]) -> String {
     };
     tr!(
         "; {n} left where it was ({why})"
-            | "; {n} left where they were ({why}; the log has each)" % skipped.len(),
+            | "; {n} left where they were ({why}; see the log for each)" % skipped.len(),
         why = why
     )
 }
@@ -3948,11 +3951,13 @@ pub(crate) fn move_back(st: &mut State, app: &App, worker: &Worker) {
     }
     let frames = back_frames(st);
     if frames.is_empty() {
-        app.set_status(tr!("no frame chosen is in a rejects folder").into());
+        app.set_status(tr!("no frame selected is in a rejects folder").into());
         return;
     }
     crate::panel::saves::finish(st, None);
-    let moved = cull::move_back(&st.files, &frames, st.views.jpegs_apart);
+    let back: Vec<PathBuf> = frames.iter().map(|&i| st.files[i].clone()).collect();
+    let marks = crate::delete::marks_of(st.views.index_reader.as_ref(), &back);
+    let moved = cull::move_back_known(&st.files, &frames, st.views.jpegs_apart, marks.as_ref());
     for (i, why) in &moved.skipped {
         tracing::warn!("{} left where it is: {why}", file_name(&st.files[*i]));
     }
@@ -4040,7 +4045,13 @@ pub(crate) fn unreject(st: &mut State, i: usize) {
         Ok(Some(mut sidecar)) if sidecar.meta.flag == meta::Flag::Reject => {
             sidecar.meta.flag = meta::Flag::None;
             if st.window.xmp_sidecars
-                && let Err(e) = greycard_edit_io::xmp::save(&path, &sidecar.meta, None)
+                && let Err(e) = greycard_edit_io::xmp::save_dated(
+                    &path,
+                    &sidecar.meta,
+                    None,
+                    || None,
+                    sidecar.xmp.as_ref(),
+                )
             {
                 tracing::warn!("{}: xmp not written: {e}", file_name(&path));
             }
@@ -4310,6 +4321,7 @@ fn show_kind(filter: &filter::Filter, store: &FilterState) {
             .map(|k| crate::MenuOption {
                 key: k.into(),
                 label: filter::facet_chip_text(filter::Facet::Kind, k).into(),
+                head: false,
             })
             .collect();
         store.set_kind_formats(ModelRc::new(VecModel::from(formats)));

@@ -143,20 +143,28 @@ profile changes.
 
 | Choice | Use it when |
 |---|---|
-| **System** | on Linux and macOS, to use the profile your desktop has for the monitor; with several monitors, pick yours below |
+| **System** | to use the profile your system has for the monitor; with several monitors, pick yours below |
 | **sRGB** | your monitor is an ordinary sRGB screen |
 | **Adobe RGB**, **Display P3** | your monitor is set to emulate that space in its own menu |
 | **File** | you have an ICC profile for the monitor, from a calibrator or its maker; pick it with **Choose...** |
 
-On Windows, greycard cannot read the system's monitor profile yet,
-so **System** shows colors as sRGB. On a wide-gamut screen colors
-then look too saturated. Pick the monitor's ICC profile with **File**
-(Windows keeps them in `C:\Windows\System32\spool\drivers\color`),
-or one of the named spaces if the monitor is set to it.
+On Windows, **System** uses the profile set for the monitor in
+Windows' Color Management. When HDR or Auto color management is on,
+Windows converts the colors for the monitor itself, so greycard sends
+sRGB and lists no profile for that monitor.
 
 **Canvas** sets the color around the picture: black, one of three
 greys, or white. **F** gives the fitted picture a mat of it on every
 side.
+
+The keys reach the same choice without the panel, in the Loupe,
+Develop, Compare, and the lightbox: **Shift+L** steps to the next
+shade, round from black to white; **Ctrl+B** turns the canvas white
+to judge a picture meant for a white page or screen, and **Ctrl+B**
+again brings back the shade you had; **Ctrl+Shift+B** does the same
+with black. With no shade to go back to (white chosen in the panel,
+say), the key goes to mid grey. All three can be moved in
+**Settings › Keys**.
 
 The monitor choice is remembered. It changes only what you see; an
 export is never affected.

@@ -513,8 +513,8 @@ pub(crate) fn thumb_cache_words(shown: CacheShown) -> String {
         CacheShown::Known { usage, cap: 0, .. } => {
             let all = usage.total();
             tr!(
-                "Off. {n} picture from before, {mb} MB."
-                    | "Off. {n} pictures from before, {mb} MB." % all.entries,
+                "Off. {n} thumbnail from before, {mb} MB."
+                    | "Off. {n} thumbnails from before, {mb} MB." % all.entries,
                 mb = one(all.bytes)
             )
         }
@@ -1355,7 +1355,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             if let Err(e) = spawned {
                 tracing::warn!("sidecars move: {e}");
                 MOVING.store(false, std::sync::atomic::Ordering::SeqCst);
-                app.set_settings_note(tr!("The sidecars couldn't be moved; see the log.").into());
+                app.set_settings_note(tr!("The sidecars could not be moved; see the log.").into());
             }
         });
     }

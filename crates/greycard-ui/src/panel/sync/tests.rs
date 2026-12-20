@@ -888,9 +888,10 @@ fn a_sync_carries_the_exposure_s_zero_with_the_exposure() {
 
 /// The demosaic goes as the source frame runs it, and only to the
 /// frames of a mosaic that takes it: an X-Trans frame's stored
-/// Bayer choice, never picked there, travels as Markesteijn's three
-/// passes and is left off a Bayer frame; a Bayer frame's RCD is left
-/// off an X-Trans one.
+/// Bayer choice, never picked there, travels as the X-Trans default,
+/// stored as the edit's default so it holds no level, and is left off
+/// a Bayer frame; a Bayer frame's RCD is left off an X-Trans one; a
+/// method chosen goes by its name.
 #[test]
 fn a_demosaic_syncs_as_it_runs_and_only_to_its_own_mosaic() {
     use greycard_core::raw::Mosaic;
@@ -925,10 +926,7 @@ fn a_demosaic_syncs_as_it_runs_and_only_to_its_own_mosaic() {
     assert_eq!(synced.demosaic_left_off, [2]);
     {
         let st = state.borrow();
-        assert_eq!(
-            st.sidecars[1].current().demosaic,
-            greycard_edit::Demosaic::Markesteijn3
-        );
+        assert_eq!(st.sidecars[1].current().demosaic, Edit::default().demosaic);
         assert_eq!(st.sidecars[2].current().demosaic, Edit::default().demosaic);
         assert!(
             profile_left_off_words(&st, &synced)
@@ -971,6 +969,82 @@ fn a_demosaic_syncs_as_it_runs_and_only_to_its_own_mosaic() {
     assert!(demosaic_fits(&preset, Some(Mosaic::XTrans)));
     assert!(!demosaic_fits(&preset, Some(Mosaic::Bayer)));
     assert!(demosaic_fits(&preset, None));
+    drop(st);
+    // A method chosen on the source, not its mosaic's default, goes
+    // by its name.
+    for chosen in [
+        greycard_edit::Demosaic::Markesteijn3,
+        greycard_edit::Demosaic::MimizanBilinear,
+    ] {
+        // Away first, so leaving the source keeps no panel over the
+        // state recorded on it.
+        open_row(&mut state.borrow_mut(), &app, &worker, 2, false);
+        {
+            let mut e = state.borrow().sidecars[0].current().clone();
+            e.demosaic = chosen;
+            state.borrow_mut().sidecars[0].record(e);
+        }
+        open_row(&mut state.borrow_mut(), &app, &worker, 0, false);
+        state.borrow_mut().views.picked = vec![0, 1];
+        let synced = sync_selection(
+            &mut state.borrow_mut(),
+            &app,
+            &[Section::Demosaic],
+            &[],
+            mosaics,
+        );
+        assert!(synced.demosaic_left_off.is_empty());
+        assert_eq!(state.borrow().sidecars[1].current().demosaic, chosen);
+    }
+}
+
+/// A raw whose row shows Auto, the aberration measured, with the
+/// profile's switch off in an older edit: a sync and a paste of the
+/// aberration put a frame at Manual to Auto. From a raw with no mosaic
+/// the row shows Manual, and the frame keeps its own.
+#[test]
+fn an_auto_shown_for_a_measured_aberration_is_what_is_copied() {
+    use crate::panel::browser::OpenMosaic;
+    use greycard_core::raw::Mosaic;
+    use greycard_edit::LensMode;
+    let choice = Choice {
+        parts: vec![Part::LensChromaticAberration],
+        ..Choice::whole(&[])
+    };
+    for (mosaic, auto) in [
+        (OpenMosaic::Known(Mosaic::Bayer), true),
+        (OpenMosaic::Known(Mosaic::XTrans), true),
+        (OpenMosaic::NotMosaic, false),
+    ] {
+        for paste in [false, true] {
+            let app = window(2);
+            let (state, worker) = state_for(&app, folder(2));
+            {
+                let mut st = state.borrow_mut();
+                let mut older = Edit::default();
+                older.lens.chromatic_aberration = false;
+                st.sidecars[0].record(older);
+                let mut manual = Edit::default();
+                manual.lens.chromatic_aberration = false;
+                manual.lens.ca_mode = Some(LensMode::Manual);
+                st.sidecars[1].record(manual);
+                let path = st.path_of(0).clone();
+                st.develop.mosaics.insert(path, mosaic);
+            }
+            open_row(&mut state.borrow_mut(), &app, &worker, 0, false);
+            let mut st = state.borrow_mut();
+            if paste {
+                copy_settings_of(&mut st, &app, 0);
+                paste_onto(&mut st, &app, &worker, &[1], &choice, &[], |_, _| None);
+            } else {
+                let modes = SyncShift::default();
+                sync_onto(&mut st, &app, 0, &[1], &choice, modes, &[], |_, _| None);
+            }
+            let lens = &st.sidecars[1].current().lens;
+            assert_eq!(lens.measures_ca(), auto, "{mosaic:?}, paste {paste}");
+            assert_eq!(lens.chromatic_aberration, auto);
+        }
+    }
 }
 
 /// The library's index says each file's mosaic, so a sync over
@@ -1030,10 +1104,7 @@ fn a_sync_takes_the_mosaics_from_the_library_and_reads_no_file() {
     );
     assert_eq!(synced.demosaic_left_off, [2]);
     let st = state.borrow();
-    assert_eq!(
-        st.sidecars[1].current().demosaic,
-        greycard_edit::Demosaic::Markesteijn3
-    );
+    assert_eq!(st.sidecars[1].current().demosaic, Edit::default().demosaic);
     assert!(
         st.develop.mosaics.is_empty() && st.develop.stances.is_empty(),
         "no file was read"
@@ -1081,7 +1152,7 @@ fn nothing_moves_the_selection_under_the_sheet_and_a_moved_one_is_refused() {
     assert!(!app.get_sync_open());
     assert_eq!(
         app.get_status(),
-        "the selection changed while the sheet was open; nothing synced"
+        "the selection changed while the Sync menu was open; nothing synced"
     );
     assert!(state.borrow().sidecars[3].history.is_empty());
     // And no sheet over a tool in hand.
@@ -2014,7 +2085,7 @@ fn copy_and_paste_lay_the_copy_over_the_set_and_leave_its_source() {
     assert!(!app.get_sync_open());
     assert_eq!(
         app.get_status(),
-        "IMG_0001.CR3 is the frame these came from; choose the frames to paste onto"
+        "IMG_0001.CR3 is the frame these came from; select the frames to paste onto"
     );
 
     // Two more chosen: the sheet, over the two, the source said.
@@ -2779,7 +2850,7 @@ fn a_selection_moved_under_the_paste_sheet_is_refused() {
     app.invoke_sync_applied();
     assert_eq!(
         app.get_status(),
-        "the selection changed while the sheet was open; nothing pasted"
+        "the selection changed while the Paste menu was open; nothing pasted"
     );
     let st = state.borrow();
     assert!(
@@ -4102,7 +4173,7 @@ fn a_middle_click_outside_the_set_syncs_onto_the_set() {
     middle(1);
     assert_eq!(
         app.get_status(),
-        "choose the frames to sync onto: Ctrl+click or Shift+click"
+        "select the frames to sync onto: Ctrl+click or Shift+click"
     );
     untouched();
     // With a tool in hand.
@@ -4647,6 +4718,7 @@ fn a_row_not_read_for_the_lift_leaves_a_stand_ins_lift() {
         start,
         camera_stars: None,
         camera_words: None,
+        gps: None,
         gcd: false,
     };
     {

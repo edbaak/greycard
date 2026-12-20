@@ -869,6 +869,7 @@ impl State {
                 look_rename_generation: 0,
                 look_renaming: None,
                 time_shift: Default::default(),
+                position: Default::default(),
                 deleting: None,
                 moving: None,
                 move_confirm: None,
@@ -1063,6 +1064,8 @@ impl State {
                 send_now: false,
                 held_reduced: Default::default(),
                 save_timer: slint::Timer::default(),
+                moving: None,
+                checked: Vec::new(),
                 image_size: (1, 1),
                 opened_sizes: Vec::new(),
                 zoom: 0.0,
@@ -1181,6 +1184,7 @@ impl State {
                 white_profile: None,
                 mask_handles: Rc::new(VecModel::default()),
                 mask_line_angles: Rc::new(VecModel::default()),
+                mask_line_curves: Rc::new(VecModel::default()),
                 mask_boxes: Rc::new(VecModel::default()),
                 mask_picks: Rc::new(VecModel::default()),
                 person_boxes: Rc::new(VecModel::default()),
@@ -1252,6 +1256,8 @@ pub(crate) fn install_callbacks(app: &App, state: Rc<Shared>, worker: Rc<Worker>
     panel::look_remove::install(app, &state);
     panel::look_rename::install(app, &state);
     panel::time_shift::install(app, &state, &worker);
+    panel::position::install(app, &state, &worker);
+    panel::geotag::install(app, &state, &worker);
     panel::look_preview::install(app, &state);
     panel::archive::install(app, &state, &worker);
     sync::install(app, &state);

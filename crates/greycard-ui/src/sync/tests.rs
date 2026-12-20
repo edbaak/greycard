@@ -456,7 +456,7 @@ fn a_copy_a_newer_build_saved_is_left_and_so_is_ours() {
     land_sent(&state, &app, &worker);
     let copy = nas.join("shoot").join("a.tif");
     let path = Sidecar::find(&copy).unwrap();
-    let newer = r#"{"floors": {"read": 10, "write": 29}, "current": {"version": 29, "light": {"exposure": -1.0}}, "saved": 99}"#;
+    let newer = r#"{"floors": {"read": 10, "write": 34}, "current": {"version": 34, "light": {"exposure": -1.0}}, "saved": 99}"#;
     std::fs::write(&path, newer).unwrap();
     save(&state, 2.0);
     land_sent(&state, &app, &worker);
@@ -1524,7 +1524,7 @@ fn a_frames_unknown_copy_row_is_not_cleared_by_another_frames_write() {
     );
     assert_eq!(
         app.get_sync_note(),
-        "1 edit waiting for Archive; 1 can't tell which copy is its own"
+        "1 edit waiting for Archive; 1 cannot tell which copy is its own"
     );
     state.borrow_mut().current = Some(0);
     save(&state, 1.0);

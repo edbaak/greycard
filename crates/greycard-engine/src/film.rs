@@ -13,9 +13,11 @@
 //! On a device where the walk has one ([`apply_on_device`]), the CPU's
 //! ([`apply`]) its fallback and its reference.
 //!
-//! The pack is the user's cache's (`greycard_film::Store::user`),
-//! read once, and again after a download ([`reload`]); without it, or for a stock it lacks, the develop leaves
-//! the film out and says why in its skips, and the edit keeps the names.
+//! The pack is the user's cache's (`greycard_film::Store::user`), with
+//! the black and white profiles when they are there too, read once,
+//! and again after a download ([`reload`]); without it, or for a stock
+//! it lacks, the develop leaves the film out and says why in its
+//! skips, and the edit keeps the names.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -28,10 +30,10 @@ use greycard_core::image::WorkingImage;
 pub use greycard_film::Pack;
 use greycard_film::exposure::{self, GreyMatch};
 use greycard_film::frame::pixel_um;
-use greycard_film::pack::Polarity;
 use greycard_film::spatial::Rect;
 use greycard_film::{
-    Film, Image, Model, ModelCache, Params, Path, SPEKTRAFILM, SpatialParams, Store,
+    EXTRA_PROFILES, Film, Image, LensFilter, Model, ModelCache, Params, Path, SPEKTRAFILM,
+    SpatialParams, Store,
 };
 
 /// The format the passes' microns are laid on: a 35 mm frame's long
@@ -51,11 +53,62 @@ pub const DEFAULT_NEGATIVE: &str = "kodak_portra_400";
 pub const DEFAULT_PAPER: &str = "kodak_portra_endura";
 const PRO_400H: &str = "fujifilm_pro_400h";
 
-/// A stock in a menu: its id and its name.
+/// A stock in a menu: its id, its name, and the group it is listed
+/// under ([`kind_of`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stock {
     pub id: String,
     pub name: String,
+    pub kind: Kind,
+}
+
+/// The groups the menus list stocks under, in the order they are
+/// listed. The film menu holds the first two and the last; the paper
+/// menu the middle two and the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Kind {
+    ColorNegative,
+    Slide,
+    Paper,
+    PrintFilm,
+    BlackAndWhite,
+}
+
+impl Kind {
+    /// Every kind, in the order the menus list them.
+    pub const ALL: [Kind; 5] = [
+        Kind::ColorNegative,
+        Kind::Slide,
+        Kind::Paper,
+        Kind::PrintFilm,
+        Kind::BlackAndWhite,
+    ];
+}
+
+/// The group a profile is listed under, from its own fields: black and
+/// white by its channels, whatever else it is (a reversal film, a print
+/// film); else a print stock by its support, paper or film; else a
+/// film by its polarity, negative or slide. Every profile has one, so
+/// a new stock lands in a group by itself and none is ever left out.
+pub fn kind_of(p: &greycard_film::Profile) -> Kind {
+    use greycard_film::pack::{Channels, Polarity, Stage, Support};
+    match (p.channels, p.stage, p.support, p.polarity) {
+        (Channels::Bw, ..) => Kind::BlackAndWhite,
+        (Channels::Color, Stage::Printing, Support::Paper, _) => Kind::Paper,
+        (Channels::Color, Stage::Printing, Support::Film, _) => Kind::PrintFilm,
+        (Channels::Color, Stage::Filming, _, Polarity::Positive) => Kind::Slide,
+        (Channels::Color, Stage::Filming, _, Polarity::Negative) => Kind::ColorNegative,
+    }
+}
+
+/// `stocks` by group, in [`Kind::ALL`]'s order, each group in the order
+/// `stocks` has it; a group with no stock is left out.
+pub fn grouped(stocks: &[Stock]) -> Vec<(Kind, Vec<Stock>)> {
+    Kind::ALL
+        .iter()
+        .map(|&k| (k, stocks.iter().filter(|s| s.kind == k).cloned().collect()))
+        .filter(|(_, g): &(Kind, Vec<Stock>)| !g.is_empty())
+        .collect()
 }
 
 /// The pack as last read: none before the first read, then what it
@@ -113,14 +166,16 @@ fn read_pack() -> Option<Arc<Pack>> {
         tracing::info!("film: no pack in {}", store.root().display());
         return None;
     }
-    match store.load(&SPEKTRAFILM) {
+    // The black and white profiles join it when they are here whole
+    // (`Store::load_with`); without them it is the pack as before.
+    match store.load_with(&SPEKTRAFILM, EXTRA_PROFILES) {
         Ok(p) => {
             tracing::info!(
-                "film: pack {} ({}) read in {:.2} s: {} negatives, {} papers",
+                "film: pack {} ({}) read in {:.2} s: {} films, {} papers",
                 SPEKTRAFILM.id,
                 p.id(),
                 started.elapsed().as_secs_f64(),
-                negatives(&p).len(),
+                films(&p).len(),
                 papers(&p).len()
             );
             Some(Arc::new(p))
@@ -266,7 +321,9 @@ pub fn acts_here(film: &greycard_edit::Film) -> Option<bool> {
     if !pack_read() {
         return None;
     }
-    Some(pack_if_loaded().is_some_and(|p| lit(&p, &film.negative) && lit(&p, &film.paper)))
+    Some(pack_if_loaded().is_some_and(|p| {
+        lit(&p, &film.negative) && (scans(&p, &film.negative) || lit(&p, &film.paper))
+    }))
 }
 
 /// `edit` as the develop's key takes it, and a salt to mix into the key
@@ -334,19 +391,27 @@ fn lit(pack: &Pack, id: &str) -> bool {
     })
 }
 
-/// The negatives the pack offers, by name: color negatives whose light
-/// it carries. The slides, which are scanned rather than printed, wait.
-pub fn negatives(pack: &Pack) -> Vec<Stock> {
+/// The films the pack offers, by name: the negatives and the slides
+/// whose light it carries. A slide is scanned, not printed ([`scans`]).
+pub fn films(pack: &Pack) -> Vec<Stock> {
     let mut out: Vec<Stock> = pack
         .films()
-        .filter(|p| p.polarity == Polarity::Negative && lit(pack, &p.id))
+        .filter(|p| lit(pack, &p.id))
         .map(|p| Stock {
             id: p.id.clone(),
             name: p.name.clone(),
+            kind: kind_of(p),
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+/// Whether film `id` is a slide: the picture itself, scanned as
+/// upstream's `io.scan_film` scans it, and printed on no paper; the
+/// edit's paper stands down. A stock the pack lacks is no slide.
+pub fn scans(pack: &Pack, id: &str) -> bool {
+    pack.profile(id).is_some_and(|p| p.is_slide())
 }
 
 /// The papers (and print films) the pack offers, by name.
@@ -357,16 +422,17 @@ pub fn papers(pack: &Pack) -> Vec<Stock> {
         .map(|p| Stock {
             id: p.id.clone(),
             name: p.name.clone(),
+            kind: kind_of(p),
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
 }
 
-/// The negative a first switch-on picks: [`DEFAULT_NEGATIVE`], or the
+/// The film a first switch-on picks: [`DEFAULT_NEGATIVE`], or the
 /// first the pack offers.
 pub fn default_negative(pack: &Pack) -> Option<String> {
-    let all = negatives(pack);
+    let all = films(pack);
     all.iter()
         .find(|s| s.id == DEFAULT_NEGATIVE)
         .or(all.first())
@@ -374,29 +440,75 @@ pub fn default_negative(pack: &Pack) -> Option<String> {
 }
 
 /// The paper `negative` prints on by default: its target in the pack,
-/// but Pro 400H's, which is [`DEFAULT_PAPER`]; that one where the
-/// target is not a paper the pack offers.
+/// but Pro 400H's, which is [`DEFAULT_PAPER`]; where the target is not
+/// a paper the pack offers (or there is none, as for every black and
+/// white stock), the first offered of the film's own kind, black and
+/// white for black and white, [`DEFAULT_PAPER`] first for color; else
+/// the first offered. darktable's three tiers (`_auto_paper_entry` in
+/// its `src/iop/spektrafilm.c`). One chosen on a color paper prints
+/// grey there too (`greycard_film`'s `bw_print`).
 pub fn default_paper(pack: &Pack, negative: &str) -> Option<String> {
     let all = papers(pack);
     let offered = |id: &str| all.iter().any(|s| s.id == id);
-    let target = pack
-        .profile(negative)
+    let film = pack.profile(negative);
+    let target = film
         .and_then(|p| p.target_print.clone())
         .filter(|_| negative != PRO_400H)
         .filter(|t| offered(t));
+    let bw = film.is_some_and(|p| p.is_bw());
+    let same_kind = || {
+        all.iter()
+            .find(|s| pack.profile(&s.id).is_some_and(|p| p.is_bw() == bw))
+            .map(|s| s.id.clone())
+    };
+    let default = || offered(DEFAULT_PAPER).then(|| DEFAULT_PAPER.to_string());
     target
-        .or_else(|| offered(DEFAULT_PAPER).then(|| DEFAULT_PAPER.to_string()))
+        .or_else(|| if bw { same_kind() } else { default() })
+        .or_else(same_kind)
+        .or_else(default)
         .or_else(|| all.first().map(|s| s.id.clone()))
 }
 
 /// The model's settings for a print: greycard's (linear Rec.2020 both
 /// ends, the folded table), the scene's stops as the film's exposure,
-/// and the print exposure two to `print_stops`.
-fn params(scene_stops: f32, print_stops: f32) -> Params {
+/// and the print exposure two to `print_stops`. For a slide, `scan`,
+/// no print: `print_stops` are added to the film's exposure instead
+/// ([`FilmStage::print_stops`]).
+fn params(scene_stops: f32, print_stops: f32, scan: bool) -> Params {
+    if scan {
+        return Params {
+            exposure_ev: scene_stops as f64 + print_stops as f64,
+            scan_film: true,
+            ..Params::new()
+        };
+    }
     Params {
         exposure_ev: scene_stops as f64,
         print_exposure: 2f64.powf(print_stops as f64),
         ..Params::new()
+    }
+}
+
+/// [`params`] of a stage, with its filter in front of the lens. The
+/// grey match is made without one: the filter's exposure is metered
+/// so a neutral grey exposes the film as without it.
+fn stage_params(stage: &FilmStage) -> Params {
+    Params {
+        lens_filter: stage.filter,
+        ..params(stage.scene_stops, stage.print_stops, stage.scan)
+    }
+}
+
+/// The film model's filter for the edit's.
+pub fn lens_filter(f: greycard_edit::LensFilter) -> LensFilter {
+    use greycard_edit::LensFilter as E;
+    match f {
+        E::None => LensFilter::None,
+        E::Yellow => LensFilter::Yellow,
+        E::Orange => LensFilter::Orange,
+        E::Red => LensFilter::Red,
+        E::Green => LensFilter::Green,
+        E::Blue => LensFilter::Blue,
     }
 }
 
@@ -448,7 +560,8 @@ pub fn base_known(pack: &Pack, negative: &str, paper: &str) -> Option<Result<f32
 
 /// The grey match's stops for `negative` on `paper` from `pack`: the
 /// print exposure, in stops, that lands a scene grey of 0.18 where our
-/// display curve puts it. Found on a model from the kept parts, which
+/// display curve puts it; for a slide, scanned, the stops added to the
+/// film's exposure that do, the paper not read. Found on a model from the kept parts, which
 /// the render then reuses, and kept by pairing, a failure with it.
 /// What an edit records at its first change
 /// ([`greycard_edit::Film::base`]). Takes a moment the first time: the
@@ -465,7 +578,7 @@ pub fn base_for(pack: &Arc<Pack>, negative: &str, paper: &str) -> Result<f32, St
             pack,
             negative,
             paper,
-            &exposure::probe_params(&params(0.0, 0.0)),
+            &exposure::probe_params(&params(0.0, 0.0, scans(pack, negative))),
         )?;
         let fit = exposure::match_grey_on(
             &probe,
@@ -534,7 +647,14 @@ pub struct FilmStage {
     /// the Exposure), spent as the film's exposure.
     pub scene_stops: f32,
     /// The print exposure in stops: the edit's base less its Exposure.
+    /// For a slide, scanned, the stops added to the film's exposure: the
+    /// base plus its Exposure, which brightens either way.
     pub print_stops: f32,
+    /// The film is a slide, scanned rather than printed: the paper
+    /// stands down ([`scans`]).
+    pub scan: bool,
+    /// The filter in front of the lens.
+    pub filter: LensFilter,
     pub halation: bool,
     pub grain: bool,
     /// The size the print is made at, laid back on the frame's after:
@@ -578,8 +698,9 @@ pub fn stage_with(
     film: &greycard_edit::Film,
     scene_stops: f32,
 ) -> Result<FilmStage, String> {
+    let scan = scans(pack, &film.negative);
     for (what, id) in [("negative", &film.negative), ("paper", &film.paper)] {
-        if !lit(pack, id) {
+        if !lit(pack, id) && !(scan && what == "paper") {
             return Err(format!(
                 "the {what} {id:?} is not in this build's film data"
             ));
@@ -600,16 +721,31 @@ pub fn stage_with(
         negative: film.negative.clone(),
         paper: film.paper.clone(),
         scene_stops,
-        print_stops: base - film.exposure_held(),
+        print_stops: if scan {
+            base + film.exposure_held()
+        } else {
+            base - film.exposure_held()
+        },
+        scan,
+        filter: lens_filter(film.filter),
         halation: film.halation,
         grain: film.grain,
         size: None,
     })
 }
 
+/// How a stage's film is made into a picture, for the log.
+fn printed_on(stage: &FilmStage) -> String {
+    if stage.scan {
+        "scanned".into()
+    } else {
+        format!("on {}", stage.paper)
+    }
+}
+
 /// The film with its passes for a frame `w` by `h` under `stage`.
 fn film_for(pack: &Arc<Pack>, stage: &FilmStage, w: usize, h: usize) -> Result<Film, String> {
-    let p = params(stage.scene_stops, stage.print_stops);
+    let p = stage_params(stage);
     let model = model(pack, &stage.negative, &stage.paper, &p)?;
     let profile = pack
         .profile(&stage.negative)
@@ -782,9 +918,9 @@ pub fn apply_with(
         print
     };
     tracing::info!(
-        "film: {} on {}, {pw}x{ph}{} on {n} threads in {:.2} s",
+        "film: {} {}, {pw}x{ph}{} on {n} threads in {:.2} s",
         stage.negative,
-        stage.paper,
+        printed_on(stage),
         if at.is_some() {
             format!(" laid on {w}x{h}")
         } else {
@@ -856,7 +992,7 @@ pub fn prints_on_device(
     stage: &FilmStage,
     (w, h): (usize, usize),
 ) -> bool {
-    let p = params(stage.scene_stops, stage.print_stops);
+    let p = stage_params(stage);
     let room_said = *ctx
         .film_room_said()
         .lock()
@@ -952,9 +1088,9 @@ pub fn apply_on_device(
         print
     };
     tracing::info!(
-        "film: {} on {}, {pw}x{ph}{} on the GPU in {:.2} s",
+        "film: {} {}, {pw}x{ph}{} on the GPU in {:.2} s",
         stage.negative,
-        stage.paper,
+        printed_on(stage),
         if at.is_some() {
             format!(" laid on {w}x{h}")
         } else {

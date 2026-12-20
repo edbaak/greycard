@@ -90,11 +90,16 @@ and Diffusion, and a Lens blur by the picture's depth.
       "Add, import or save", "Add this folder", "Add a root...", "Take
       snapshot", "Import preset...", "Save current settings as
       preset...", and "Add to {}" (read aloud only)
+- [ ] The top bar's Export menu words signed off (§945): "Choose format,
+      size and more" (wants its Oxford comma), "QUICK EXPORT", "More
+      presets", "Small JPEG", "Full-size JPEG", "Full size", "{format},
+      quality {quality}", "{n} px", and "{}, next to each original"
+- [ ] The four-line guide's words signed off (§944): "Four lines" and
+      the status line for lines that need more turn or shear
 - [ ] The LOOK section's line under a running fit signed off (PR 708):
       "Fitting look..."
-- [ ] Background decodes held to the memory the machine has: thumbnails,
-      previews, and edited frames' pictures counted by picture size, so
-      a library of 64 MP scans is not killed for memory (issue 328)
+- [ ] Shortcuts under the Korean input: a table from the 2-set letters
+      to the keys under them (issue 720)
 - [ ] Mimizan stays on the processor where the GPU is the slower of the
       two: an integrated Radeon took about 20 s against the processor's 7
       (§935)
@@ -181,18 +186,11 @@ What we mean to build, in no order within a theme.
 - [ ] A DNG's own embedded hue map and look table on the embedded
       route, which reads the matrices only (§639); a Pixel 9's own
       render stays 9 to 13 ΔE00 from its preview without it (§808).
-      With it, a DNG's tone curve offered where the file has no gain
-      table, and a GainMap in OpcodeList3 applied after the demosaic:
-      Adobe-converted drone DNGs open flat and green without the
-      three (issue 422; PR 438 builds the tone curve and the
-      GainMap). An Oppo's linear DNG, likely a gain table with no
+      The tone curve alone and the GainMap in OpcodeList3 are in
+      (§962); the hue map and look table are what is left of issue
+      422. An Oppo's linear DNG, likely a gain table with no
       tone curve as a Galaxy's is (§839), wants checking on a file
       (issue 222)
-- [ ] The monitor's own profile on Windows: read it from WCS, so
-      "System" means the display rather than sRGB, as colord does on
-      Linux and ColorSync on a Mac (§428). Today the viewport falls
-      back to sRGB there unless an ICC file is picked by hand, which a
-      wide-gamut monitor makes wrong (§137)
 - [ ] The guided plane's halo at a hard edge, measured; darktable's
       exposure-independent guided filter if it shows (§85)
 - [ ] A picture with a grey ICC profile read by its curve, not as
@@ -495,9 +493,8 @@ What we mean to build, in no order within a theme.
       (the owner, 2026-11-29)
 - [ ] White balance presets from the camera's own, where a maker
       note carries them (Canon, Nikon), under the fixed six (§636)
-- [ ] History said by the setting: a step for each setting touched,
-      not one named for its section when two move within the rest;
-      then Compress history beside Clear history, a step kept for
+- [ ] Compress history beside Clear history (a step for each setting
+      touched landed as §967), a step kept for
       each setting by its last change, never past a preset, a sync, a
       paste, an export, or a mask added. Compress makes states where
       Clear only removes them, so the sidecars' join is settled first
@@ -698,6 +695,9 @@ What we mean to build, in no order within a theme.
       grouped into brackets by their exposure steps, each bracket
       merged, and the results stitched; today each bracket is merged
       by hand first (issue 246)
+- [ ] A Lightroom catalog import adds as roots only the folders that
+      hold the catalog's photos, not Lightroom's top folders whole
+      (issue 642)
 
 ### Export and interop with other apps
 
@@ -819,6 +819,10 @@ What we mean to build, in no order within a theme.
       59, 2026-11-06); a batch from the command line is timed (§761)
 - [ ] The walk of the looks folder off the window's thread: it runs
       at each open of LOOK (§790)
+- [ ] The learned denoiser on an Intel NPU through ONNX Runtime's
+      OpenVINO provider, its libraries fetched only on machines with an
+      NPU, used where the race finds it quicker (issue 696, offered as a
+      pull request)
 
 ### Platforms, packaging, and code health
 
@@ -1003,9 +1007,6 @@ Blocked on something outside the code: a file, a hand run, an upstream answer. E
 
 ### Color, tone, and camera matching
 
-- [ ] System and File display profiles differ with the same profile
-      picked (issue 53): waits on the reporter's profile; a table-based
-      monitor profile is the lead
 - [ ] A DNG's forward matrix dropped when it contradicts its color
       matrix and the file has no profile tables, in place of naming
       CHDK (issue 201); waits on Adobe-converted DNGs to calibrate
