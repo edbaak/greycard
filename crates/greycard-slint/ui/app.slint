@@ -8544,27 +8544,32 @@ export component App inherits Window {
         }
     }
 
-    // The frame menu: one for the window, opened where the
-    // right-click was. Declared last, though its menu is a popup and
-    // draws over everything wherever it is declared.
+    // A pinned RGB readout's menu, opened where the right-click on
+    // it was. A popup, so it draws over everything as well.
     readout-menu := PopMenu {
         x: 0;
         y: 0;
         PopItem {
+            // Readout menu: show only the luminance line, or all four again
             text: root.menu-readout-luma-only ? @tr("Show RGB and L") : @tr("Show L only");
             activated => { root.readout-toggle-luma(); root.menu-done(); }
         }
         PopLine { }
         PopItem {
+            // Readout menu: remove the readout right-clicked
             text: @tr("Remove readout");
             activated => { root.readout-remove(root.menu-readout-id); root.menu-done(); }
         }
         PopItem {
+            // Readout menu: remove every readout on the frame
             text: @tr("Remove all readouts");
             activated => { root.readout-remove-all(); root.menu-done(); }
         }
     }
 
+    // The frame menu: one for the window, opened where the
+    // right-click was. Declared last, though its menu is a popup and
+    // draws over everything wherever it is declared.
     frame-menu := FrameMenu {
         x: 0;
         y: 0;

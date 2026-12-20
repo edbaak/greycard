@@ -195,6 +195,7 @@ export component FrameMenu inherits Rectangle {
     area := PopMenu {
         // The surfaces open it. It takes no click of its own.
         if root.can-add-readout: PopItem {
+            // Frame menu: pin a readout at the point right-clicked
             text: @tr("Add RGB readout");
             activated => { root.add-readout(); }
         }
