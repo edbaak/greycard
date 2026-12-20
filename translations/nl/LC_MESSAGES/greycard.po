@@ -221,24 +221,6 @@ msgid "No matching archives."
 msgstr "Geen overeenkomende archieven."
 
 #: crates/greycard-slint/ui/app.slint
-msgid "Show RGBL values"
-msgstr ""
-
-#: crates/greycard-slint/ui/app.slint
-#, fuzzy
-msgid "Show luminance only"
-msgstr "Paneel tonen"
-
-#: crates/greycard-slint/ui/app.slint
-#, fuzzy
-msgid "Delete readout"
-msgstr "Versie verwijderen"
-
-#: crates/greycard-slint/ui/app.slint
-msgid "Delete all readouts"
-msgstr ""
-
-#: crates/greycard-slint/ui/app.slint
 msgid "Edit in"
 msgstr "Bewerken in"
 
@@ -1882,10 +1864,6 @@ msgstr "Met submappen"
 #, fuzzy
 msgid "Make local previews..."
 msgstr "cameravoorvertoning"
-
-#: crates/greycard-slint/ui/panel/frame-menu.slint
-msgid "Add RGB readout"
-msgstr ""
 
 #: crates/greycard-slint/ui/panel/frame-menu.slint
 msgid "Copy settings"

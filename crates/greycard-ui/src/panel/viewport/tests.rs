@@ -2581,6 +2581,89 @@ fn pinned_readouts_follow_the_picture_and_are_removed() {
 }
 
 #[test]
+fn pinned_readouts_match_the_scope_on_texture_at_each_zoom() {
+    let (width, height) = (1024usize, 683usize);
+    for (scale, zoom, edge) in [
+        (1.0, 0.0, false),
+        (2.0, 0.0, true),
+        (1.0, 1.0, false),
+        (1.0, 2.0, false),
+    ] {
+        let (app, state, _worker) = hover_frame(scale);
+        state.borrow_mut().develop.zoom = zoom;
+        HOVER_PICTURE.with(|p| {
+            *p.borrow_mut() = Some(greycard_viewport::Rgba8 {
+                width: width as u32,
+                height: height as u32,
+                pixels: vec![[40, 50, 60, 255]; width * height],
+            })
+        });
+        let (mx, my) = view_middle(&app);
+        let fit = effective_zoom(
+            &state.borrow(),
+            app.get_view_width() as u32,
+            app.get_view_height() as u32,
+        );
+        let x = if edge {
+            mx - 2997.0 * fit / scale
+        } else {
+            mx + 17.25
+        };
+        app.invoke_readout_add(x, my + 13.25);
+        let row = app.get_rgb_readouts().row_data(0).expect("a visible pin");
+        let (u, v, radius) = scope_sample_at(&state.borrow(), &app, row.x, row.y).unwrap();
+        let px = ((u * width as f32) as usize).min(width - 1);
+        let py = ((v * height as f32) as usize).min(height - 1);
+        let reach = (radius * width as f32).round() as usize;
+        if edge {
+            assert_eq!(px, 0, "the sample touches the frame edge");
+        }
+        assert_eq!(reach == 0, zoom == 2.0);
+
+        for selected in [false, true] {
+            if selected && reach == 0 {
+                continue;
+            }
+            HOVER_PICTURE.with(|p| {
+                let mut picture = p.borrow_mut();
+                let pixels = &mut picture.as_mut().unwrap().pixels;
+                pixels.fill([40, 50, 60, if selected { 0 } else { 255 }]);
+                pixels[py * width + px] = [240, 15, 20, if selected { 0 } else { 255 }];
+                if selected {
+                    pixels[py * width + px + 1] = [20, 200, 30, 255];
+                }
+            });
+            let mut st = state.borrow_mut();
+            st.develop.hover = Some((row.x, row.y));
+            show_hover(&mut st, &app);
+            show_readouts(&mut st, &app);
+            let row = app.get_rgb_readouts().row_data(0).unwrap();
+            let expected: [u8; 3] = if selected {
+                [20, 200, 30]
+            } else if reach == 0 {
+                [240, 15, 20]
+            } else {
+                [40, 50, 60]
+            };
+            assert_eq!(
+                app.get_scope_readout(),
+                scope::readout(expected.map(|c| f32::from(c) / 255.0)),
+                "scale {scale}, zoom {zoom}, selection {selected}"
+            );
+            assert_eq!(
+                format!(
+                    "R {}  G {}  B {}  L {}",
+                    row.red, row.green, row.blue, row.luma
+                ),
+                app.get_scope_readout().as_str(),
+                "scale {scale}, zoom {zoom}, selection {selected}"
+            );
+        }
+        HOVER_PICTURE.with(|p| p.borrow_mut().take());
+    }
+}
+
+#[test]
 fn pinned_readouts_rotate_with_the_photo() {
     let point = Readout {
         at: (0.2, 0.3),
@@ -2707,7 +2790,7 @@ fn pinned_readouts_share_luminance_mode_across_photos_and_fit_their_contents() {
         crate::testing::press(&app, Key::Return);
         i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(5));
     };
-    choose("Show luminance only", true);
+    choose("Show L only", true);
     let rows = app.get_rgb_readouts();
     assert!(rows.row_data(0).unwrap().luma_only);
     assert!(rows.row_data(1).unwrap().luma_only);
@@ -2726,7 +2809,7 @@ fn pinned_readouts_share_luminance_mode_across_photos_and_fit_their_contents() {
     app.invoke_readout_add(x, y);
     assert!(app.get_rgb_readouts().row_data(0).unwrap().luma_only);
     app.invoke_readout_add(x + 50.0, y);
-    choose("Show RGBL values", false);
+    choose("Show RGB and L", false);
     assert!(!app.get_rgb_readouts().row_data(0).unwrap().luma_only);
     assert!(!app.get_rgb_readouts().row_data(1).unwrap().luma_only);
     assert_eq!(card().size(), full_size);
@@ -2736,7 +2819,7 @@ fn pinned_readouts_share_luminance_mode_across_photos_and_fit_their_contents() {
 }
 
 #[test]
-fn pinned_readouts_are_added_and_deleted_from_context_menus() {
+fn pinned_readouts_are_added_and_removed_from_context_menus() {
     use i_slint_backend_testing::ElementHandle;
     use slint::platform::{Key, PointerEventButton};
 
@@ -2769,8 +2852,8 @@ fn pinned_readouts_are_added_and_deleted_from_context_menus() {
         origin.x + row.x + 12.0,
         origin.y + row.y + 12.0,
     );
-    let delete = crate::i18n::text("Delete readout");
-    for _ in 0..crate::testing::downs_to(&app, &delete, "readout menu") {
+    let remove = crate::i18n::text("Remove readout");
+    for _ in 0..crate::testing::downs_to(&app, &remove, "readout menu") {
         crate::testing::press(&app, Key::DownArrow);
     }
     crate::testing::press(&app, Key::Return);
@@ -2786,8 +2869,8 @@ fn pinned_readouts_are_added_and_deleted_from_context_menus() {
         origin.x + row.x + 12.0,
         origin.y + row.y + 12.0,
     );
-    let delete_all = crate::i18n::text("Delete all readouts");
-    for _ in 0..crate::testing::downs_to(&app, &delete_all, "readout menu") {
+    let remove_all = crate::i18n::text("Remove all readouts");
+    for _ in 0..crate::testing::downs_to(&app, &remove_all, "readout menu") {
         crate::testing::press(&app, Key::DownArrow);
     }
     crate::testing::press(&app, Key::Return);

@@ -8405,16 +8405,16 @@ export component App inherits Window {
         x: 0;
         y: 0;
         PopItem {
-            text: root.menu-readout-luma-only ? @tr("Show RGBL values") : @tr("Show luminance only");
+            text: root.menu-readout-luma-only ? @tr("Show RGB and L") : @tr("Show L only");
             activated => { root.readout-toggle-luma(); root.menu-done(); }
         }
         PopLine { }
         PopItem {
-            text: @tr("Delete readout");
+            text: @tr("Remove readout");
             activated => { root.readout-remove(root.menu-readout-id); root.menu-done(); }
         }
         PopItem {
-            text: @tr("Delete all readouts");
+            text: @tr("Remove all readouts");
             activated => { root.readout-remove-all(); root.menu-done(); }
         }
     }

@@ -220,24 +220,6 @@ msgid "No matching archives."
 msgstr "Nessun archivio corrispondente."
 
 #: crates/greycard-slint/ui/app.slint
-msgid "Show RGBL values"
-msgstr ""
-
-#: crates/greycard-slint/ui/app.slint
-#, fuzzy
-msgid "Show luminance only"
-msgstr "Mostra pannello"
-
-#: crates/greycard-slint/ui/app.slint
-#, fuzzy
-msgid "Delete readout"
-msgstr "Elimina versione"
-
-#: crates/greycard-slint/ui/app.slint
-msgid "Delete all readouts"
-msgstr ""
-
-#: crates/greycard-slint/ui/app.slint
 msgid "Edit in"
 msgstr "Modifica in"
 
@@ -1874,10 +1856,6 @@ msgstr "Con sottocartelle"
 #, fuzzy
 msgid "Make local previews..."
 msgstr "anteprima della fotocamera"
-
-#: crates/greycard-slint/ui/panel/frame-menu.slint
-msgid "Add RGB readout"
-msgstr ""
 
 #: crates/greycard-slint/ui/panel/frame-menu.slint
 msgid "Copy settings"

@@ -1728,6 +1728,18 @@ fn analyzed_at(st: &State, u: f32, v: f32, radius: f32) -> Option<scope::Reading
     st.develop.renderer.as_ref()?.analyzed_at(u, v, radius)
 }
 
+/// The scope's sampling area at a view position, in frame fractions.
+fn scope_sample_at(st: &State, app: &App, x: f32, y: f32) -> Option<(f32, f32, f32)> {
+    let ((u, v), (fw, _)) = view_to_frame(st, app, x, y)?;
+    let (vw, vh) = (
+        app.get_view_width().max(1) as u32,
+        app.get_view_height().max(1) as u32,
+    );
+    let radius =
+        HOVER_REACH * app.window().scale_factor() / effective_zoom(st, vw, vh) / fw.max(1.0);
+    Some((u, v, radius))
+}
+
 /// A point in the source at the frame's turn when it was pinned.
 pub(crate) struct Readout {
     at: (f32, f32),
@@ -1835,10 +1847,10 @@ pub(crate) fn show_readouts(st: &mut State, app: &App) {
             if !(0.0..vw).contains(&x) || !(0.0..vh).contains(&y) {
                 continue;
             }
-            let Some(((fx, fy), _)) = view_to_frame(st, app, x, y) else {
+            let Some((fx, fy, radius)) = scope_sample_at(st, app, x, y) else {
                 continue;
             };
-            if let Some(reading) = analyzed_at(st, fx, fy, 0.0) {
+            if let Some(reading) = analyzed_at(st, fx, fy, radius) {
                 st.develop.readouts[i].color = Some(reading.color);
             }
             let color = st.develop.readouts[i].color;
@@ -1894,20 +1906,7 @@ pub(crate) fn show_hover(st: &mut State, app: &App) {
         .develop
         .hover
         .filter(|_| !app.get_culling() && !app.get_placeholder())
-        .and_then(|(x, y)| {
-            let ((u, v), (fw, _)) = view_to_frame(st, app, x, y)?;
-            // A few screen pixels about the pointer, so the marks
-            // follow the picture's tones and not each blade of grass
-            // in it; at 1:1 that is under one analysis pixel.
-            let (vw, vh) = (
-                app.get_view_width().max(1) as u32,
-                app.get_view_height().max(1) as u32,
-            );
-            let radius = HOVER_REACH * app.window().scale_factor()
-                / effective_zoom(st, vw, vh)
-                / fw.max(1.0);
-            Some((u, v, radius))
-        });
+        .and_then(|(x, y)| scope_sample_at(st, app, x, y));
     let reading = at.and_then(|(u, v, radius)| analyzed_at(st, u, v, radius));
     let Some(reading) = reading else {
         // On the open frame's own develop, its analysis not back yet:
@@ -1965,7 +1964,7 @@ pub(crate) fn show_hover(st: &mut State, app: &App) {
     app.set_scope_marks_outside(!reading.selected);
 }
 
-/// How far about the pointer the readout reads, logical pixels.
+/// How far about the pointer or a pin the readout reads, logical pixels.
 const HOVER_REACH: f32 = 3.0;
 
 /// The pointer left the view: the color under it comes off the

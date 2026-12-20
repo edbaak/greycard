@@ -214,24 +214,6 @@ msgid "No matching archives."
 msgstr "沒有符合的封存。"
 
 #: crates/greycard-slint/ui/app.slint
-msgid "Show RGBL values"
-msgstr ""
-
-#: crates/greycard-slint/ui/app.slint
-#, fuzzy
-msgid "Show luminance only"
-msgstr "顯示面板"
-
-#: crates/greycard-slint/ui/app.slint
-#, fuzzy
-msgid "Delete readout"
-msgstr "刪除版本"
-
-#: crates/greycard-slint/ui/app.slint
-msgid "Delete all readouts"
-msgstr ""
-
-#: crates/greycard-slint/ui/app.slint
 msgid "Edit in"
 msgstr "外部編輯"
 
@@ -1860,10 +1842,6 @@ msgstr "包含子資料夾"
 #, fuzzy
 msgid "Make local previews..."
 msgstr "相機預覽"
-
-#: crates/greycard-slint/ui/panel/frame-menu.slint
-msgid "Add RGB readout"
-msgstr ""
 
 #: crates/greycard-slint/ui/panel/frame-menu.slint
 msgid "Copy settings"
