@@ -113,8 +113,13 @@ use crate::worker::ThumbCache;
 /// for 0x800d's reason: the demosaic is before the masks' tap, so a
 /// learned mask's raster of an X-Trans frame keeps its key.
 ///
+/// 0x8017: Dehaze scales its guided filter's epsilon and airlight floor
+/// by a merge's headroom (process 15), 2026-12-20. Here and not in
+/// `DEVELOP_RECIPE`: Dehaze is past the masks' tap, so no mask's raster
+/// moves.
+///
 /// On a Mac it also carries [`FP16_CHECKED_MAC`].
-pub const EDITED_RECIPE: u16 = 0x8015 | FP16_CHECKED_MAC;
+pub const EDITED_RECIPE: u16 = 0x8017 | FP16_CHECKED_MAC;
 
 /// What a Mac's [`EDITED_RECIPE`] carries beside the low bits: the
 /// learned denoiser's fp16 file, which ran on Core ML only, answered
@@ -133,23 +138,27 @@ pub const FP16_CHECKED_MAC: u16 = if cfg!(target_os = "macos") { 0x4000 } else {
 /// [`EDITED_RECIPE`]'s, but made from the binned mosaic with no capture
 /// sharpen and no denoise. The open frame's develop makes the edit's
 /// pictures under [`EDITED_RECIPE`] when the frame is opened, and they
-/// take these ones' place. 0x8016 with [`EDITED_RECIPE`]'s 0x8015.
-pub const REDUCED_RECIPE: u16 = 0x8016;
+/// take these ones' place. 0x8018 with [`EDITED_RECIPE`]'s 0x8017.
+pub const REDUCED_RECIPE: u16 = 0x8018;
 
 /// The process the edit's recipes were last raised for, and the recipe:
 /// a new process (`greycard_edit::PROCESS`) that changes the finish
 /// alone, or the develop past the masks' tap, raises both recipes and
-/// this with it. One re-keyed by the DNG decode alone
-/// (`greycard_edit::key::PROCESS_BY_DNG_DECODE`) leaves both.
+/// this with it. One re-keyed by the DNG or the Sony decode alone
+/// (`greycard_edit::key::PROCESS_BY_DNG_DECODE`,
+/// `greycard_edit::key::PROCESS_BY_SONY_DECODE`), or by the Negative's
+/// measure in the develop key
+/// (`greycard_edit::key::PROCESS_BY_NEGATIVE_MEASURE`) or conversion
+/// (`greycard_edit::key::PROCESS_BY_NEGATIVE_CONVERT`), leaves both.
 #[cfg(test)]
-const RECIPE_FOR_PROCESS: (u32, u16) = (12, 0x8015);
+const RECIPE_FOR_PROCESS: (u32, u16) = (15, 0x8017);
 
 /// The values the two recipes held before, never used again: a picture
 /// kept under one is never asked for.
 #[cfg(test)]
-const RETIRED_RECIPES: [u16; 20] = [
+const RETIRED_RECIPES: [u16; 22] = [
     0x8001, 0x8002, 0x8003, 0x8004, 0x8005, 0x8006, 0x8007, 0x8008, 0x8009, 0x800a, 0x800b, 0x800c,
-    0x800d, 0x800e, 0x800f, 0x8010, 0x8011, 0x8012, 0x8013, 0x8014,
+    0x800d, 0x800e, 0x800f, 0x8010, 0x8011, 0x8012, 0x8013, 0x8014, 0x8015, 0x8016,
 ];
 
 /// Both recipes of the edit's pictures, in the order they are looked
@@ -2152,17 +2161,21 @@ pub mod tests {
     #[test]
     fn the_edits_recipes_are_new_and_apart() {
         // Raised for this build's process (`greycard_edit::key::PROCESS_KEYED`),
-        // unless each process since was the DNG decode's to re-key.
+        // unless each process since was the DNG or the Sony decode's to
+        // re-key.
         assert_eq!(RECIPE_FOR_PROCESS.1, EDITED_RECIPE & !FP16_CHECKED_MAC);
         let by_decode = |p| {
             greycard_edit::key::PROCESS_BY_DNG_DECODE
                 .iter()
+                .chain(greycard_edit::key::PROCESS_BY_SONY_DECODE)
+                .chain(greycard_edit::key::PROCESS_BY_NEGATIVE_MEASURE)
+                .chain(greycard_edit::key::PROCESS_BY_NEGATIVE_CONVERT)
                 .any(|&(q, _)| q == p)
         };
         assert!(
             (RECIPE_FOR_PROCESS.0 + 1..=greycard_edit::PROCESS).all(by_decode),
-            "a new process: raise both recipes (or DEVELOP_RECIPE, or DNG_DECODE) \
-             and RECIPE_FOR_PROCESS"
+            "a new process: raise both recipes (or DEVELOP_RECIPE, DNG_DECODE, or \
+             SONY_DECODE) and RECIPE_FOR_PROCESS"
         );
         assert!(RECIPE_FOR_PROCESS.0 <= greycard_edit::PROCESS);
         assert_ne!(EDITED_RECIPE, REDUCED_RECIPE);
@@ -2269,6 +2282,21 @@ pub mod tests {
         assert_eq!(edited.key_of(Path::new("not-there/a.dng"), &edit), dng);
         let cr3 = edited.key_known(Path::new("not-there/a.CR3"), &edit);
         assert_eq!(cr3, greycard_edit::key::headroom_key(own, true));
+    }
+
+    /// An ARW's pictures are keyed with the Sony decode's version, as
+    /// its index row is; a RAF's and a NEF's are not.
+    #[test]
+    fn an_arws_pictures_take_the_sony_decode_in() {
+        let edited = Edited::new(Arc::new(Mutex::new(None)));
+        let edit = Edit::default();
+        let raf = Path::new("not-there/a.RAF");
+        let own = edited.key_known(raf, &edit);
+        let arw = greycard_edit::key::sony_decode_key(own, true);
+        assert_ne!(arw, own);
+        assert_eq!(edited.key_known(Path::new("not-there/a.ARW"), &edit), arw);
+        assert_eq!(edited.key_of(Path::new("not-there/a.arw"), &edit), arw);
+        assert_eq!(edited.key_of(Path::new("not-there/a.NEF"), &edit), own);
     }
 
     /// What the camera's frames are known by: a read only where asked

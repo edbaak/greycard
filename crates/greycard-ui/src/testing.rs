@@ -150,6 +150,9 @@ pub(crate) fn window(count: usize) -> App {
     // of its own among them.
     crate::panel::pop_menu::install(&app);
     crate::panel::wire_globals(&app);
+    // Hide the drawn menu bar in tests so layout coordinates match macOS/Windows.
+    // Menu shortcuts are still matched by Slint.
+    app.set_menu_bar_drawn(false);
     // English, whatever the machine's locale, which Slint would pick
     // for its bundled catalogs on its own. `GREYCARD_TEST_LANG` names a
     // catalog to run the suite in instead: what fails then is a test
@@ -163,6 +166,8 @@ pub(crate) fn window(count: usize) -> App {
     let thumbs: Vec<Thumb> = (0..count)
         .map(|i| Thumb {
             name: format!("f{i:02}.CR3").into(),
+            stem: format!("f{i:02}").into(),
+            kind: "CR3".into(),
             image: slint::Image::default(),
             ..Default::default()
         })
@@ -176,6 +181,9 @@ pub(crate) fn window(count: usize) -> App {
     crate::panel::browser::strip_layout(&app);
     app.on_grid_tiles_top(grid::tiles_top);
     app.on_grid_common_pitch(grid::common_pitch);
+    app.on_elide_name(|name, avail, full| {
+        crate::panel::browser::middle_elide_name(name.as_str(), avail, full).into()
+    });
     app.on_lightbox_cell(crate::lightbox::cell);
     crate::panel::browser::tile_size(&app);
     // The sections in their first order, as a fresh install has them.
@@ -275,6 +283,12 @@ pub(crate) fn press(app: &App, key: impl Into<slint::SharedString>) {
     // Flush Slint `changed` handlers (used by menu keyboard navigation)
     // without advancing mock time so timers do not fire early.
     slint::platform::update_timers_and_animations();
+}
+
+/// A new mask with a Linear in hand on the Masks tab, the next drag
+/// placing it, as Shift+M makes one with a Radial.
+pub(crate) fn linear_in_hand(app: &App) {
+    app.invoke_mask_with("Linear".into());
 }
 
 /// `key` pressed with Ctrl held (Cmd on a Mac).
@@ -986,10 +1000,9 @@ pub(crate) fn strip_cell(app: &App, i: usize) -> (f32, f32) {
         .height;
     (
         left + width / 2.0 - app.get_strip_scroll(),
-        height - app.get_strip_h()
-            + crate::strip::PAD
-            + crate::strip::RING
-            + app.get_strip_photo() / 2.0,
+        // The room over the cells, a cell's top line and its gap, then
+        // the ring.
+        height - app.get_strip_h() + 6.0 + 18.0 + crate::strip::RING + app.get_strip_photo() / 2.0,
     )
 }
 

@@ -833,6 +833,12 @@ struct Point {
     ran: Ran,
 }
 
+/// The learned denoiser's pair [`Kept::drop_pair`] let go: its pictures
+/// are freed when this is dropped, on whichever thread that is.
+#[must_use = "dropping it frees the pair's pictures here"]
+// Held only to be dropped where the pair is to be freed.
+pub struct DroppedPair(#[allow(dead_code)] Vec<Point>);
+
 /// What walks keep for the walks after them. A clone shares every
 /// picture it holds, and is a walk's own to resume from and keep in
 /// without touching the original's.
@@ -910,21 +916,24 @@ struct KeptPlanes {
     steps: Vec<Step>,
     wants: DetailWants,
     haze_after: Option<greycard_core::develop::local_contrast::LocalContrastOptions>,
+    level_scale: f32,
     planes: Arc<DetailPlanes>,
 }
 
 impl KeptPlanes {
     /// Whether these are the bands of the picture `to` makes, with
-    /// every band `wants` asks for and a haze read after `haze_after`.
+    /// every band `wants` asks for and a haze read after `haze_after`
+    /// at `level_scale`.
     fn serves(
         &self,
         to: &[Step],
         wants: &DetailWants,
         haze_after: Option<greycard_core::develop::local_contrast::LocalContrastOptions>,
+        level_scale: f32,
     ) -> bool {
         same_picture(&self.steps, to)
             && self.wants.covers(wants)
-            && (!wants.haze || self.haze_after == haze_after)
+            && (!wants.haze || (self.haze_after == haze_after && self.level_scale == level_scale))
     }
 }
 
@@ -1280,17 +1289,17 @@ impl Kept {
         }
     }
 
-    /// What a frame left behind keeps: the base and the patched
-    /// picture, in memory. Everything on the device goes, which it
-    /// would hold for a frame not on screen, and the masks' bands,
-    /// which are made again beside the develop and cost as much as the
-    /// base. The learned denoiser's pair goes too: it is two pictures
-    /// the size of the base, and a move of the strength after the
-    /// return makes it again.
+    /// What a frame left behind keeps: the base, the patched picture,
+    /// and the learned denoiser's pair, in memory. Everything on the
+    /// device goes, which it would hold for a frame not on screen, and
+    /// the masks' bands, which are made again beside the develop and
+    /// cost as much as the base. The pair is two pictures the size of
+    /// the base, kept only while the shelf has room for it
+    /// ([`Kept::drop_pair`]).
     pub fn shelve(&mut self) {
         self.forget_device();
         self.points
-            .retain(|p| matches!(p.keep, Keep::Base | Keep::Patched));
+            .retain(|p| matches!(p.keep, Keep::Pair | Keep::Base | Keep::Patched));
         self.planes = None;
         self.sharpen = None;
         self.mask_picture = None;
@@ -1304,6 +1313,32 @@ impl Kept {
         }) {
             self.fill = None;
         }
+    }
+
+    /// Let go of the learned denoiser's pair: a move of the strength
+    /// after makes it again, from the denoiser's answer. The pair's
+    /// pictures are freed where the [`DroppedPair`] handed back is
+    /// dropped.
+    pub fn drop_pair(&mut self) -> DroppedPair {
+        let (pair, rest) = std::mem::take(&mut self.points)
+            .into_iter()
+            .partition(|p| p.keep == Keep::Pair);
+        self.points = rest;
+        self.drop_orphaned_upload();
+        DroppedPair(pair)
+    }
+
+    /// The bytes [`Kept::drop_pair`] would let go: the pair's pictures
+    /// less any the points kept after it share (a base blended at an
+    /// end of the strength is one of the pair).
+    pub fn pair_bytes(&self) -> u64 {
+        if !self.holds(Keep::Pair) {
+            return 0;
+        }
+        let mut bare = self.clone();
+        // A clone's pair shares the pictures, so nothing is freed here.
+        drop(bare.drop_pair());
+        self.bytes() - bare.bytes()
     }
 
     /// Let go of the camera picture kept before the highlight fill: the
@@ -1390,7 +1425,10 @@ impl Kept {
                 self.planes
                     .as_ref()
                     .filter(|k| {
-                        k.wants.covers(&bands) && (!wants.haze || k.haze_after == haze_after)
+                        k.wants.covers(&bands)
+                            && (!wants.haze
+                                || (k.haze_after == haze_after
+                                    && k.level_scale == sharpen.level_scale))
                     })
                     .map(|k| k.planes.clone())?,
             )
@@ -2203,11 +2241,14 @@ fn start(
                 .enumerate()
                 .find_map(|(t, s)| match s {
                     Step::Tap(Tap::Planes {
-                        wants, haze_after, ..
+                        wants,
+                        haze_after,
+                        level_scale,
+                        ..
                     }) => kept
                         .planes
                         .as_ref()
-                        .filter(|k| k.serves(&steps.steps[..t], wants, *haze_after))
+                        .filter(|k| k.serves(&steps.steps[..t], wants, *haze_after, *level_scale))
                         .map(|k| k.planes.clone()),
                     _ => None,
                 });
@@ -2431,13 +2472,14 @@ fn attempt(
                     Tap::Planes {
                         wants,
                         haze_after,
+                        level_scale,
                         beside,
                     } => {
                         let to = steps.steps[..i].to_vec();
                         let kept_planes =
                             kept.planes.as_ref().filter(|k| same_picture(&k.steps, &to));
                         match kept_planes {
-                            Some(k) if k.serves(&to, wants, *haze_after) => {
+                            Some(k) if k.serves(&to, wants, *haze_after, *level_scale) => {
                                 st.taps.planes = Some(k.planes.clone());
                             }
                             k => {
@@ -2449,15 +2491,17 @@ fn attempt(
                                         to,
                                         *haze_after,
                                         st.meta.clip_level,
+                                        *level_scale,
                                         *wants,
                                         reuse,
                                     );
                                 } else {
                                     let started = Instant::now();
-                                    st.taps.planes = DetailPlanes::make(
+                                    st.taps.planes = DetailPlanes::make_at_scale(
                                         image,
                                         *haze_after,
                                         st.meta.clip_level,
+                                        *level_scale,
                                         *wants,
                                     )
                                     .map(Arc::new);
@@ -2894,31 +2938,21 @@ fn demosaic_on_device(
         DemosaicMethod::Markesteijn3 => {
             ctx.demosaic_markesteijn(samples, w, h, pattern, Passes::Three)
         }
-        // The device's Markesteijn, and the reference's blend into it:
-        // the mask and the bilinear half are a fraction of the time.
+        // The device's Markesteijn and its blend into it, Markesteijn's
+        // result kept on the device between them; the blend the
+        // reference's where the device declines it.
         DemosaicMethod::Markesteijn3Bilinear => {
-            let mut rgb = ctx.demosaic_markesteijn(samples, w, h, pattern, Passes::Three)?;
-            core_develop::dual::blend_xtrans_bilinear(&mut rgb, samples, w, h, pattern, contrast())
-                .map_err(|e| greycard_gpu::Error::Unsupported(e.to_string()))?;
-            Ok(rgb)
+            ctx.demosaic_markesteijn_bilinear(samples, w, h, pattern, contrast())
         }
         DemosaicMethod::Mimizan => {
             ctx.demosaic_mimizan_until(samples, w, h, pattern, Some(prepared.gains), give_way)
         }
-        // The device's Mimizan and the reference's blend, as for
-        // Markesteijn's; a give-way is the device's error, before it.
+        // The device's Mimizan, read back, and the device's blend into
+        // it; a give-way is the device's error, before it.
         DemosaicMethod::MimizanBilinear => {
             let mut rgb =
                 ctx.demosaic_mimizan_until(samples, w, h, pattern, Some(prepared.gains), give_way)?;
-            core_develop::dual::blend_mimizan_bilinear(
-                &mut rgb,
-                samples,
-                w,
-                h,
-                pattern,
-                contrast(),
-            )
-            .map_err(|e| greycard_gpu::Error::Unsupported(e.to_string()))?;
+            blend_mimizan_on_device(ctx, &mut rgb, samples, w, h, pattern, contrast())?;
             Ok(rgb)
         }
         m => Err(greycard_gpu::Error::Unsupported(format!(
@@ -2926,6 +2960,32 @@ fn demosaic_on_device(
             m.name()
         ))),
     }
+}
+
+/// The X-Trans blend into the device's Mimizan, with Mimizan's floor:
+/// on the device, or the reference's wherever the device declines or
+/// fails it short of a lost device, since a failed blend leaves `rgb`
+/// as it came. So a blend that fails never costs Mimizan's run, nor
+/// counts against Mimizan's room on the card; a lost device is the
+/// walk's.
+fn blend_mimizan_on_device(
+    ctx: &greycard_gpu::Context,
+    rgb: &mut Vec<f32>,
+    samples: &[f32],
+    w: usize,
+    h: usize,
+    pattern: &greycard_core::raw::CfaPattern,
+    contrast: core_develop::dual::DualContrast,
+) -> greycard_gpu::Result<()> {
+    match ctx.blend_mimizan_bilinear(rgb, samples, w, h, pattern, contrast) {
+        Ok(()) => return Ok(()),
+        Err(e @ greycard_gpu::Error::Lost(_)) => return Err(e),
+        Err(greycard_gpu::Error::Unsupported(why)) => on_the_cpu("X-Trans blend", &why),
+        Err(e) => log::warn!("the X-Trans blend on the CPU after the device's failed: {e}"),
+    }
+    core_develop::dual::blend_mimizan_bilinear(rgb, samples, w, h, pattern, contrast)
+        .map(drop)
+        .map_err(|e| greycard_gpu::Error::Unsupported(e.to_string()))
 }
 
 /// The device lent to a CPU stage for a part of its work, and what
@@ -3443,7 +3503,9 @@ fn cpu_op(
         }
         Stage::Negative(options) => {
             let mut image = owned(working(&mut st.buf));
-            walked.negative = Some(negative::negative(&mut image, options));
+            let stats = negative::negative(&mut image, options);
+            log_negative(&stats, image.width, image.height);
+            walked.negative = Some(stats);
             st.buf = Buf::Working(Arc::new(image));
         }
         Stage::Dehaze(options) => {
@@ -3554,8 +3616,58 @@ fn cpu_op(
     Ok(())
 }
 
+/// What the Negative stage used, in one line of the log: the base,
+/// the points, and, for auto points, what the measure read and left
+/// out.
+fn log_negative(stats: &NegativeStats, width: usize, height: usize) {
+    let round = |v: [f32; 3]| v.map(|x| (x * 1000.0).round() / 1000.0);
+    let measured = stats.measured.map_or(String::new(), |m| {
+        let r3 = |x: f32| (x * 1000.0).round() / 1000.0;
+        let points = match (m.axis, m.fallback) {
+            (Some(a), _) => format!(
+                "points {} of the way from the percentiles to the neutral axis{}, \
+                 red {} x green {:+}, blue {} x green {:+}, {} cells in {} bands",
+                r3(a.weight),
+                a.limit
+                    .map_or(String::new(), |t| format!(" (held by {})", t.reason())),
+                r3(a.red.slope),
+                r3(a.red.offset),
+                r3(a.blue.slope),
+                r3(a.blue.offset),
+                a.cells,
+                r3(a.bands)
+            ),
+            (None, Some(why)) => format!("points at each channel's percentiles: {}", why.reason()),
+            (None, None) => "points at the percentiles".to_owned(),
+        };
+        format!(
+            "; {points}; read {} of {}x{} cells, left out {} outside the crop, {} holder, \
+             {} light past the film, {} outside the picture area {:?}",
+            m.cells,
+            m.grid.0,
+            m.grid.1,
+            m.outside_crop,
+            m.holder,
+            m.bright,
+            m.border,
+            m.area.map(|a| a.map(|x| (x * 1000.0).round() / 1000.0)),
+        )
+    });
+    tracing::info!(
+        "negative at {width}x{height}: base {:?}, {} black {:?}, white {:?}, \
+         {} pixels at the floor, {} samples taken for specks{measured}",
+        round(stats.base),
+        if stats.auto { "auto" } else { "manual" },
+        round(stats.black),
+        round(stats.white),
+        stats.clipped,
+        stats.despeckled,
+    );
+}
+
 /// `corrections` made of camera RGB `rgb`, `width` by `height`, in
-/// place.
+/// place. A correction that moves no pixel, such as a panorama's
+/// vignetting, changes the samples where they lie, with no second frame.
 fn lens_in_camera(
     rgb: &mut Vec<f32>,
     width: usize,
@@ -3568,7 +3680,7 @@ fn lens_in_camera(
             height,
             data: std::mem::take(rgb),
         };
-        *rgb = greycard_core::develop::lens::correct(&image, c).0.data;
+        *rgb = greycard_core::develop::lens::correct_owned(image, c).0.data;
     }
 }
 
@@ -4220,6 +4332,7 @@ struct PlanesJob {
     steps: Vec<Step>,
     wants: DetailWants,
     haze_after: Option<greycard_core::develop::local_contrast::LocalContrastOptions>,
+    level_scale: f32,
     started: Instant,
 }
 
@@ -4239,6 +4352,7 @@ impl PlanesJob {
         steps: Vec<Step>,
         haze_after: Option<greycard_core::develop::local_contrast::LocalContrastOptions>,
         clip_level: f32,
+        level_scale: f32,
         wants: DetailWants,
         reuse: Option<Arc<DetailPlanes>>,
     ) -> Option<Self> {
@@ -4252,6 +4366,7 @@ impl PlanesJob {
                     &patched,
                     haze_after,
                     clip_level,
+                    level_scale,
                     wants,
                     reuse.as_deref(),
                     &stop,
@@ -4267,6 +4382,7 @@ impl PlanesJob {
                 steps,
                 wants,
                 haze_after,
+                level_scale,
                 started: Instant::now(),
             }),
             Err(e) => {
@@ -4297,6 +4413,7 @@ impl PlanesJob {
             steps: self.steps.clone(),
             wants: self.wants,
             haze_after: self.haze_after,
+            level_scale: self.level_scale,
             planes,
         });
         planes
@@ -7260,9 +7377,10 @@ mod tests {
 
     /// A learned pair's plain demosaic on a lent device runs there, on
     /// Bayer and X-Trans alike: it is the device's demosaic to the bit,
-    /// and on X-Trans, whose device demosaic is the reference's to the
-    /// bit, the CPU's too. With a profiled denoise to run beside it, it
-    /// stays the CPU's.
+    /// and on X-Trans, whose device Markesteijn is the reference's to
+    /// the bit and whose blend into it is within its tolerance, the
+    /// CPU's within that tolerance. With a profiled denoise to run
+    /// beside it, it stays the CPU's.
     #[test]
     fn a_learned_pair_s_plain_demosaic_runs_on_the_device() {
         let Some(Some(ctx)) = device() else {
@@ -7290,12 +7408,22 @@ mod tests {
             assert!(lent.failed.is_none());
             assert!(same_bits(&plain, &device), "X-Trans: {xtrans}");
             if xtrans {
+                // Markesteijn is the reference's to the bit, and the
+                // blend into it within the blend's tolerance
+                // (greycard-gpu's `tests/xtrans_blend.rs`): a few
+                // values in a thousand past 1e-4, where a lightness
+                // took the next entry of the threshold's table, none
+                // past 0.05.
                 let cpu = plain_for_pair((None, &mut Vec::new()), &prepared, &settings, &|| false)
                     .unwrap()
                     .unwrap();
+                assert_eq!(cpu.len(), plain.len());
+                let apart: Vec<f32> = plain.iter().zip(&cpu).map(|(a, b)| (a - b).abs()).collect();
+                let over = apart.iter().filter(|&&d| d > 1e-4).count();
+                let worst = apart.iter().copied().fold(0.0, f32::max);
                 assert!(
-                    same_bits(&plain, &cpu),
-                    "the device's is not the reference's"
+                    worst <= 0.05 && over as f64 <= (cpu.len() as f64 * 1e-3).max(75.0),
+                    "the device's is not the reference's: {over} past 1e-4, the largest {worst}"
                 );
             }
             // A denoise beside it: the reference's, demosaic and
@@ -8449,6 +8577,22 @@ mod tests {
                 assert_eq!(bits(&kept), before);
                 assert_eq!(bits(&out), bits(&want));
             }
+        }
+
+        #[test]
+        fn a_frame_in_camera_space_is_vignetted_where_it_lies() {
+            // One correction, as in the first test: after two, a copy
+            // could land where the freed frame was and pass for it.
+            let corrections = [VIGNETTING];
+            let want = corrected(&picture(97, 61), &corrections);
+            let mut rgb = picture(97, 61).data;
+            let at = rgb.as_ptr();
+            lens_in_camera(&mut rgb, 97, 61, &corrections);
+            assert_eq!(rgb.as_ptr(), at);
+            assert_eq!(
+                rgb.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                bits(&want)
+            );
         }
     }
 }

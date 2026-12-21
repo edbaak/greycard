@@ -311,6 +311,11 @@ pub(crate) const TABLE: &[Group] = &[
             ),
             // Not on a Mac (`NOT_MAC`).
             line(&["F11"], marked::tr!("Full screen, and back")),
+            // Linux only (`LINUX_ONLY`).
+            line(
+                &["Ctrl+M"],
+                marked::tr!("Hide the menu bar, and bring it back"),
+            ),
             act("zoom-1to1", &["Space"], marked::tr!("Fit or 1:1")),
             act("zoom-3to1", &["Z"], marked::tr!("Fit or 3:1")),
             act(
@@ -481,14 +486,20 @@ pub(crate) const TABLE: &[Group] = &[
                 marked::tr!("White balance from a neutral patch: the pipette"),
             ),
             act(
-                "linear-mask",
+                "masks-panel",
                 &["M"],
-                marked::tr!("New mask with a Linear, placed by the next drag"),
+                marked::tr!("Show or hide the Masks tab"),
             ),
             act(
                 "radial-mask",
                 &["Shift+M"],
                 marked::tr!("New mask with a Radial, placed by the next drag"),
+            ),
+            line(
+                &["Delete", "Backspace"],
+                marked::tr!(
+                    "On the Masks tab, remove the selected shape, or a mask with no shapes"
+                ),
             ),
             // The brush in hand's, as its sliders: the brackets size
             // Lightroom's brush, and Shift and one feather it. The
@@ -621,8 +632,15 @@ const MAC_ONLY: &[&str] = &["Backspace"];
 /// these alone is not on a Mac's sheet.
 const NOT_MAC: &[&str] = &["F11", "Ctrl+Q"];
 
+/// Chords bound only where Slint draws the menu bar in the window (Linux).
+/// On macOS and Windows the OS owns the menu bar, and Cmd+M minimizes on macOS.
+const LINUX_ONLY: &[&str] = &["Ctrl+M"];
+
 /// Whether a chord is bound on this platform.
 fn here(chord: &str, mac: bool) -> bool {
+    if LINUX_ONLY.contains(&chord) && (mac || !crate::window_fit::menu_bar::DRAWN) {
+        return false;
+    }
     if mac {
         !NOT_MAC.contains(&chord)
     } else {
@@ -881,6 +899,7 @@ impl Keymap {
     pub(crate) fn from_saved(saved: &BTreeMap<String, String>) -> Self {
         let mut map = Self::default();
         for (id, text) in saved {
+            let id = renamed(id);
             let taken = if text.trim().is_empty() {
                 map.clear(id)
             } else {
@@ -1488,6 +1507,18 @@ fn log_conflicts(map: &Keymap) {
     }
 }
 
+/// Legacy action ids from older settings files mapped to their current ids.
+/// If both exist in settings, the current id takes precedence.
+const RENAMED: &[(&str, &str)] = &[("linear-mask", "masks-panel")];
+
+/// Resolve a potentially legacy action id to its current id in `TABLE`.
+fn renamed(id: &str) -> &str {
+    RENAMED
+        .iter()
+        .find(|(old, _)| *old == id)
+        .map_or(id, |(_, new)| *new)
+}
+
 /// The bindings settings.json keeps, put in force and on both sheets.
 pub(crate) fn load(app: &App, saved: &BTreeMap<String, String>) {
     let map = Keymap::from_saved(saved);
@@ -1499,6 +1530,63 @@ pub(crate) fn load(app: &App, saved: &BTreeMap<String, String>) {
     show(app, "");
     show_bindings(app);
     crate::sidebars::show(app);
+    app.set_keys_rev(app.get_keys_rev() + 1);
+}
+
+/// Return the Slint shortcut for the action whose default chord is `default`.
+///
+/// Only modifier chords (`Ctrl`/`Cmd`, `Alt`, `Meta`) are returned. Bare single
+/// keys stay in the window key handler. Returns empty when `live` is false
+/// (e.g., while a text field or shortcut recorder has focus), when the action
+/// is unbound, or when another action has been rebound onto the same chord.
+pub(crate) fn menu_keys(default: &str, live: bool) -> slint::Keys {
+    if !live {
+        return slint::Keys::default();
+    }
+    let now = with_map(|m| {
+        let Some(a) = actions().iter().find(|a| a.default == default) else {
+            return Some(default.to_string());
+        };
+        let chord = m.chord_of(a).to_string();
+        let taken = !m.moved.contains_key(a.id)
+            && actions()
+                .iter()
+                .any(|b| b.id != a.id && m.moved.contains_key(b.id) && m.holds(b, &chord));
+        (!taken).then_some(chord)
+    });
+    now.and_then(|c| menu_chord_keys(&c)).unwrap_or_default()
+}
+
+/// Parse a chord string (e.g. `"Ctrl+Shift+E"`) into `slint::Keys` if it
+/// includes a menu-eligible modifier (`Control`, `Alt`, or `Meta`).
+/// Slint maps `Control` to `Cmd` on macOS.
+fn menu_chord_keys(chord: &str) -> Option<slint::Keys> {
+    // The key is what follows the last `+`, itself a `+` for "Ctrl++".
+    let (mods, key) = match chord.strip_suffix("++") {
+        Some(mods) => (mods, "+"),
+        None => chord.rsplit_once('+')?,
+    };
+    if key.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for m in mods.split('+') {
+        parts.push(match m {
+            "Ctrl" => "Control",
+            "Shift" => "Shift",
+            "Alt" => "Alt",
+            "Meta" => "Meta",
+            _ => return None,
+        });
+    }
+    if !parts
+        .iter()
+        .any(|p| matches!(*p, "Control" | "Alt" | "Meta"))
+    {
+        return None;
+    }
+    parts.push(key);
+    slint::Keys::from_parts(parts).ok()
 }
 
 /// The bindings changed from the Settings sheet: logged, written to
@@ -1512,6 +1600,7 @@ fn changed(app: &App, state: &Rc<Shared>) {
     show(app, "");
     show_bindings(app);
     crate::sidebars::show(app);
+    app.set_keys_rev(app.get_keys_rev() + 1);
 }
 
 /// Current chord bound to the action with id `action_id`, or empty if unbound or unknown.
@@ -1531,6 +1620,7 @@ pub(crate) fn bound_now(action_id: &str) -> String {
 /// The Settings sheet's Keys section: a press taken as an action's
 /// new chord, and Reset to defaults.
 pub(crate) fn install_sheet(app: &App, state: &Rc<Shared>) {
+    app.on_menu_key(|default, _, live| menu_keys(&default, live));
     {
         let (state, app_weak) = (state.clone(), app.as_weak());
         // True when the press ends the listening: a chord, taken or
@@ -1579,6 +1669,7 @@ pub(crate) fn install_sheet(app: &App, state: &Rc<Shared>) {
 /// defaults; [`load`] puts settings.json's in.
 pub(crate) fn install(app: &App) {
     KEYMAP.with(|m| m.borrow_mut().reset());
+    app.on_menu_chord_repeat(|chord| menu_repeat::ran(&chord));
     {
         // The Loupe's keys whenever the grid (the lightbox's too) is
         // not up; the brush's as the handler's tools have it, in
@@ -1653,6 +1744,8 @@ pub(crate) fn install(app: &App) {
         });
     }
 }
+
+pub(crate) mod menu_repeat;
 
 #[cfg(test)]
 mod tests;

@@ -576,6 +576,22 @@ mod tests {
                 "d8622126ea3f1f14e5729b8943474bd5148a3d5dc610887c742b6fc34e4a4ccb",
                 "ecb5fee01c77397911f8295f338f9cd94047ebd73e796e79ba0b11d12772ecbd",
             )),
+            13 => Some((
+                "887e63b79b8768d25e720585eaf791c8d3554ab443b0b8eef935e4a72252c099",
+                "d2eda67374c5ac2c81f61a2ee6baad335d5b632b12197208177d82487296589d",
+            )),
+            14 => Some((
+                "851b341fdbc8c75d12e91230f1d3d4b5d0f093bd3b23c5d5f79e964031864e51",
+                "7e1f073fd8eab65898445f3f04df0ba1fa10ede12d51e607d95e93f0deaf5386",
+            )),
+            15 => Some((
+                "5fa00ac9b453b7ed0056c26c24e3f9a84992a2727972af624d095358d248ff2e",
+                "9f5c1d9bc3cac753b1d1e97ed2882dbf1b693a26c365f962179866581cacfcd7",
+            )),
+            16 => Some((
+                "a4e3f8232992c67cdc34634e2e2416834ef0097ca5f99c40a5ee17a1b9f37d54",
+                "98d2481e2e1c12aac8911b96df8b02604ca053261e5c964cea1482ece87e738d",
+            )),
             _ => None,
         };
         if greycard_render::export::SOFTWARE == "greycard 0.14.1"

@@ -657,6 +657,7 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
     crate::panel::filter_columns::show_tabs(&app, &remembered);
     app.set_actual_pixels(remembered.actual_pixels);
     app.set_keep_zoom(remembered.keep_zoom);
+    crate::panel::viewport::show_zoom_prefs(&app, &remembered);
     app.set_camera_profiles_all(remembered.profiles_all_cameras);
     if remembered.curve_mode == PARAMETRIC {
         app.set_curve_mode(PARAMETRIC.into());
@@ -907,6 +908,7 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
         st.views.recent = recent;
         st.views.tree = tree;
         st.develop.zoom = zoom;
+        st.develop.fill = remembered.zoom_fill;
         st.develop.mat = remembered.mat;
         st.develop.scope = scope;
         app.set_depth_offered(greycard_engine::ai::depth_offered(store.as_ref()));
@@ -962,6 +964,7 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
     );
     app.set_xmp_sidecars(state.borrow().window.xmp_sidecars);
     app.set_cull_move_on(state.borrow().culling.cull_move_on);
+    crate::window_fit::menu_bar::show_kept(&app, remembered.menu_bar_shown);
     // The browser's list under the filter asked for, the files it
     // hides left out of the strip and the grid; and the chips, which
     // count the folder whether or not anything is filtered.
@@ -1467,6 +1470,7 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
                         app.get_view_width().max(1) as u32,
                         app.get_view_height().max(1) as u32,
                     );
+                    st.develop.crop_mode = app.get_crop_mode();
                     let zoom = effective_zoom(st, vw, vh);
                     // What the view shows, for the worker's next
                     // develop to sharpen first.
@@ -1479,8 +1483,10 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
                     crate::panel::mask::tool_down(st, &app);
                     // The readout, from the one place the zoom is settled
                     // per frame, so it cannot go stale.
-                    let label =
-                        zoom_label(st.develop.zoom_glide.map_or(st.develop.zoom, |g| g.asked));
+                    let label = zoom_label(
+                        st.develop.zoom_glide.map_or(st.develop.zoom, |g| g.asked),
+                        crate::panel::viewport::fills(st),
+                    );
                     if app.get_zoom_text() != label {
                         app.set_zoom_text(label);
                     }
@@ -2688,6 +2694,7 @@ pub(crate) fn remembered_folder(settings: &settings::Settings) -> Option<PathBuf
 /// settings the panel's choices made, for the file at close.
 pub(crate) fn take_state_choices(settings: &mut settings::Settings, st: &State) {
     settings.mat = st.develop.mat;
+    settings.zoom_fill = st.develop.fill;
     settings.shared.export_presets = st.work.export_presets.clone();
     settings.export_last_folder = st
         .work
@@ -2817,6 +2824,7 @@ fn merged(
         cull_move_on,
         loupe_cull,
         cull_developed,
+        menu_bar_shown,
         sort,
         lenses_declined,
         models_asked,
@@ -2868,6 +2876,8 @@ fn merged(
         display_monitor: _,
         canvas_color: _,
         mat: _,
+        zoom_fill: _,
+        user_zoom: _,
         collapsed: _,
         unfolded: _,
         section_orders: _,
@@ -2909,6 +2919,7 @@ fn merged(
     settings.cull_move_on = cull_move_on;
     settings.loupe_cull = loupe_cull;
     settings.cull_developed = cull_developed;
+    settings.menu_bar_shown = menu_bar_shown;
     settings.sort = sort;
     settings.lenses_declined = lenses_declined;
     settings.models_asked = models_asked;
@@ -3221,6 +3232,9 @@ pub(crate) fn remember(app: &App) -> settings::Settings {
         canvas_color: render::canvas_name(app.get_canvas_choice()).to_string(),
         // The state's, put in by `take_state_choices`.
         mat: false,
+        // The state's, put in by `take_state_choices`.
+        zoom_fill: false,
+        user_zoom: Some(app.get_click_zoom().clamp(0.02, 16.0)),
         // Written as the switch is flipped; the caller keeps the file's.
         actual_pixels: false,
         // Written as the switch is flipped; the caller keeps the file's.
@@ -3266,6 +3280,8 @@ pub(crate) fn remember(app: &App) -> settings::Settings {
         // Written as the Loupe's mode and Cull's switch change.
         loupe_cull: false,
         cull_developed: false,
+        // Persisted when the drawn menu bar is toggled.
+        menu_bar_shown: false,
         lenses_declined: false,
         models_asked: false,
         // Written as the RawTherapee offer is answered.

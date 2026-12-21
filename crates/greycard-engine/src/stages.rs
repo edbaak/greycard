@@ -833,8 +833,9 @@ impl Stage {
     /// but bilinear. The viewport, the prefetch, and the export run
     /// it there, so a base the one makes is the same demosaic the others
     /// would. Markesteijn blended with bilinear runs its Markesteijn
-    /// there and its blend on the CPU (`walk::demosaic_on_device`), and
-    /// Mimizan blended with bilinear likewise.
+    /// and its blend there, the blend on the CPU where the device
+    /// declines it (`walk::demosaic_on_device`), and Mimizan blended
+    /// with bilinear likewise.
     pub fn demosaics_on_device(&self) -> bool {
         matches!(
             self,
@@ -879,6 +880,11 @@ impl Stage {
             // A depth map is its turn's own.
             #[cfg(any(test, feature = "testing"))]
             Stage::DepthProbe(_) => false,
+            // Measured points are read off a grid laid from the
+            // picture's corner, and the holder's lines are peeled side
+            // by side in order, so a turned picture can measure other
+            // points; manual points are the same pixel for pixel.
+            Stage::Negative(o) => !o.auto_black_white,
             Stage::Prepare(_)
             | Stage::Ca(_)
             | Stage::CaFit(_)
@@ -893,7 +899,6 @@ impl Stage {
             | Stage::Warp(_)
             | Stage::IntoWorking { .. }
             | Stage::Blend { .. }
-            | Stage::Negative(_)
             | Stage::White { .. }
             | Stage::Orient(_)
             | Stage::Retouch(..)
@@ -1007,6 +1012,7 @@ pub enum Tap {
     Planes {
         wants: DetailWants,
         haze_after: Option<LocalContrastOptions>,
+        level_scale: f32,
         beside: bool,
     },
     /// The learned masks' rasters.
@@ -1734,11 +1740,13 @@ pub fn stages(
         sample: false,
         ..wants
     };
+    let headroom = greycard_edit::baseline::shown(facts.headroom());
     let global = edit.detail.options();
     if wants.bands() && *purpose != Purpose::ModelsSee {
         s.tap(Tap::Planes {
             wants,
             haze_after: global.filter(|_| wants.haze),
+            level_scale: headroom.exp2(),
             beside: !reduced,
         });
     }
@@ -1750,7 +1758,11 @@ pub fn stages(
         s.tap(Tap::SharpenGuide);
     }
     s.op_if(global.map(Stage::LocalContrast));
-    s.op_if(edit.detail.dehaze_options().map(Stage::Dehaze));
+    s.op_if(
+        edit.detail
+            .dehaze_options()
+            .map(|o| Stage::Dehaze(o.at_headroom(headroom))),
+    );
     if *purpose == Purpose::ModelsSee {
         return s;
     }
@@ -1779,7 +1791,7 @@ pub fn stages(
     // has more of to a photosite. No bin: a reduced develop does not
     // sharpen.
     let at = |o: SharpenOptions| {
-        o.at_headroom(greycard_edit::baseline::shown(facts.headroom()))
+        o.at_headroom(headroom)
             .at_pixels_per_site(facts.pixels_per_site())
     };
     match (edit.sharpen.options(), wants.sharpen) {
@@ -2539,6 +2551,72 @@ mod tests {
         assert_eq!(scale_of(&edit, &merge(tag)).level_scale, shown.exp2());
     }
 
+    /// Dehaze and the masks' detail planes read a merge's levels at its
+    /// reference frame's exposure; any other raw's as they are.
+    #[test]
+    fn the_dehaze_reads_a_merge_at_its_headroom() {
+        let dehaze_of = |edit: &Edit, facts: &Facts| {
+            stages(edit, &Purpose::Viewport, facts, None)
+                .ops()
+                .find_map(|o| match o {
+                    Stage::Dehaze(options) => Some(*options),
+                    _ => None,
+                })
+                .expect("a dehaze")
+        };
+        let planes_scale = |edit: &Edit, facts: &Facts| {
+            stages(edit, &Purpose::Viewport, facts, None)
+                .steps
+                .iter()
+                .find_map(|s| match s {
+                    Step::Tap(Tap::Planes { level_scale, .. }) => Some(*level_scale),
+                    _ => None,
+                })
+                .expect("detail planes")
+        };
+        let merge = |headroom| Facts {
+            input: InputKind::Raw {
+                pattern: None,
+                crop: (6000, 4000),
+                tag: Orientation::Normal,
+                warp: None,
+                shading: false,
+                merged: true,
+                headroom,
+                makers: None,
+                own_render: false,
+                lens_corrected: false,
+                monochrome: false,
+                white: None,
+                gains: None,
+            },
+            ..raw(0)
+        };
+        let mut edit = Edit::default();
+        edit.detail.dehaze = 0.5;
+        let mut mask = greycard_edit::Adjustment::default();
+        mask.mask.components.push(greycard_edit::mask::Component {
+            shape: greycard_edit::mask::Shape::LUMINANCE,
+            ..Default::default()
+        });
+        mask.look.detail.dehaze = 0.4;
+        edit.adjustments.push(mask);
+        assert_eq!(
+            dehaze_of(&edit, &raw(0)),
+            edit.detail.dehaze_options().unwrap()
+        );
+        assert_eq!(dehaze_of(&edit, &merge(0.0)).level_scale, 1.0);
+        assert_eq!(dehaze_of(&edit, &merge(1.5)).level_scale, 1.5f32.exp2());
+        assert_eq!(planes_scale(&edit, &raw(0)), 1.0);
+        assert_eq!(planes_scale(&edit, &merge(1.5)), 1.5f32.exp2());
+        let tag = 1.5537f32;
+        let shown = greycard_render::finish::Baseline::DEFAULT
+            .with_headroom(tag)
+            .headroom();
+        assert_eq!(dehaze_of(&edit, &merge(tag)).level_scale, shown.exp2());
+        assert_eq!(planes_scale(&edit, &merge(tag)), shown.exp2());
+    }
+
     /// The defringe's radius and a fixed sharpen radius are in the
     /// sensor's pixels: on a camera merge each takes its pixels a
     /// photosite, the same in the viewport and the export, and the
@@ -2862,9 +2940,38 @@ mod tests {
             }
         }
         let stage = Stage::Negative(NegativeOptions::default());
-        assert!(stage.commutes_with_turn());
+        assert!(stage.commutes_with_turn(), "manual points");
         assert!(!stage.device() && !stage.in_memory_on_device());
         assert_eq!(stage.name(), "negative");
+    }
+
+    /// Measured points are read off a grid laid from the picture's
+    /// corner, so a converted picture at one turn is not the turned
+    /// picture at another, and is never reused across a turn; manual
+    /// points are. The edit's own stage says which: Auto, as the
+    /// section turns on, does not commute.
+    #[test]
+    fn a_negative_measuring_its_points_does_not_commute_with_a_turn() {
+        let measured = Stage::Negative(NegativeOptions {
+            auto_black_white: true,
+            ..NegativeOptions::default()
+        });
+        assert!(!measured.commutes_with_turn());
+        let manual = Stage::Negative(NegativeOptions {
+            auto_black_white: false,
+            ..NegativeOptions::default()
+        });
+        assert!(manual.commutes_with_turn());
+        let edit = Edit {
+            negative: greycard_edit::Negative::on(greycard_edit::NegativeKind::ColorNegative),
+            ..Default::default()
+        };
+        let s = stages(&edit, &Purpose::Viewport, &raw(0), None);
+        let stage = s
+            .ops()
+            .find(|o| matches!(o, Stage::Negative(_)))
+            .expect("a converting edit has the stage");
+        assert!(!stage.commutes_with_turn(), "auto points, the default");
     }
 
     /// A converting Negative develops its scan at As shot white,

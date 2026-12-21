@@ -363,14 +363,14 @@ mod tests {
             "{}",
             line.purpose
         );
-        assert_eq!(line.size, "12 MB");
+        assert_eq!(line.size, "13 MB");
         assert_eq!(line.status, not_fetched());
         assert_eq!(app.get_film_data_fetch_label(), tr!("Download"));
         assert!(app.get_film_data_fetch_enabled());
         // Shown with the models' lines.
         app.set_film_data_line(ModelLine::default());
         crate::panel::models::show(&mut state.borrow_mut(), &app);
-        assert_eq!(app.get_film_data_line().size, "12 MB");
+        assert_eq!(app.get_film_data_line().size, "13 MB");
     }
 
     /// Download sends one fetch and puts a row on the jobs list with a
@@ -413,7 +413,7 @@ mod tests {
     /// The data landed on an open raw whose edit carries a film: the
     /// open frame develops again (its last develop was without the
     /// film), and once the pack is offered to the window, as `install`
-    /// offers the one the download read, the Film tab's button is there
+    /// offers the one the download read, the FILM section is there
     /// without a restart.
     #[test]
     fn a_film_waiting_on_the_data_develops_when_it_lands() {
@@ -428,11 +428,12 @@ mod tests {
             st.develop.edit.film.paper = "test_paper".into();
             crate::panel::film::show(&app, &st.develop.edit.film);
         }
-        let button = |app: &App| {
+        app.set_panel_tab("Film".into());
+        let section = |app: &App| {
             crate::testing::settle(app);
-            crate::testing::keyed(app, "StripIcon::root", "film").is_some()
+            crate::testing::count_id(app, "FilmSection::root") > 0
         };
-        assert!(!button(&app));
+        assert!(!section(&app));
         let before = state.borrow().develop.generation;
         deliver(&app, Outcome::FilmFetched);
         for _ in 0..20 {
@@ -444,7 +445,7 @@ mod tests {
             "the open frame developed again"
         );
         crate::panel::film::offer(&app, greycard_engine::film::made_pack());
-        assert!(button(&app), "the tab without a restart");
+        assert!(section(&app), "the section without a restart");
     }
 
     /// The row's Stop sets the download's stop; its landing, stopped,
@@ -548,7 +549,7 @@ mod tests {
             assert_eq!(app.get_film_data_line().status, not_fetched());
             assert!(app.get_film_data_fetch_enabled());
             // The rest's size, not the whole's.
-            assert_eq!(app.get_film_data_line().size, "0.3 MB");
+            assert_eq!(app.get_film_data_line().size, "0.9 MB");
             fetch(&mut state.borrow_mut(), &app);
             assert_eq!(state.borrow().sheets.film.sent, 1);
         });
@@ -557,7 +558,7 @@ mod tests {
             show(&state.borrow(), &app);
             assert_eq!(app.get_film_data_line().status, tr!("in the store"));
             assert!(!app.get_film_data_fetch_enabled());
-            assert_eq!(app.get_film_data_line().size, "12 MB");
+            assert_eq!(app.get_film_data_line().size, "13 MB");
         });
         state.borrow_mut().sheets.film.landed = false;
         with_read(Some(whole_pack()), || {
@@ -665,7 +666,7 @@ mod tests {
         );
         let line = app.get_film_data_line();
         assert!(line.license.contains("CC BY-SA 4.0"), "{}", line.license);
-        assert_eq!(in_place(&app), format!("12 MB · {}", not_fetched()));
+        assert_eq!(in_place(&app), format!("13 MB · {}", not_fetched()));
         assert_eq!(
             app.get_film_data_panel_purpose(),
             tr!(
@@ -702,7 +703,7 @@ mod tests {
         );
         assert_eq!(
             in_place(&app),
-            format!("12 MB · {}", tr!("downloading {pct}%", pct = 50))
+            format!("13 MB · {}", tr!("downloading {pct}%", pct = 50))
         );
         // The status bar rounds as the line's size does.
         let mb = |b: u64| (b + 500_000) / 1_000_000;
@@ -744,7 +745,7 @@ mod tests {
         crate::testing::settle(&app);
         assert_eq!(
             in_place(&app),
-            format!("12 MB · {}", tr!("failed: {why}", why = "no network"))
+            format!("13 MB · {}", tr!("failed: {why}", why = "no network"))
         );
         assert!(!in_place(&app).contains("fetching x"));
         assert!(app.get_film_data_fetch_enabled());
@@ -753,8 +754,8 @@ mod tests {
     }
 
     /// The start's read of the store answered with no data: the window
-    /// is told as `film::install`'s closure tells it, and the Film tab
-    /// offers the download.
+    /// is told as `film::install`'s closure tells it, and the Film tab's
+    /// FILM section offers the download.
     #[test]
     fn the_starts_read_offers_the_download() {
         greycard_engine::film::pack();
@@ -762,23 +763,28 @@ mod tests {
         let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
         app.invoke_select(0);
         app.set_raw_input(true);
+        app.set_panel_tab("Film".into());
         assert!(!app.get_film_offered());
-        assert!(crate::testing::keyed(&app, "StripIcon::root", "film").is_none());
+        assert_eq!(crate::testing::count_id(&app, "FilmSection::root"), 0);
         crate::panel::film::answered(&app, None, false);
         assert!(app.get_film_offered());
-        assert_eq!(app.get_film_data_line().size, "12 MB");
-        assert!(crate::testing::keyed(&app, "StripIcon::root", "film").is_some());
+        assert_eq!(app.get_film_data_line().size, "13 MB");
+        crate::testing::settle(&app);
+        assert_eq!(crate::testing::count_id(&app, "FilmSection::root"), 1);
     }
 
     /// Data that cannot be offered (a license unstated, nowhere to
-    /// fetch it from) has neither offer nor tab, as before.
+    /// fetch it from) has neither offer nor FILM section; the tab stays,
+    /// for the NEGATIVE section.
     #[test]
-    fn data_not_offered_keeps_the_tab_away() {
+    fn data_not_offered_keeps_the_film_section_away() {
         NOT_OFFERED.with(|n| n.set(true));
         let (app, state) = on_the_film_tab();
         assert!(!app.get_film_offered());
         assert_eq!(app.get_film_data_line().name, "");
-        assert!(crate::testing::keyed(&app, "StripIcon::root", "film").is_none());
+        assert!(crate::testing::keyed(&app, "StripIcon::root", "film").is_some());
+        assert_eq!(crate::testing::count_id(&app, "FilmSection::root"), 0);
+        assert_eq!(crate::testing::count_id(&app, "NegativeSection::root"), 1);
         assert!(!built(&app, "film-fetch-button"));
         assert!(!built(&app, "film-exposure-slider"));
         fetch(&mut state.borrow_mut(), &app);

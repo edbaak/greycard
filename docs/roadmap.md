@@ -82,8 +82,6 @@ and Diffusion, and a Lens blur by the picture's depth.
       "Auto black and white points", "Use this base for the roll",
       "Raw scans and 16-bit TIFFs only.", "Film base", "Black and
       white points", and the dropper's hint
-- [ ] The Negative section moved into the Film tab, with its guide
-      page (§937)
 - [ ] The Look switch's history words signed off (§938): "Look on",
       "Look off"
 - [ ] The side panels' words signed off (§939): "LIBRARY", "DEVELOP",
@@ -684,9 +682,6 @@ What we mean to build, in no order within a theme.
       file's levels and starts early (weight 0.62 against 1.0 five
       stops under grey at 1.55 stops); decide where the highlight
       fade sits with it (§741)
-- [ ] Dehaze on a merge with headroom: the guide's epsilon is off by
-      the headroom squared (69 times on a 3 stop HDR merge), so the
-      transmission is softer and halos wider (§741)
 - [ ] A luminance range mask on a merge with headroom: lightness
       reads under the reference frame's, 0.49 of it at 3 stops (§741)
 - [ ] A bracket finder: a burst whose EXIF exposures step marked as a
@@ -940,6 +935,11 @@ What we mean to build, in no order within a theme.
 
 ### The interface
 
+- [ ] A setting changed by a held key and the wheel, a two-finger
+      scroll, a drag, or the arrows, a key a slider, each bound on the
+      Keys page, the whole hold one step in the history; its name not
+      settled (issues 375 and 804, discussion 303, PR 821; aimed at
+      0.16.0)
 - [ ] A crop that cannot stay about its own center under Angle or the
       tilts jumps to the frame's middle; step it toward the center
       instead (PR 336, discussion 149)
@@ -973,15 +973,6 @@ What we mean to build, in no order within a theme.
       edit, side by side or split, is there since §863. The full version,
       the reference redeveloped at the viewport's size and following
       a proof, waits for someone to ask
-- [ ] A menu bar: File, Edit, View, Frame and Help through Slint's
-      MenuBar, which the winit backend hands to the native bar on
-      macOS and Windows (muda, already in the build; SLINT_NO_MUDA
-      turns it off for a snapshot) and draws in the window on Linux;
-      each entry a callback the window already has, its chord shown
-      from the keys table so the menus and the help sheet never
-      drift; the app menu with Quit comes with the backend. On all
-      three platforms, the drawn bar on Linux included. Offered by a
-      contributor, macOS first (discussion 89, 2026-11-12)
 - [ ] The UI scale changed live, without a restart: the scale-changed
       event dispatched on the open window, then every cached size
       checked (the window fit, the strip's row heights, the viewport

@@ -672,7 +672,7 @@ fn light_opened_after_a_mask_is_made_folds_mask() {
 /// One section open at a time, and MASK and LIGHT left open while
 /// no section of the mask's was made (as a restored session leaves
 /// them): a mask chosen in the list, by the edit (undo, redo), or
-/// made by M shows MASK alone, since a mask is what was asked for.
+/// made with a shape in hand shows MASK alone, since a mask is what was asked for.
 #[test]
 fn a_mask_chosen_or_made_shows_mask_alone_over_folds_set_unmade() {
     let both_open = |app: &App| {
@@ -714,23 +714,27 @@ fn a_mask_chosen_or_made_shows_mask_alone_over_folds_set_unmade() {
         "chosen by the edit"
     );
 
-    // Made by M, from Develop.
+    // Made with a shape in hand, as Shift+M makes one, from Develop.
     let (app, _state, _worker) = one_open_window(true, crate::testing::folder(1));
     app.invoke_select(0);
     settled(&app);
     both_open(&app);
-    crate::testing::press(&app, "m");
+    crate::testing::linear_in_hand(&app);
     settled(&app);
     assert_eq!(
         (app.get_panel_tab().as_str(), app.get_target()),
         ("Masks", 1)
     );
-    assert_eq!(open_folds(&app), ["adjustments", "mask"], "made by M");
+    assert_eq!(
+        open_folds(&app),
+        ["adjustments", "mask"],
+        "made with a shape in hand"
+    );
 }
 
 /// One section open at a time, a mask chosen, and a section of its
 /// other than LIGHT opened by its header (MASK folds): a second mask
-/// made by New mask or by M shows MASK alone, then and after either
+/// made by New mask or with a shape in hand shows MASK alone, then and after either
 /// mask is chosen again (issue 211).
 #[test]
 fn a_mask_made_over_a_chosen_masks_open_section_shows_mask_alone() {
@@ -742,7 +746,10 @@ fn a_mask_made_over_a_chosen_masks_open_section_shows_mask_alone() {
     ];
     for by_m in [false, true] {
         for (section, fold) in sections {
-            let how = format!("{fold}, made by {}", if by_m { "M" } else { "New mask" });
+            let how = format!(
+                "{fold}, made by {}",
+                if by_m { "a shape in hand" } else { "New mask" }
+            );
             let (app, _state, _worker) = one_open_window(true, crate::testing::folder(1));
             app.invoke_select(0);
             settled(&app);
@@ -752,7 +759,7 @@ fn a_mask_made_over_a_chosen_masks_open_section_shows_mask_alone() {
             click_header(&app, section);
             assert_eq!(open_folds(&app), ["adjustments", fold], "{how}: opened");
             if by_m {
-                crate::testing::press(&app, "m");
+                crate::testing::linear_in_hand(&app);
                 settled(&app);
             } else {
                 click_new_mask(&app);
@@ -974,11 +981,11 @@ fn the_wheel_lets_go_of_a_section_being_brought_into_view() {
     assert_eq!(app.get_panel_scroll(), 0.0, "and it stays there");
 }
 
-/// X-Trans's six methods take three rows of two, each shown by the
-/// name presets and the command line use; Bayer's six and a resting
-/// menu's one stay on one line.
+/// Each mosaic's six methods take three rows of two, alike on Bayer and
+/// X-Trans, each shown by the name presets and the command line use;
+/// a resting menu's one stays on one line.
 #[test]
-fn the_x_trans_demosaics_take_three_rows() {
+fn the_demosaics_take_three_rows_of_two() {
     use crate::panel::browser::OpenMosaic;
     use greycard_core::raw::Mosaic;
     let app = window(1);
@@ -998,18 +1005,31 @@ fn the_x_trans_demosaics_take_three_rows() {
     );
     assert_eq!(app.get_demosaic(), "markesteijn-3-bilinear");
     show_demosaic(OpenMosaic::Known(Mosaic::Bayer), Demosaic::default(), &app);
-    assert_eq!(app.get_demosaics().row_count(), 6);
-    assert_eq!(app.get_demosaics_per_row(), 0);
+    let shown: Vec<String> = app.get_demosaics().iter().map(|s| s.to_string()).collect();
+    assert_eq!(
+        shown,
+        ["amaze-vng4", "rcd-vng4", "amaze", "rcd", "vng4", "bilinear"]
+    );
+    assert_eq!(app.get_demosaics_per_row(), 2);
+    assert_eq!(app.get_demosaic(), "amaze-vng4");
     show_demosaic(OpenMosaic::Unknown, Demosaic::Markesteijn3Bilinear, &app);
+    assert_eq!(app.get_demosaics_per_row(), 0);
+    show_demosaic(
+        OpenMosaic::Known(Mosaic::OtherRgb),
+        Demosaic::default(),
+        &app,
+    );
+    assert_eq!(app.get_demosaics().row_count(), 1);
     assert_eq!(app.get_demosaics_per_row(), 0);
 }
 
-/// The X-Trans menu, its names drawn in the panel's font, fits the
-/// panel at its narrowest and widest with room to spare: no option runs
-/// past the panel's view, and each row's names at their own width take
-/// at most 90% of the row, so a font a tenth wider still fits.
+/// The Bayer and X-Trans menus, their names drawn in the panel's font,
+/// lie in three rows of two, in the menu's order, and fit the panel at
+/// its narrowest and widest with room to spare: no option runs past the
+/// panel's view, and each row's names at their own width take at most
+/// 90% of the row, so a font a tenth wider still fits.
 #[test]
-fn the_x_trans_demosaics_fit_the_panel_with_room() {
+fn the_demosaics_fit_the_panel_with_room() {
     use crate::panel::browser::OpenMosaic;
     use greycard_core::raw::Mosaic;
     use i_slint_backend_testing::ElementHandle;
@@ -1039,8 +1059,7 @@ fn the_x_trans_demosaics_fit_the_panel_with_room() {
         });
         found
     };
-    let mosaic = Mosaic::XTrans;
-    {
+    for mosaic in [Mosaic::Bayer, Mosaic::XTrans] {
         for width in [280.0, 334.0] {
             app.set_right_size(width);
             show_demosaic(OpenMosaic::Known(mosaic), Demosaic::default(), &app);
@@ -1060,6 +1079,20 @@ fn the_x_trans_demosaics_fit_the_panel_with_room() {
                 names.len(),
                 "{mosaic:?}: every method drawn at {width}"
             );
+            // Three rows, each the menu's next two, top to bottom.
+            let mut rows: Vec<Vec<String>> = Vec::new();
+            let mut last_y = f32::NAN;
+            for e in &options {
+                let y = e.absolute_position().y;
+                if (y - last_y).abs() > 0.5 || last_y.is_nan() {
+                    rows.push(Vec::new());
+                    last_y = y;
+                }
+                let label = e.accessible_label().unwrap_or_default().to_string();
+                rows.last_mut().unwrap().push(label);
+            }
+            let want: Vec<Vec<String>> = names.chunks(2).map(|r| r.to_vec()).collect();
+            assert_eq!(rows, want, "{mosaic:?} at {width}: three rows of two");
             for e in &options {
                 let end = e.absolute_position().x + e.size().width;
                 assert!(
@@ -2788,6 +2821,8 @@ fn the_negatives_points_keep_their_gap() {
     for (_, _, set) in FOLDS {
         set(&app, true);
     }
+    // NEGATIVE is the Film tab's.
+    app.set_panel_tab("Film".into());
     app.set_collapsed_negative(false);
     app.set_negative_enabled(true);
     app.set_negative_film_type("color-negative".into());

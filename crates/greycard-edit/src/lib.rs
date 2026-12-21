@@ -121,7 +121,10 @@ pub const VERSION: u32 = 10;
 /// Not in the pictures' key while one process exists: raising it must
 /// re-key them (`key::DEVELOP_RECIPE`, or for a change to the finish
 /// alone the engine's `edited_pictures::EDITED_RECIPE`, or for one to
-/// how a DNG alone is read `greycard_core::decode::DNG_DECODE`, and
+/// how a DNG alone is read `greycard_core::decode::DNG_DECODE`, or a
+/// Sony ARW alone `greycard_core::decode::SONY_DECODE`, or how the
+/// Negative section measures its points `key::NEGATIVE_MEASURE`, or
+/// how it converts `key::NEGATIVE_CONVERT`, and
 /// `key::PROCESS_KEYED` with it, which a test holds to this).
 ///
 /// 2: the gamut op at the output in the clamp's place (the floor before
@@ -187,7 +190,38 @@ pub const VERSION: u32 = 10;
 /// loses the colored strokes along the rows and columns that
 /// Markesteijn alone draws in it, 2026-12-18. A Bayer or monochrome
 /// file, or an X-Trans one with a demosaic chosen, renders as at 11.
-pub const PROCESS: u32 = 12;
+///
+/// 13: a Sony raw saved at the M or S size develops at the camera's
+/// white balance, its gains read from the SR2 directory and taken as
+/// the analog balance, where rawler's gains of one put the white far
+/// below the locus, 2026-12-19. Any other file, and a full-size ARW,
+/// renders as at 12.
+///
+/// 14: the Negative section's automatic black and white points are read
+/// off the picture box-averaged into a grid of the frame's shares, not
+/// pixel by pixel, so noise and the floor's stray samples of a dim
+/// channel no longer set them; and with no crop, a frame in a holder is
+/// measured inside the picture area found, the holder, light past the
+/// film, and a clear border left out, 2026-12-19. An edit with the
+/// section off, a slide, or manual points renders as at 13.
+///
+/// 15: Dehaze scales its guided filter's epsilon by a merge's headroom
+/// squared and its airlight floor by headroom, so a merge with headroom
+/// is dehazed as its reference frame is, 2026-12-20. A file with no
+/// headroom, or an edit with Dehaze at zero, renders as at 14.
+///
+/// 16: the Negative section normalizes each channel's density between
+/// its own black and white points under one curve of green's contrast,
+/// where one gamma served all three, so a film whose channels differ in
+/// contrast converts grey; color film's measured red and blue points
+/// are moved from each channel's percentiles toward green's through the
+/// frame's neutral axis, as far as it is trusted, so colored content
+/// does not set them; and a lone sample far under its neighbors in
+/// its channel (a dim blue's noise taken to zero) is replaced with their
+/// median before the log, 2026-12-20. Every converting edit renders
+/// differently, manual points too; an edit with the section off or a
+/// slide renders as at 15.
+pub const PROCESS: u32 = 16;
 
 /// The process a state the user makes now takes: [`PROCESS`], or in a
 /// test the one it sets for its thread.

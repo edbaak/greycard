@@ -143,8 +143,8 @@ SHA256SUMS` on a Mac).
    Library's culling loupe. You see the camera's own preview first;
    greycard's develop replaces it a moment later.
 3. **Edit** using the right tool strip in Develop: **Edit**, **Crop**,
-   **Masks**, **Retouch**, **Effects**, **Film** (with the film data and a
-   raw), and **Info** at the bottom.
+   **Masks**, **Retouch**, **Effects**, **Film**, and **Info** at the
+   bottom.
 4. **Export** with **Export...** or **Ctrl+Shift+E**.
 
 Your edits are saved as you go, in a `.gcd` file beside each raw. Copy
@@ -273,8 +273,8 @@ again. In the Loupe, the mouse's buttons step the frames instead.
 | Tab | Hide the panels and the filmstrip, and bring them back (in the grid, the sidebars; in the lightbox, the left pane) |
 | F6, F7, F8 | Toggle the filmstrip, the left pane, or the right sidebar alone |
 | F11 | Full screen, and back (on a Mac, the window's green button) |
-| Space | Fit or 1:1, where the camera focused when the raw says |
-| Z | Fit or 3:1, the same way |
+| Space | Fit (or fill) or 1:1, where the camera focused when the raw says |
+| Z | Fit (or fill) or 3:1, the same way |
 | F | A mat of the canvas around the picture at Fit, or none |
 | Shift+L | The next canvas: black, the three greys, or white |
 | Ctrl+B | A white canvas, and back to the one before |
@@ -324,8 +324,9 @@ with a drag moves the picture; a tap of **Space** still zooms.
 | Shift+E | Effects: vignette, grain, bloom, halation, diffusion, and lens blur, and back |
 | Shift+F | Film: the negative and the paper it is printed on, and back |
 | W | White balance from a neutral patch: the pipette |
-| M | New mask with a Linear, placed by the next drag |
+| M | Show or hide the Masks tab |
 | Shift+M | New mask with a Radial, placed by the next drag |
+| Delete | On the Masks tab, remove the selected shape, or a mask with no shapes; nothing with Global chosen |
 | [ ] | Brush size, smaller and bigger |
 | Shift+[ Shift+] | Brush feather, less and more |
 | Ctrl+[ Ctrl+] | Brush opacity, less and more |

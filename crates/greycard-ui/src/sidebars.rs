@@ -71,7 +71,7 @@ pub(crate) const DEVELOP_TOOLS: &[Entry] = &[
         id: "masks",
         // Tool strip: Local adjustment masks
         name: || tr!("Masks"),
-        action: "",
+        action: "masks-panel",
         icon: icon!("circle-dashed.svg"),
     },
     Entry {
@@ -88,8 +88,8 @@ pub(crate) const DEVELOP_TOOLS: &[Entry] = &[
         action: "effects",
         icon: icon!("sparkles.svg"),
     },
-    // Drawn only where the frame is a raw and the film's data is here
-    // or offered (`film-shown`); its place here and in the dots stays.
+    // Drawn on every frame: the tab's Negative section needs neither a
+    // raw nor the film's data (`film-shown` gates the FILM section).
     Entry {
         id: "film",
         // Tool strip: the film simulation, a negative printed on a paper
@@ -132,8 +132,8 @@ fn model(entries: &[Entry]) -> ModelRc<SidebarEntry> {
 /// Return which Develop tools have non-default edits, in [`DEVELOP_TOOLS`] order:
 /// Crop checks geometry, Masks checks adjustments, Retouch checks patches,
 /// Effects checks its sections' fields (every raw and picture default has
-/// them at theirs), Film whether the film is on, and Edit checks the
-/// remaining fields via
+/// them at theirs), Film whether the film is on or the Negative section
+/// moved from its default, and Edit checks the remaining fields via
 /// [`greycard_library::is_default_edit`].
 pub(crate) fn tool_dots(
     edit: &greycard_edit::Edit,
@@ -145,6 +145,7 @@ pub(crate) fn tool_dots(
         || edit.grain != plain.grain
         || edit.effects != plain.effects
         || edit.lens_blur != plain.lens_blur;
+    let film = edit.film.enabled || edit.negative != plain.negative;
     let rest = || {
         let mut rest = edit.clone();
         rest.geometry = Default::default();
@@ -155,6 +156,7 @@ pub(crate) fn tool_dots(
         rest.effects = plain.effects;
         rest.lens_blur = plain.lens_blur;
         rest.film = plain.film.clone();
+        rest.negative = plain.negative.clone();
         !greycard_library::is_default_edit(&rest, path, iso)
     };
     DEVELOP_TOOLS
@@ -164,7 +166,7 @@ pub(crate) fn tool_dots(
             "masks" => !edit.adjustments.is_empty(),
             "remove" => !edit.retouch.patches.is_empty(),
             "effects" => effects,
-            "film" => edit.film.enabled,
+            "film" => film,
             _ => rest(),
         })
         .collect()
@@ -229,6 +231,12 @@ mod tests {
                 .unwrap_or_default()
         };
         assert_eq!(crop(&app), "C");
+        let masks = app
+            .get_develop_tools()
+            .iter()
+            .find(|e| e.id == "masks")
+            .map(|e| e.key.to_string());
+        assert_eq!(masks.as_deref(), Some("M"), "M opens the Masks panel");
         let moved = std::collections::BTreeMap::from([("crop".to_string(), "K".to_string())]);
         crate::keys::load(&app, &moved);
         assert_eq!(crop(&app), "K");
@@ -256,7 +264,7 @@ mod tests {
     #[test]
     fn the_strips_open_their_panels_and_the_lit_one_shuts() {
         let app = crate::testing::window(3);
-        let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(3));
+        let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(3));
         app.invoke_select(0);
         crate::testing::settle(&app);
         let icon = |id: &str| {
@@ -281,6 +289,19 @@ mod tests {
         crate::testing::press(&app, "r");
         assert!(!app.get_right_hidden(), "R expands the right sidebar");
         assert_eq!(app.get_panel_tab(), "Crop");
+        // M opens the Masks panel and makes no mask, and M again shuts
+        // the sidebar, as the strip's Masks button does.
+        crate::testing::press(&app, "m");
+        assert!(!app.get_right_hidden());
+        assert_eq!(app.get_panel_tab(), "Masks");
+        assert_eq!(app.get_tool_lit(), "masks");
+        assert!(state.borrow().develop.edit.adjustments.is_empty());
+        assert_eq!(app.get_placing(), "");
+        crate::testing::press(&app, "m");
+        assert!(app.get_right_hidden(), "M again hides the panel");
+        crate::testing::press(&app, "m");
+        assert!(!app.get_right_hidden(), "M expands the right sidebar");
+        assert_eq!(app.get_panel_tab(), "Masks");
         // Info sits at the foot of Develop's right strip: the frame's
         // card in the panel head's place, and METADATA under it. The
         // card opens on a click.
@@ -840,6 +861,15 @@ mod tests {
         assert_eq!(dots(&e), [false; 6]);
         e.film.enabled = true;
         assert_eq!(dots(&e), [false, false, false, false, false, true]);
+        // The Negative section is the Film tab's: switched on, or a
+        // setting moved, it lights the Film tab's dot and not Edit's.
+        let negatives: [fn(&mut Edit); 2] =
+            [|e| e.negative.enabled = true, |e| e.negative.exposure = 0.5];
+        for set in negatives {
+            let mut e = base.clone();
+            set(&mut e);
+            assert_eq!(dots(&e), [false, false, false, false, false, true], "{e:?}");
+        }
         // The Effects tab's sections light its dot and not Edit's, each
         // of them, a switch as well as a slider.
         let effects: [fn(&mut Edit); 7] = [

@@ -81,6 +81,13 @@ pub struct Settings {
     /// Whether the fitted picture has a mat, a band of the canvas
     /// around it. Off by default.
     pub mat: bool,
+    /// Whether the default view (`zoom == 0`) fills the viewport instead of fitting.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub zoom_fill: bool,
+    /// The level a click on the picture zooms to, picked from the
+    /// Navigator's list (100% when unset); a zoom by hand never sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_zoom: Option<f32>,
     /// Whether the viewport past 100% draws each picture pixel as a
     /// block, at whole zooms only (`magnify::blocked`); off by
     /// default, when it is smooth. Written as the switch is flipped.
@@ -191,6 +198,10 @@ pub struct Settings {
     /// Whether Cull shows the developed picture rather than the
     /// camera's JPEG. Written as the switch is flipped.
     pub cull_developed: bool,
+    /// Whether the in-window menu bar is pinned visible on Linux (View › Menu
+    /// bar, Ctrl+M, or Settings › Workspace). Defaults to false (hidden until
+    /// Alt is tapped); ignored on macOS and Windows.
+    pub menu_bar_shown: bool,
     /// Whether the lens profiles' download, offered unprompted the
     /// first time a picture opens with no database on the machine,
     /// was answered Not now. It is asked once: from then on the LENS
@@ -977,6 +988,8 @@ impl Default for Settings {
             display_monitor: String::new(),
             canvas_color: crate::render::CANVAS_NAMES[0].into(),
             mat: false,
+            zoom_fill: false,
+            user_zoom: None,
             actual_pixels: false,
             keep_zoom: false,
             collapsed: Vec::new(),
@@ -1001,6 +1014,7 @@ impl Default for Settings {
             cull_move_on: false,
             loupe_cull: false,
             cull_developed: false,
+            menu_bar_shown: false,
             lenses_declined: false,
             models_asked: false,
             rawtherapee_answered: Vec::new(),
@@ -1515,6 +1529,24 @@ mod tests {
         crate::testing::remove_dir_retry(&dir);
     }
 
+    #[test]
+    fn zoom_fill_and_user_zoom_round_trip() {
+        let dir = crate::testing::scratch_dir("settings-zoom-fill");
+        let file = dir.join("settings.json");
+        let mine = Settings {
+            zoom_fill: true,
+            user_zoom: Some(2.0),
+            ..Settings::default()
+        };
+        mine.save_to(&file);
+        let read = Settings::load_from(&file);
+        assert!(read.zoom_fill);
+        assert_eq!(read.user_zoom, Some(2.0));
+        assert!(!Settings::default().zoom_fill);
+        assert_eq!(Settings::default().user_zoom, None);
+        crate::testing::remove_dir_retry(&dir);
+    }
+
     /// The switch to keep the zoom between frames round-trips through
     /// the file, and a file from before it reads off, each frame opening
     /// fitted.
@@ -1639,6 +1671,8 @@ mod tests {
             display_monitor: "PA279CRV".into(),
             canvas_color: "Mid grey".into(),
             mat: true,
+            zoom_fill: true,
+            user_zoom: Some(2.0),
             actual_pixels: true,
             keep_zoom: true,
             collapsed: vec!["grain".into(), "demosaic".into()],
@@ -1663,6 +1697,7 @@ mod tests {
             cull_move_on: true,
             loupe_cull: true,
             cull_developed: true,
+            menu_bar_shown: true,
             lenses_declined: true,
             models_asked: true,
             rawtherapee_answered: vec!["/home/x/Pictures/rt".into()],
