@@ -248,6 +248,11 @@ pub enum Job {
         index: usize,
         frame: crate::queue::Frame,
     },
+    PrintPreview {
+        frames: Vec<crate::queue::Frame>,
+        stop: greycard_core::stop::Stop,
+        complete: Box<dyn FnOnce(Result<Vec<greycard_render::export::Rendered>, String>) + Send>,
+    },
     /// A learned mask's raster for `shape`, the component `key`. For a
     /// shape whose model can be more than one file (Subject), `model`
     /// is the one the panel's `step` already chose — with the
@@ -329,6 +334,7 @@ impl Job {
             Job::Settle { .. } => "the whole sharpen",
             Job::Thumbnail { .. } | Job::CachedThumbnail { .. } => "a thumbnail",
             Job::ExportSet { .. } | Job::ExportFrame { .. } => "an export",
+            Job::PrintPreview { .. } => "a print preview",
             Job::Mask { .. } => "a mask",
             Job::People => "finding people",
             Job::Landscape => "the landscape masks",
@@ -1483,7 +1489,9 @@ impl Blame {
             | Job::Settle { generation } => Blame::Develop(*generation),
             // A frame of a set is caught where it runs, and counted
             // there as the set's failure.
-            Job::ExportSet { .. } | Job::ExportFrame { .. } => Blame::Nobody,
+            Job::ExportSet { .. } | Job::ExportFrame { .. } | Job::PrintPreview { .. } => {
+                Blame::Nobody
+            }
             Job::Mask { key, .. } => Blame::Mask(*key),
             Job::People => Blame::People,
             Job::Landscape => Blame::Landscape,

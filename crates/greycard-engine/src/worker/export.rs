@@ -134,6 +134,26 @@ pub(super) struct Unwritten {
 }
 
 impl Unwritten {
+    pub(super) fn take_rendered(&mut self) -> greycard_render::export::Rendered {
+        std::mem::replace(
+            &mut self.rendered,
+            greycard_render::export::Rendered {
+                width: 0,
+                height: 0,
+                pixels: greycard_render::export::Pixels::Sixteen(Vec::new()),
+                picture: None,
+            },
+        )
+    }
+
+    pub(super) fn set_page(&mut self, rendered: greycard_render::export::Rendered) {
+        self.rendered = rendered;
+        self.written.settings.print_layout = None;
+        self.written.source = None;
+        self.written.metadata = None;
+        self.written.said = greycard_render::export::Rights::default();
+    }
+
     /// The file encoded and written: its size and the BLAKE3 of its
     /// bytes, in hex, hashed as they went to the disk.
     pub fn write(&self) -> Result<(u64, String), String> {

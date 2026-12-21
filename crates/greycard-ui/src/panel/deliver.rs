@@ -2059,6 +2059,30 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             done,
         } => {
             let at = format!("{} of {}", index + 1, set.total);
+            let is_print = {
+                let mut st = state.borrow_mut();
+                if let Some(job) = st
+                    .work
+                    .print_job
+                    .as_mut()
+                    .filter(|job| Arc::ptr_eq(&job.set, &set))
+                {
+                    if let queue::Done::Exported { path, left_out, .. } = &done {
+                        if let Some(slot) = job.paths.get_mut(index) {
+                            *slot = Some(path.clone());
+                        } else {
+                            job.incomplete = Some("Unexpected print page index".into());
+                        }
+                        if !left_out.is_empty() {
+                            job.incomplete =
+                                Some(format!("{}: {}", file_name(&source), left_out.join("; ")));
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            };
             // A frame a Stop passed over did not run: the bar stays.
             if !matches!(done, queue::Done::Canceled) {
                 let st = state.borrow();
@@ -2113,21 +2137,23 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                     // A set of one ends on the file's own line, as the
                     // frame on screen always has: its name, a rename,
                     // what it went without.
-                    if set.total == 1 {
+                    if set.total == 1 && !is_print {
                         let line = exported_line(&path, seconds, note.as_deref(), &left_out);
                         let noted = note.is_some() || !left_out.is_empty();
                         state.borrow_mut().work.export_one_line = Some((set.clone(), line, noted));
                     }
-                    crate::panel::history::record_export(
-                        &mut state.borrow_mut(),
-                        app,
-                        &source,
-                        &edit,
-                        version.as_deref(),
-                        &path,
-                        set.preset.clone(),
-                        proof,
-                    );
+                    if set.print_pages.is_none() && !is_print {
+                        crate::panel::history::record_export(
+                            &mut state.borrow_mut(),
+                            app,
+                            &source,
+                            &edit,
+                            version.as_deref(),
+                            &path,
+                            set.preset.clone(),
+                            proof,
+                        );
+                    }
                 }
                 queue::Done::Skipped { path } => {
                     tracing::warn!("skipped {at}: {} is there already", path.display());
@@ -2157,6 +2183,16 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
         }
         Outcome::SetDone { set, tally } => {
             let mut st = state.borrow_mut();
+            let print_job = if st
+                .work
+                .print_job
+                .as_ref()
+                .is_some_and(|job| Arc::ptr_eq(&job.set, &set))
+            {
+                st.work.print_job.take()
+            } else {
+                None
+            };
             // Whatever of it was never said done holds nothing now.
             st.work
                 .export_held
@@ -2168,14 +2204,18 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 .filter(|(of, _, _)| Arc::ptr_eq(of, &set) && set.total == 1)
                 .map(|(_, line, noted)| (line, noted));
             let noted = one.as_ref().is_some_and(|(_, noted)| *noted);
-            let line = one.map(|(line, _)| line).unwrap_or_else(|| {
-                queue::finished_line(
-                    &tally,
-                    set.total,
-                    &set.place(),
-                    set.started.elapsed().as_secs_f64(),
-                )
-            });
+            let line = if print_job.is_some() {
+                tr!("Print page preparation finished")
+            } else {
+                one.map(|(line, _)| line).unwrap_or_else(|| {
+                    queue::finished_line(
+                        &tally,
+                        set.total,
+                        &set.place(),
+                        set.started.elapsed().as_secs_f64(),
+                    )
+                })
+            };
             // Said on the terminal without -v when not all went.
             if tally.failed.is_empty() && tally.canceled == 0 {
                 tracing::info!("export: {line}");
@@ -2205,6 +2245,11 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             // The queue's entry: what is left of it kept, and the next
             // begun unless the set was stopped.
             crate::panel::export_queue::set_done(&mut st, app, &set, &tally, &line);
+            drop(st);
+            if let Some(job) = print_job {
+                app.set_export_ended(false);
+                crate::panel::print_submit::finish(app, job, &tally);
+            }
         }
     }
 }
@@ -2711,7 +2756,23 @@ pub(crate) fn start_set(
     set: Pending,
     on_exists: export::OnExists,
 ) -> Option<Arc<queue::Set>> {
-    start_set_beside(st, app, set, on_exists, Vec::new())
+    start_set_beside(st, app, set, on_exists, Vec::new(), None)
+}
+
+pub(crate) fn start_print_set(
+    st: &mut State,
+    app: &App,
+    set: Pending,
+    layout: greycard_render::print::MultiLayout,
+) -> Option<Arc<queue::Set>> {
+    start_set_beside(
+        st,
+        app,
+        set,
+        export::OnExists::Increment,
+        Vec::new(),
+        Some(layout),
+    )
 }
 
 /// [`queue::ours`] of the frame of `source` and `version` for `out`.
@@ -2733,6 +2794,7 @@ fn start_set_beside(
     set: Pending,
     on_exists: export::OnExists,
     beside: Vec<PathBuf>,
+    print: Option<greycard_render::print::MultiLayout>,
 ) -> Option<Arc<queue::Set>> {
     let Pending {
         frames,
@@ -2800,12 +2862,24 @@ fn start_set_beside(
             },
         )
         .collect();
-    let set = Arc::new(
-        queue::Set::new(frames.len(), folder, settings, on_exists)
-            .with_preset(preset)
-            .with_sub(sub)
-            .with_beside(beside),
-    );
+    let (frames, pages) = if let Some(layout) = print {
+        let pages: Vec<Vec<queue::Frame>> = frames
+            .chunks(layout.grid.capacity())
+            .map(<[queue::Frame]>::to_vec)
+            .collect();
+        let heads = pages.iter().map(|page| page[0].clone()).collect();
+        (heads, Some(queue::PrintPages { layout, pages }))
+    } else {
+        (frames, None)
+    };
+    let mut set = queue::Set::new(frames.len(), folder, settings, on_exists)
+        .with_preset(preset)
+        .with_sub(sub)
+        .with_beside(beside);
+    if let Some(pages) = pages {
+        set = set.with_print_pages(pages);
+    }
+    let set = Arc::new(set);
     tracing::info!(
         "exporting {} {}: {}",
         queue::frames(frames.len()),
@@ -2817,9 +2891,11 @@ fn start_set_beside(
     // the way here ("exporting to FOLDER...") is done with.
     way_done(st, app);
     app.set_export_ended(false);
-    app.set_export_line(
-        tr!("exporting {n} frame..." | "exporting {n} frames..." % frames.len()).into(),
-    );
+    app.set_export_line(if set.print_pages.is_some() {
+        tr!("exporting {n} print page..." | "exporting {n} print pages..." % frames.len()).into()
+    } else {
+        tr!("exporting {n} frame..." | "exporting {n} frames..." % frames.len()).into()
+    });
     app.set_export_fraction(0.0);
     app.set_export_running(true);
     app.set_export_stopping(false);
@@ -2950,7 +3026,7 @@ fn overwrite_answered(st: &mut State, app: &App, answer: i32) {
     if let Some(name) = &p.preset {
         remember_recent_preset(st, name);
     }
-    start_set_beside(st, app, p, on_exists, beside);
+    start_set_beside(st, app, p, on_exists, beside, None);
 }
 
 /// The Subfolder field as the export reads it: the line under the

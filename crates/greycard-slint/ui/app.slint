@@ -17,6 +17,9 @@ export { Typing, TypedNumber, SliderKeys, SliderHold, ButtonKeys, Names, Lists, 
 import { CacheLine, GridHead, GridPlace, StripPlace, StripSpan, LightroomRoot, ReportLine, Pt, ScopeMark, RgbReadout, WheelPoint, WheelGuide, Thumb, ThumbCell, MaskBox, MaskPick, PersonBox, CompareTile, FacetChip, RootChip, CollectionChip, CollectionChoice, CollectionHeld, SortMenu, RecentFolder, FolderRow, FolderTile, HistoryRow, SectionResets, LookRow, ProfileRow, MatchGroup, CarryRow, PresetRow, KeyRow, BindRow, ModelLine, KeywordChip, Fact, Renamed, PathLine, PartLine, FrameTexts, FrameMarks, QueueRow, Panes, TabPanes, SidebarEntry, JobRow, GeotagRow } from "structs.slint";
 import { ViewSection } from "panel/view-section.slint";
 import { LibraryBar } from "panel/library-bar.slint";
+import { PrintSheet } from "panel/print-sheet.slint";
+import { PrintPage, PrintDriverOption, PrintTile } from "structs.slint";
+export { PrintPage, PrintDriverOption, PrintTile } from "structs.slint";
 import { BesidePane } from "panel/beside.slint";
 import { AdjustmentsList, AdjustmentsSection } from "panel/mask.slint";
 import { CameraSection, LookSection } from "panel/assets.slint";
@@ -3484,6 +3487,64 @@ export component App inherits Window {
     in-out property <bool> export-open: false;
     /// Whether the keys are the top bar's Export button's.
     out property <bool> export-button-focused: top-bar.export-focused;
+    in-out property <bool> print-open: false;
+    in-out property <bool> print-choosing: false;
+    in-out property <bool> print-profile-choosing: false;
+    in-out property <bool> print-checking: false;
+    in-out property <bool> print-submitting: false;
+    in-out property <bool> print-application-color: false;
+    in-out property <bool> print-calibration-color: false;
+    in-out property <string> print-color-description;
+    in-out property <int> print-paper: 0;
+    in-out property <string> print-orientation: "Portrait";
+    in-out property <float> print-margin: 10;
+    in-out property <string> print-mode: "Centered";
+    in-out property <float> print-opening-width: 180;
+    in-out property <float> print-opening-height: 180;
+    in-out property <int> print-image-layout: 0;
+    in-out property <string> print-image-fit: "Fit";
+    in-out property <float> print-image-spacing: 5;
+    in-out property <int> print-page-index: 0;
+    in-out property <int> print-page-count: 1;
+    in-out property <int> print-preview-generation: 0;
+    in-out property <PrintPage> print-multi-page;
+    in-out property <[PrintTile]> print-preview-tiles;
+    in-out property <image> print-picture;
+    in-out property <bool> print-preview-ready: false;
+    in-out property <string> print-preview-problem;
+    in-out property <bool> print-proof: false;
+    in-out property <string> print-proof-file;
+    in-out property <string> print-proof-intent: "Perceptual";
+    in-out property <bool> print-proof-bpc: false;
+    in-out property <bool> print-proof-gamut: false;
+    in-out property <string> print-printer;
+    in-out property <[string]> print-printers: [""];
+    in-out property <[string]> print-printer-labels: [@tr("No printer selected")];
+    in-out property <[PrintDriverOption]> print-driver-options;
+    in-out property <bool> print-printer-loading: false;
+    in-out property <string> print-printer-message;
+    in-out property <string> print-printer-warning;
+    in-out property <[string]> print-preset-names: [@tr("New preset")];
+    in-out property <int> print-preset-index: 0;
+    in-out property <string> print-preset-name;
+    in-out property <bool> print-preset-confirm: false;
+    in-out property <bool> print-preset-delete-confirm: false;
+    in-out property <string> print-preset-message;
+    callback print-refresh-printers();
+    callback print-printer-selected(string);
+    callback print-driver-option-selected(int, string);
+    callback print-preset-selected(int);
+    callback print-preset-save();
+    callback print-preset-delete();
+    callback print-choose-profile();
+    pure callback print-profile-name(string) -> string;
+    callback print-update-multi();
+    callback print-layout-multi();
+    callback print-invalidate-multi();
+    callback print-stop-multi();
+    pure callback print-page(int, bool, string, float, float, float, int, int) -> PrintPage;
+    callback print-export();
+    callback print-submit();
     in-out property <string> export-format: "JPEG";
     in-out property <float> export-quality: 92;
     in-out property <string> export-size: "Full";
@@ -4260,7 +4321,7 @@ export component App inherits Window {
     /// Public so the Rust side asks the same question before it puts
     /// a sheet up of its own accord.
     public pure function sheet-open() -> bool {
-        return root.export-open || root.fetch-open || root.preset-open || root.rejects-open
+        return root.print-open || root.export-open || root.fetch-open || root.preset-open || root.rejects-open
             || root.delete-open || root.look-remove-open || root.move-confirm-open || root.local-previews-open || root.look-rename-open || root.overwrite-open || root.archive-open || root.archive-rejects-open
             || root.time-shift-open || root.geotag-open
             || root.settings-open || root.sync-open || root.import-open || root.match-open
@@ -4325,6 +4386,55 @@ export component App inherits Window {
     // as the next one opened would otherwise take the keys from it.
     changed rejects-open => { if (!root.rejects-open && !root.sheet-open()) { keys.focus(); } }
     changed export-open => { if (!root.export-open && !root.sheet-open()) { keys.focus(); } }
+    changed print-open => {
+        if (root.print-open) { root.print-refresh-printers(); root.schedule-print-preview(); }
+        else {
+            root.print-stop-multi();
+            if (!root.sheet-open()) { keys.focus(); }
+        }
+    }
+    function schedule-print-preview() {
+        if (root.print-open && (root.print-image-layout > 0 || root.print-calibration-color)) {
+            root.print-preview-generation += 1;
+            root.print-preview-ready = false;
+            root.print-preview-problem = "";
+            root.print-invalidate-multi();
+            print-preview-timer.running = true;
+            print-preview-timer.restart();
+        }
+    }
+    print-preview-timer := Timer {
+        interval: 180ms;
+        running: false;
+        triggered => { self.running = false; root.print-update-multi(); }
+    }
+    changed print-image-layout => {
+        root.print-page-index = 0;
+        root.print-preview-ready = false;
+        root.print-preview-problem = "";
+        if (root.print-image-layout == 0) { root.print-stop-multi(); }
+        root.schedule-print-preview();
+    }
+    changed print-calibration-color => {
+        root.print-stop-multi();
+        root.print-preview-ready = false;
+        root.print-preview-problem = "";
+        root.schedule-print-preview();
+    }
+    changed print-image-fit => { root.print-layout-multi(); }
+    changed print-image-spacing => { root.print-layout-multi(); }
+    changed print-page-index => { root.schedule-print-preview(); }
+    changed print-paper => { root.print-layout-multi(); }
+    changed print-orientation => { root.print-layout-multi(); }
+    changed print-margin => { root.print-layout-multi(); }
+    changed print-mode => { root.print-layout-multi(); }
+    changed print-opening-width => { root.print-layout-multi(); }
+    changed print-opening-height => { root.print-layout-multi(); }
+    changed print-proof => { root.print-preview-ready = false; root.print-preview-problem = ""; root.print-preset-confirm = false; root.print-preset-delete-confirm = false; root.schedule-print-preview(); }
+    changed print-proof-file => { root.print-preview-ready = false; root.print-preview-problem = ""; root.print-preset-confirm = false; root.print-preset-delete-confirm = false; root.schedule-print-preview(); }
+    changed print-proof-intent => { root.print-preview-ready = false; root.print-preview-problem = ""; root.print-preset-confirm = false; root.print-preset-delete-confirm = false; root.schedule-print-preview(); }
+    changed print-proof-bpc => { root.print-preview-ready = false; root.print-preview-problem = ""; root.print-preset-confirm = false; root.print-preset-delete-confirm = false; root.schedule-print-preview(); }
+    changed print-proof-gamut => { root.print-preview-ready = false; root.print-preview-problem = ""; root.print-preset-confirm = false; root.print-preset-delete-confirm = false; root.schedule-print-preview(); }
     changed delete-open => { if (!root.delete-open && !root.sheet-open()) { keys.focus(); } }
     changed look-remove-open => { if (!root.look-remove-open && !root.sheet-open()) { keys.focus(); } }
     changed move-confirm-open => { if (!root.move-confirm-open && !root.sheet-open()) { keys.focus(); } }
@@ -4353,7 +4463,7 @@ export component App inherits Window {
     // hand-back of their own; a sheet closed from Rust over another
     // left the one beneath deaf to Escape). The window's Escape serves
     // every sheet, and Tab goes into the ring from there.
-    property <int> sheets-up: (root.export-open ? 1 : 0) + (root.fetch-open ? 1 : 0)
+    property <int> sheets-up: (root.print-open ? 1 : 0) + (root.export-open ? 1 : 0) + (root.fetch-open ? 1 : 0)
         + (root.preset-open ? 1 : 0) + (root.rejects-open ? 1 : 0) + (root.delete-open ? 1 : 0)
         + (root.look-remove-open ? 1 : 0) + (root.move-confirm-open ? 1 : 0) + (root.local-previews-open ? 1 : 0) + (root.look-rename-open ? 1 : 0)
         + (root.overwrite-open ? 1 : 0) + (root.archive-open ? 1 : 0)
@@ -5449,6 +5559,10 @@ export component App inherits Window {
             // The settings sheet is declared last and so drawn over the
             // rest: Escape closes it first.
             if (chord == "Esc" && root.settings-open) { root.settings-open = false; return EventResult.accept; }
+            if (chord == "Esc" && root.print-open) {
+                if (!root.print-choosing && !root.print-profile-choosing && !root.print-checking) { root.print-open = false; }
+                return EventResult.accept;
+            }
             if (chord == "Esc" && root.export-open) { root.export-open = false; return EventResult.accept; }
             if (chord == "Esc" && root.import-open) { root.import-open = false; return EventResult.accept; }
             if (chord == "Esc" && root.fetch-open) { root.fetch-answered(false); return EventResult.accept; }
@@ -8880,6 +8994,15 @@ export component App inherits Window {
         visible: !root.chrome-away;
         width: root.width;
         height: root.top-h;
+        print-available: root.can-export() && !root.sheet-open() && !root.grid-open
+            && !root.cull-mode && !root.placeholder && !root.frozen
+            && root.selected >= 0 && root.selected < root.thumbs.length;
+        print-clicked => {
+            root.print-preview-ready = false;
+            root.print-preview-problem = "";
+            root.print-orientation = root.frame-width > root.frame-height ? "Landscape" : "Portrait";
+            root.print-open = true;
+        }
         jobs: root.jobs;
         jobs-running: root.jobs-running;
         jobs-failed: root.jobs-failed;
@@ -9384,6 +9507,67 @@ export component App inherits Window {
     }
 
     // The export sheet, over everything, until a choice is made.
+    if root.print-open: PrintSheet {
+        open <=> root.print-open;
+        picture: root.print-picture;
+        tiles: root.print-preview-tiles;
+        preview-ready: root.print-preview-ready;
+        preview-failed: root.print-preview-problem != "";
+        preview-note: root.print-preview-problem != "" ? root.print-preview-problem
+            : root.print-calibration-color ? @tr("Preparing the calibration target...")
+            : root.original-on && root.print-image-layout == 0 ? @tr("Turn off Original and reopen Print layout to see the current edit.")
+            : @tr("Preparing the current edit...");
+        file-name: root.file-name;
+        working: root.print-choosing || root.print-profile-choosing || root.print-checking;
+        checking: root.print-checking;
+        submitting: root.print-submitting;
+        application-color: root.print-application-color;
+        calibration-color: root.print-calibration-color;
+        color-description: root.print-color-description;
+        choosing-profile: root.print-profile-choosing;
+        proof <=> root.print-proof;
+        proof-file: root.print-profile-name(root.print-proof-file);
+        proof-intent <=> root.print-proof-intent;
+        proof-bpc <=> root.print-proof-bpc;
+        proof-gamut <=> root.print-proof-gamut;
+        printer <=> root.print-printer;
+        printers: root.print-printers;
+        printer-labels: root.print-printer-labels;
+        driver-options: root.print-driver-options;
+        printer-loading: root.print-printer-loading;
+        printer-message: root.print-printer-message;
+        printer-warning: root.print-printer-warning;
+        preset-names: root.print-preset-names;
+        preset-index <=> root.print-preset-index;
+        preset-name <=> root.print-preset-name;
+        preset-confirm <=> root.print-preset-confirm;
+        preset-delete-confirm <=> root.print-preset-delete-confirm;
+        preset-message: root.print-preset-message;
+        refresh-printers => { root.print-refresh-printers(); }
+        printer-selected(value) => { root.print-printer-selected(value); }
+        driver-option-selected(index, value) => { root.print-driver-option-selected(index, value); }
+        preset-selected(index) => { root.print-preset-selected(index); }
+        preset-save => { root.print-preset-save(); }
+        preset-delete => { root.print-preset-delete(); }
+        choose-profile => { root.print-choose-profile(); }
+        paper <=> root.print-paper;
+        orientation <=> root.print-orientation;
+        margin <=> root.print-margin;
+        mode <=> root.print-mode;
+        opening-width <=> root.print-opening-width;
+        opening-height <=> root.print-opening-height;
+        image-layout <=> root.print-image-layout;
+        image-fit <=> root.print-image-fit;
+        image-spacing <=> root.print-image-spacing;
+        page-index <=> root.print-page-index;
+        page-count: root.print-page-count;
+        page: root.print-image-layout > 0 ? root.print-multi-page : root.print-page(root.print-paper, root.print-orientation == "Landscape",
+            root.print-mode, root.print-margin, root.print-opening-width, root.print-opening-height,
+            root.print-calibration-color && root.print-preview-tiles.length > 0 ? root.print-preview-tiles[0].source-width : root.frame-width,
+            root.print-calibration-color && root.print-preview-tiles.length > 0 ? root.print-preview-tiles[0].source-height : root.frame-height);
+        export => { root.print-export(); }
+        submit => { root.print-submit(); }
+    }
     if root.export-open: ExportSheet {
         file-name: root.file-name;
         set-count: root.set-count;

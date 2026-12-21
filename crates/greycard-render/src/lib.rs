@@ -19,6 +19,7 @@ pub mod geometry;
 pub mod halves;
 pub mod lanczos;
 pub mod output_sharpen;
+pub mod print;
 pub mod profile_tone;
 pub mod reduce;
 pub mod refine;

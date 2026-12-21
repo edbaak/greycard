@@ -1715,6 +1715,25 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
                     // after the masks.
                     let focus_shown =
                         crate::panel::lens_blur::focus_shown(st, &app, &edit, &mut locals);
+                    let print_frame =
+                        panel
+                            .geometry
+                            .frame(sw, sh, crate::panel::viewport::camera_crop(st));
+                    let print_ready = own
+                        && edit == panel
+                        && quiet
+                        && !crate::panel::viewport::settling(st)
+                        && !app.get_busy();
+                    let print_lut = (app.get_print_open()
+                        && app.get_print_image_layout() == 0
+                        && !app.get_print_calibration_color()
+                        && !app.get_print_preview_ready()
+                        && app.get_print_preview_problem().is_empty()
+                        && print_ready)
+                        .then(|| {
+                            let (monitor, _) = monitor_settings(&app, &st.develop.monitors);
+                            crate::panel::printing::preview_lut(&app, &monitor)
+                        });
                     let Some(renderer) = st.develop.renderer.as_mut() else {
                         return;
                     };
@@ -1950,6 +1969,58 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
                         );
                         // A picture put up since the last frame is drawn.
                         crate::open_note::drawn();
+                    }
+                    if let Some(result) = print_lut
+                        && renderer.has_image()
+                        && !renderer.lent()
+                    {
+                        match result {
+                            Ok(lut) => {
+                                renderer.set_output(export::Space::AdobeRgb.matrix());
+                                renderer.set_display_lut(&lut);
+                                let (mut preview, mut width, height) =
+                                    crate::panel::printing::preview_view(
+                                        &view,
+                                        print_frame,
+                                        panel.geometry.past_edge,
+                                    );
+                                // Do not overwrite the viewport's target.
+                                if (width, height) == (vw, vh) {
+                                    width += 1;
+                                    preview.zoom = (width as f32 / print_frame.size.0)
+                                        .min(height as f32 / print_frame.size.1);
+                                }
+                                let (picture, _) = renderer.render(width, height, &preview);
+                                let image = slint::Image::try_from(picture);
+                                st.develop.lut_for = None;
+                                sync_display(
+                                    &mut st.develop.lut_for,
+                                    &mut st.develop.encoded_lut_for,
+                                    &st.develop.monitors,
+                                    &app,
+                                    renderer,
+                                );
+                                match image {
+                                    Ok(image) => {
+                                        app.set_print_picture(image);
+                                        app.set_print_preview_ready(true);
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!("print preview: {e}");
+                                        app.set_print_preview_problem(
+                                            format!("Unable to prepare the edited preview: {e}")
+                                                .into(),
+                                        );
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!("print preview display profile: {e:#}");
+                                app.set_print_preview_problem(
+                                    format!("Unable to color-manage the preview: {e:#}").into(),
+                                );
+                            }
+                        }
                     }
                     if let Some((tap, weigh_by, b)) = fresh {
                         bins_read(st, &app, tap, weigh_by, b);

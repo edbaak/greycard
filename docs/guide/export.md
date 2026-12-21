@@ -6,6 +6,20 @@ frames, the export queue and exporting from the command line.
 
 greycard never changes the raw. The export is a new file.
 
+## Print layout prototype
+
+In Develop, choose **Print layout...** from the **Export** menu. Choose a
+paper size, orientation and margins, then fit one image or arrange selected
+images in a grid. **Export TIFF...** writes 300-ppi, 16-bit Adobe RGB pages.
+
+On macOS, the prototype can also submit a job to a local CUPS printer.
+Choose the manufacturer's driver for photo printing. **Use ICC Profile**
+requires a printer profile and a driver color-off choice; **Calibrate** uses
+a temporary default edit without masks or the printer profile. The normal
+rendering pipeline can change chart values, and neither the macOS filter
+chain nor physical prints have been qualified. TIFF export remains available
+on other platforms; direct printing is currently macOS-only.
+
 ## Opening the Export sheet
 
 - Click the **Export** button at the right of the top bar, and choose
@@ -39,6 +53,7 @@ developing, or an export already running).
 | Row | What it does |
 |---|---|
 | **Export...** | Opens the Export sheet (same as **Ctrl+Shift+E**). |
+| **Print layout...** | Opens the experimental print layout in Develop. |
 | **Export with the last settings** | Exports immediately using the Export sheet's current settings (same as **Ctrl+E**). Shown once you have exported from the sheet at least once. |
 | **Small JPEG** | Exports a JPEG at quality 92 with a 2048 px long edge. |
 | **Full-size JPEG** | Exports a JPEG at quality 92 at the original resolution. |

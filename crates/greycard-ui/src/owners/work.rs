@@ -13,6 +13,7 @@ pub(crate) struct Work {
     /// A set being exported, until its last frame is done with: held
     /// to cancel it and to know its outcomes from a stale set's.
     pub(crate) exporting: Option<Arc<queue::Set>>,
+    pub(crate) print_job: Option<crate::panel::print_submit::PendingJob>,
     /// The edits of the frames a set begun is still to finish, by its
     /// index in the set, until each frame's outcome lands (or the set's
     /// end): a state one of them is stays in the history for its

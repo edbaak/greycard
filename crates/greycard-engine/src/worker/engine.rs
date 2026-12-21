@@ -1191,6 +1191,62 @@ pub(super) fn run(
             });
             continue;
         }
+        if let Job::PrintPreview {
+            frames,
+            stop,
+            complete,
+        } = job
+        {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let settings = greycard_render::export::Settings {
+                    format: greycard_render::export::Format::Tiff,
+                    space: greycard_render::export::Space::AdobeRgb.into(),
+                    long_edge: Some(1200),
+                    sharpen: greycard_render::export::Sharpen::Off,
+                    ..Default::default()
+                };
+                let mut pictures = Vec::with_capacity(frames.len());
+                for frame in &frames {
+                    if stop.is_stopped() {
+                        return Err(super::export::STOPPED.to_string());
+                    }
+                    let other = set_ai.get_or_insert_with(|| fresh_ai(&test_store));
+                    other.set_card_release(gpu.as_ref().map(card_release));
+                    ai.lend_parts(other);
+                    let result = export_other(
+                        frame,
+                        other,
+                        cache.as_ref(),
+                        lenses.as_deref(),
+                        &mut gpu,
+                        &deliver,
+                        &settings,
+                        (&frame.out, &stop),
+                    );
+                    other.lend_parts(&mut ai);
+                    let (_, mut image, omitted) = result?;
+                    if !omitted.is_empty() {
+                        return Err(format!("Preview could not apply: {}", omitted.join(", ")));
+                    }
+                    pictures.push(image.take_rendered());
+                }
+                Ok(pictures)
+            }))
+            .unwrap_or_else(|payload| {
+                Err(format!(
+                    "Print preview failed: {}",
+                    panic_message(payload.as_ref())
+                ))
+            });
+            set_ai = None;
+            if gpu.is_none()
+                && let Some(b) = base.as_mut()
+            {
+                b.kept.forget_device();
+            }
+            complete(result);
+            continue;
+        }
         // A frame of a set: written, counted, and the set said to be
         // done after its last; a panic in it is that frame's failure.
         if let Job::ExportFrame {
@@ -1358,6 +1414,56 @@ pub(super) fn run(
                                 (unwritten, left_out)
                             })
                         };
+                        let written = written.and_then(|(mut unwritten, mut left_out)| {
+                            let Some(print) = &set.print_pages else {
+                                return Ok((unwritten, left_out));
+                            };
+                            let frames = print.pages.get(index).ok_or("Print page is missing")?;
+                            if set.is_canceled() {
+                                return Err(super::export::STOPPED.to_string());
+                            }
+                            let mut composer = greycard_render::print::PageComposer::new(
+                                print.layout,
+                                frames.len(),
+                            )
+                            .map_err(|e| format!("{e:#}"))?;
+                            composer
+                                .push(unwritten.take_rendered())
+                                .map_err(|e| format!("{e:#}"))?;
+                            for companion in frames.iter().skip(1) {
+                                if set.is_canceled() {
+                                    return Err(super::export::STOPPED.to_string());
+                                }
+                                let other = set_ai.get_or_insert_with(|| fresh_ai(&test_store));
+                                other.set_patience(Some(patience.clone()));
+                                other.set_cpu_fallback(fall);
+                                other.set_fill_fallback(fall);
+                                other.set_card_release(gpu.as_ref().map(card_release));
+                                ai.lend_parts(other);
+                                let result = export_other(
+                                    companion,
+                                    other,
+                                    cache.as_ref(),
+                                    lenses.as_deref(),
+                                    &mut gpu,
+                                    &deliver,
+                                    &set.settings,
+                                    (&path, set.stop()),
+                                );
+                                other.lend_parts(&mut ai);
+                                let (_, mut image, omitted) = result?;
+                                left_out.extend(omitted);
+                                composer
+                                    .push(image.take_rendered())
+                                    .map_err(|e| format!("{e:#}"))?;
+                            }
+                            if set.is_canceled() {
+                                return Err(super::export::STOPPED.to_string());
+                            }
+                            let page = composer.finish().map_err(|e| format!("{e:#}"))?;
+                            unwritten.set_page(page);
+                            Ok((unwritten, left_out))
+                        });
                         match written {
                             Ok((unwritten, left_out)) => Made::Write {
                                 unwritten: Box::new(unwritten),
@@ -2748,6 +2854,7 @@ pub(super) fn run(
             | Job::CachedThumbnail { .. }
             | Job::ExportSet { .. }
             | Job::ExportFrame { .. }
+            | Job::PrintPreview { .. }
             | Job::PersonOn(_)
             | Job::Keep { .. } => {
                 unreachable!(

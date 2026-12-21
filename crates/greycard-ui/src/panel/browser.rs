@@ -2770,6 +2770,7 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 // Their own types, which follow what they keep or let
                 // a path that no longer matches go.
                 exporting: _,
+                print_job: _,
                 // Names and lines in words: a root's key is its path
                 // as the pass was asked for, which a move does not
                 // change.

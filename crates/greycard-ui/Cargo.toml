@@ -72,6 +72,10 @@ log.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-log.workspace = true
+# Temporary print pages and their lossless PDF wrapper.
+tempfile = "3"
+pdf-writer = "0.16.0"
+flate2.workspace = true
 # Report a problem opens the issue form in the browser. Slint's winit
 # backend already carries this on every platform, so it adds nothing
 # to the tree.

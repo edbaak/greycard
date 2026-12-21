@@ -134,6 +134,8 @@ pub struct Set {
     /// into, made when it is not there; none for beside the file.
     pub sub: Option<PathBuf>,
     pub settings: Settings,
+    /// Multi-image print pages, in the same order as the set's frames.
+    pub print_pages: Option<PrintPages>,
     pub on_exists: OnExists,
     /// The export preset the sheet was when the set began, for each
     /// frame's history; none when the sheet was not one as saved.
@@ -151,6 +153,11 @@ pub struct Set {
     tally: Mutex<Tally>,
 }
 
+pub struct PrintPages {
+    pub layout: greycard_render::print::MultiLayout,
+    pub pages: Vec<Vec<Frame>>,
+}
+
 impl Set {
     pub fn new(
         total: usize,
@@ -163,6 +170,7 @@ impl Set {
             folder,
             sub: None,
             settings,
+            print_pages: None,
             on_exists,
             preset: None,
             beside: Vec::new(),
@@ -171,6 +179,11 @@ impl Set {
             canceled: Stop::new(),
             tally: Mutex::new(Tally::default()),
         }
+    }
+
+    pub fn with_print_pages(mut self, pages: PrintPages) -> Self {
+        self.print_pages = Some(pages);
+        self
     }
 
     /// The set, with `preset` as the export preset it was begun under.

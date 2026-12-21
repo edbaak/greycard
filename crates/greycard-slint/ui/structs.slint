@@ -1,6 +1,46 @@
 // The structs App's properties carry, which Rust reads and writes
 // as generated types; here so the panel's files can name them too.
 
+export struct PrintDriverOption {
+    label: string,
+    values: [string],
+    labels: [string],
+    current: string,
+}
+
+export struct PrintTile {
+    picture: image,
+    source-width: int,
+    source-height: int,
+    left: int,
+    top: int,
+    width: int,
+    height: int,
+    crop-left: int,
+    crop-top: int,
+    crop-width: int,
+    crop-height: int,
+}
+
+export struct PrintPage {
+    valid: bool,
+    problem: string,
+    width: int,
+    height: int,
+    image-width: int,
+    image-height: int,
+    left: int,
+    top: int,
+    opening-left: int,
+    opening-top: int,
+    opening-width: int,
+    opening-height: int,
+    description: string,
+    image-details: string,
+    margin-details: string,
+    resolution-low: bool,
+}
+
 /// A line of the keys sheet (`keys.rs`): a group's heading, its title
 /// in `keys`, or a binding, its keys as the platform names them and
 /// what they do.

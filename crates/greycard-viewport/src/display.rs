@@ -44,23 +44,38 @@ pub enum ProofIntent {
     /// The whole picture squeezed to fit, as a print usually is.
     #[default]
     Perceptual,
-    /// Colors that fit kept exactly and the rest clipped to the edge,
-    /// with black point compensation.
+    /// Colors that fit kept exactly and the rest clipped to the edge.
     Relative,
+    /// Preserve saturation where possible.
+    Saturation,
+    /// Preserve absolute colors, including the paper white.
+    Absolute,
 }
 
 impl ProofIntent {
     pub const ALL: [ProofIntent; 2] = [ProofIntent::Perceptual, ProofIntent::Relative];
+    pub const PRINT: [ProofIntent; 4] = [
+        ProofIntent::Perceptual,
+        ProofIntent::Relative,
+        ProofIntent::Saturation,
+        ProofIntent::Absolute,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             ProofIntent::Perceptual => "Perceptual",
             ProofIntent::Relative => "Relative",
+            ProofIntent::Saturation => "Saturation",
+            ProofIntent::Absolute => "Absolute",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|i| i.name() == name)
+    }
+
+    pub fn from_print_name(name: &str) -> Option<Self> {
+        Self::PRINT.into_iter().find(|i| i.name() == name)
     }
 }
 
@@ -229,6 +244,17 @@ impl Lut3d {
         monitor: &MonitorProfile,
         proof: Option<&Proof>,
     ) -> Result<Self> {
+        let bpc = proof.is_some_and(|proof| proof.intent == ProofIntent::Relative);
+        Self::build_with_bpc(output, monitor, proof, bpc)
+    }
+
+    /// As `build`, with black-point compensation chosen independently.
+    pub fn build_with_bpc(
+        output: impl Into<Output>,
+        monitor: &MonitorProfile,
+        proof: Option<&Proof>,
+        black_point_compensation: bool,
+    ) -> Result<Self> {
         let output: Output = output.into();
         if output == Space::Srgb && *monitor == MonitorProfile::Srgb && proof.is_none() {
             return Ok(Self::identity());
@@ -264,12 +290,16 @@ impl Lut3d {
             }
             Some(proof) => {
                 let through = proof.profile.profile(&ctx)?;
-                let (intent, flags) = match proof.intent {
-                    ProofIntent::Perceptual => (Lcms::Perceptual, Flags::SOFT_PROOFING),
-                    ProofIntent::Relative => (
-                        Lcms::RelativeColorimetric,
-                        Flags::SOFT_PROOFING | Flags::BLACKPOINT_COMPENSATION,
-                    ),
+                let intent = match proof.intent {
+                    ProofIntent::Perceptual => Lcms::Perceptual,
+                    ProofIntent::Relative => Lcms::RelativeColorimetric,
+                    ProofIntent::Saturation => Lcms::Saturation,
+                    ProofIntent::Absolute => Lcms::AbsoluteColorimetric,
+                };
+                let flags = if black_point_compensation {
+                    Flags::SOFT_PROOFING | Flags::BLACKPOINT_COMPENSATION
+                } else {
+                    Flags::SOFT_PROOFING
                 };
                 let proofing = |from: &Profile<ThreadContext>, flags| {
                     Transform::new_proofing_context(
@@ -447,6 +477,105 @@ mod tests {
     }
 
     #[test]
+    fn proof_intent_and_black_point_compensation_reach_little_cms() {
+        let point = |x, y| CIExyY { x, y, Y: 1.0 };
+        let curve = ToneCurve::new_parametric(5, &[2.2, 0.98, 0.0, 0.0, 0.0, 0.02, 0.02]).unwrap();
+        let profile = Profile::new_rgb(
+            &point(0.3127, 0.3290),
+            &CIExyYTRIPLE {
+                Red: point(0.64, 0.33),
+                Green: point(0.30, 0.60),
+                Blue: point(0.15, 0.06),
+            },
+            &[&curve, &curve, &curve],
+        )
+        .unwrap()
+        .icc()
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "greycard-viewport-proof-options-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("proof.icc");
+        std::fs::write(&file, &profile).unwrap();
+        let ctx = ThreadContext::new();
+        let from = Profile::new_icc_context(&ctx, &Space::AdobeRgb.finish_icc().unwrap()).unwrap();
+        let to = MonitorProfile::Srgb.profile(&ctx).unwrap();
+        let through = Profile::new_icc_context(&ctx, &profile).unwrap();
+        let samples = [
+            [0.0; 3],
+            [1.0 / 32.0; 3],
+            [4.0 / 32.0; 3],
+            [0.5, 0.25, 0.125],
+            [1.0; 3],
+        ];
+        let mut relative = Vec::new();
+        for (intent, lcms_intent) in [
+            (ProofIntent::Perceptual, Lcms::Perceptual),
+            (ProofIntent::Relative, Lcms::RelativeColorimetric),
+            (ProofIntent::Saturation, Lcms::Saturation),
+            (ProofIntent::Absolute, Lcms::AbsoluteColorimetric),
+        ] {
+            for bpc in [false, true] {
+                let flags = if bpc {
+                    Flags::SOFT_PROOFING | Flags::BLACKPOINT_COMPENSATION
+                } else {
+                    Flags::SOFT_PROOFING
+                };
+                let transform = Transform::new_proofing_context(
+                    &ctx,
+                    &from,
+                    PixelFormat::RGB_FLT,
+                    &to,
+                    PixelFormat::RGB_FLT,
+                    &through,
+                    lcms_intent,
+                    Lcms::RelativeColorimetric,
+                    flags,
+                )
+                .unwrap();
+                let mut expected = [[0.0f32; 3]; 5];
+                transform.transform_pixels(&samples, &mut expected);
+                let proof = Proof {
+                    profile: ProofProfile::File(file.clone()),
+                    intent,
+                    warn: false,
+                };
+                let actual = Lut3d::build_with_bpc(
+                    Space::AdobeRgb,
+                    &MonitorProfile::Srgb,
+                    Some(&proof),
+                    bpc,
+                )
+                .unwrap();
+                if matches!(
+                    (intent, bpc),
+                    (ProofIntent::Relative, true) | (ProofIntent::Perceptual, false)
+                ) {
+                    let original =
+                        Lut3d::build(Space::AdobeRgb, &MonitorProfile::Srgb, Some(&proof)).unwrap();
+                    assert_eq!(original.rgb, actual.rgb);
+                }
+                for (sample, expected) in samples.into_iter().zip(expected) {
+                    let (_, actual) = actual.at(sample);
+                    for (a, e) in actual.into_iter().zip(expected) {
+                        assert!(
+                            (a - e.clamp(0.0, 1.0)).abs() < 1e-6,
+                            "{intent:?}, BPC {bpc}, {sample:?}: {a} != {e}"
+                        );
+                    }
+                }
+                if intent == ProofIntent::Relative {
+                    relative.push(expected);
+                }
+            }
+        }
+        assert_ne!(relative[0], relative[1], "the profile exercises BPC");
+        greycard_render::testing::remove_dir_retry(&dir);
+    }
+
+    #[test]
     fn a_proof_of_srgb_in_srgb_changes_nothing_much() {
         let proof = Proof {
             profile: ProofProfile::Space(Space::Srgb),
@@ -481,6 +610,11 @@ mod tests {
         for i in ProofIntent::ALL {
             assert_eq!(ProofIntent::from_name(i.name()), Some(i));
         }
+        for i in ProofIntent::PRINT {
+            assert_eq!(ProofIntent::from_print_name(i.name()), Some(i));
+        }
+        assert_eq!(ProofIntent::from_name("Absolute"), None);
+        assert_eq!(ProofIntent::from_name("Saturation"), None);
     }
 
     #[test]

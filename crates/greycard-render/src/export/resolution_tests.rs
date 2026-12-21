@@ -6,6 +6,132 @@
 use super::grey_tests::scratch;
 use super::*;
 
+#[test]
+fn print_tiff_keeps_the_whole_image_on_paper() {
+    use crate::print::{Layout, Mode, Paper};
+    let dir = scratch("balanced-print-tiff");
+    let path = dir.join("page.tif");
+    let mut samples = vec![0; 9 * 3 * 3];
+    for y in 3..6 {
+        for x in 0..3 {
+            samples[(y * 3 + x) * 3..(y * 3 + x + 1) * 3].fill(32000);
+        }
+    }
+    let source = Rendered {
+        width: 3,
+        height: 9,
+        pixels: Pixels::Sixteen(samples),
+        picture: None,
+    };
+    for mode in [
+        Mode::Balanced,
+        Mode::PassePartout {
+            width_mm: 150.0,
+            height_mm: 200.0,
+        },
+    ] {
+        let layout = Layout {
+            paper: Paper::A4,
+            landscape: true,
+            mode,
+            margin_mm: 80.0,
+        };
+        let settings = Settings {
+            format: Format::Tiff,
+            space: Space::AdobeRgb.into(),
+            print_layout: Some(layout),
+            ..Settings::default()
+        };
+        let page = layout.page(source.width, source.height).unwrap();
+        write(&source, &settings, &path, None, &Origin::default()).unwrap();
+        let pixels = image::open(&path).unwrap().into_rgb16();
+        assert_eq!(pixels.dimensions(), (page.width, page.height));
+        assert_eq!(pixels.get_pixel(0, 0).0, [u16::MAX; 3]);
+        if let Some(opening) = page.opening {
+            assert_eq!(pixels.get_pixel(opening.left, opening.top).0, [u16::MAX; 3]);
+        }
+        assert!(
+            pixels
+                .get_pixel(
+                    page.left + page.image_width / 2,
+                    page.top + page.image_height / 2
+                )
+                .0
+                .iter()
+                .all(|v| v.abs_diff(32000) <= 2)
+        );
+        for y in [page.image_height / 6, page.image_height * 5 / 6] {
+            assert!(
+                pixels
+                    .get_pixel(page.left + page.image_width / 2, page.top + y)
+                    .0
+                    .iter()
+                    .all(|v| *v < 5000)
+            );
+        }
+    }
+    crate::testing::remove_dir_retry(&dir);
+}
+
+#[test]
+fn print_tiff_has_page_dimensions_sixteen_bits_profile_and_resolution() {
+    use crate::print::{Layout, Mode, Paper};
+    use image::ImageDecoder;
+    let dir = scratch("print-tiff");
+    let path = dir.join("page.tif");
+    let source = Rendered {
+        width: 2,
+        height: 1,
+        pixels: Pixels::Sixteen(vec![12345, 23456, 34567, 12345, 23456, 34567]),
+        picture: None,
+    };
+    let settings = Settings {
+        format: Format::Tiff,
+        space: Space::AdobeRgb.into(),
+        sharpen: Sharpen::Off,
+        print_layout: Some(Layout {
+            paper: Paper::A4,
+            landscape: true,
+            mode: Mode::Centered,
+            margin_mm: 80.0,
+        }),
+        ..Settings::default()
+    };
+    write(&source, &settings, &path, None, &Origin::default()).unwrap();
+    let mut decoder = image::ImageReader::open(&path)
+        .unwrap()
+        .into_decoder()
+        .unwrap();
+    assert_eq!(decoder.dimensions(), (3508, 2480));
+    assert_eq!(decoder.color_type(), image::ColorType::Rgb16);
+    assert_eq!(
+        decoder.icc_profile().unwrap().unwrap(),
+        Space::AdobeRgb.icc().unwrap()
+    );
+    drop(decoder);
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(tiff_resolution(&bytes), Some(((300, 1), (300, 1), 2)));
+    let pixels = image::open(&path).unwrap().into_rgb16();
+    assert_eq!(pixels.get_pixel(0, 0).0, [65535; 3]);
+    assert_eq!(pixels.get_pixel(1754, 1240).0, [12345, 23456, 34567]);
+    let bad_settings = Settings {
+        format: Format::Jpeg,
+        ..settings
+    };
+    assert!(
+        write(
+            &source,
+            &bad_settings,
+            &dir.join("bad.jpg"),
+            None,
+            &Origin::default()
+        )
+        .is_err()
+    );
+    assert!(!dir.join("bad.jpg").exists());
+    crate::testing::remove_dir_retry(&dir);
+}
+
 /// What a TIFF structure's first directory says: `XResolution` and
 /// `YResolution` as numerator and denominator, and `ResolutionUnit`.
 type Said = ((u32, u32), (u32, u32), u16);

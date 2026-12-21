@@ -1,0 +1,499 @@
+import { Theme } from "../theme.slint";
+import { PrintPage, PrintDriverOption, PrintTile } from "../structs.slint";
+import { PanelButton, IconChoice, Segmented, EditSlider, Toggle, ScrollPane, TextField } from "../controls.slint";
+import { IconButton } from "../kit/mod.slint";
+
+export component PrintSheet inherits Rectangle {
+    in-out property <bool> open;
+    in property <image> picture;
+    in property <[PrintTile]> tiles;
+    in property <bool> preview-ready;
+    in property <bool> preview-failed;
+    in property <string> preview-note;
+    in property <string> file-name;
+    in property <PrintPage> page;
+    in-out property <int> image-layout;
+    in-out property <string> image-fit;
+    in-out property <float> image-spacing;
+    in-out property <int> page-index;
+    in property <int> page-count;
+    in property <bool> working;
+    in property <bool> choosing-profile;
+    in property <bool> checking;
+    in property <bool> submitting;
+    in property <bool> application-color;
+    in property <bool> calibration-color;
+    in property <string> color-description;
+    in-out property <bool> proof;
+    in property <string> proof-file;
+    in-out property <string> proof-intent: "Perceptual";
+    in-out property <bool> proof-bpc: false;
+    in-out property <bool> proof-gamut;
+    in-out property <string> printer;
+    in property <[string]> printers;
+    in property <[string]> printer-labels;
+    in property <[PrintDriverOption]> driver-options;
+    in property <bool> printer-loading;
+    in property <string> printer-message;
+    in property <string> printer-warning;
+    in property <[string]> preset-names;
+    in-out property <int> preset-index;
+    in-out property <string> preset-name;
+    in-out property <bool> preset-confirm;
+    in-out property <bool> preset-delete-confirm;
+    in property <string> preset-message;
+    callback refresh-printers();
+    callback printer-selected(string);
+    callback driver-option-selected(int, string);
+    callback preset-selected(int);
+    callback preset-save();
+    callback preset-delete();
+    callback choose-profile();
+    in-out property <int> paper: 0;
+    in-out property <string> orientation: "Portrait";
+    in-out property <float> margin: 10;
+    in-out property <string> mode: "Centered";
+    in-out property <float> opening-width: 180;
+    in-out property <float> opening-height: 180;
+    callback export();
+    callback submit();
+
+    background: #000000a0;
+    TouchArea { clicked => { if (!root.working) { root.open = false; } } }
+    card := Rectangle {
+        width: min(1180px, root.width - 2 * Theme.space-5);
+        height: min(800px, root.height - 2 * Theme.space-5);
+        background: Theme.surface;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        TouchArea { }
+        keys := FocusScope {
+            focus-on-tab-navigation: false;
+            init => { self.focus(); }
+            key-pressed(e) => {
+                if (e.text == Key.Escape && !root.working) {
+                    root.open = false;
+                    return accept;
+                }
+                return reject;
+            }
+            HorizontalLayout {
+                padding: Theme.space-5;
+                spacing: Theme.space-5;
+                settings-scroll := ScrollPane {
+                    min-width: 300px;
+                    max-width: 300px;
+                    horizontal-stretch: 0;
+                    content-width: self.visible-width;
+                    content-height: settings.preferred-height;
+                    settings := VerticalLayout {
+                        width: settings-scroll.visible-width;
+                        height: self.preferred-height;
+                        padding-right: Theme.space-3;
+                        spacing: Theme.space-3;
+                        Text {
+                            text: @tr("Print settings");
+                            color: Theme.text;
+                            font-size: Theme.font-lg;
+                            font-weight: Theme.weight-medium;
+                        }
+                        Text { text: @tr("PRINTER / PAPER PRESET"); color: Theme.text-secondary; font-size: Theme.font-sm; }
+                        HorizontalLayout {
+                            spacing: Theme.space-2;
+                            preset-line := Rectangle {
+                                height: Theme.input-height;
+                                min-width: 90px;
+                                horizontal-stretch: 1;
+                                preset-menu := IconChoice {
+                                    name: @tr("Choose printer preset");
+                                    by-index: true;
+                                    options: root.preset-names;
+                                    current-index <=> root.preset-index;
+                                    enabled: !root.working && !root.printer-loading;
+                                    selected-index(index) => { root.preset-selected(index); }
+                                }
+                                preset-name-field := TextField {
+                                    x: 0;
+                                    y: 0;
+                                    width: max(0px, parent.width - 30px);
+                                    name: @tr("Preset name");
+                                    placeholder-text: @tr("New preset name");
+                                    text <=> root.preset-name;
+                                    enabled: !root.working && !root.printer-loading;
+                                    edited => { root.preset-confirm = false; root.preset-delete-confirm = false; }
+                                }
+                            }
+                            save-preset-button := IconButton {
+                                icon: @image-url("../icons/save.svg");
+                                label: root.preset-confirm ? @tr("Confirm replacing preset") : @tr("Save preset");
+                                width: Theme.input-height;
+                                height: Theme.input-height;
+                                quiet: false;
+                                focusable: true;
+                                enabled: !root.working && !root.printer-loading && root.preset-name != "";
+                                clicked => { root.preset-save(); }
+                            }
+                            delete-preset-button := IconButton {
+                                icon: @image-url("../icons/trash-2.svg");
+                                label: root.preset-delete-confirm ? @tr("Confirm deleting preset") : @tr("Delete selected preset");
+                                width: Theme.input-height;
+                                height: Theme.input-height;
+                                quiet: false;
+                                focusable: true;
+                                danger: true;
+                                enabled: !root.working && !root.printer-loading && root.preset-index > 0;
+                                clicked => { root.preset-delete(); }
+                            }
+                        }
+                        if root.preset-message != "": Text {
+                            text: root.preset-message;
+                            color: Theme.text-secondary;
+                            font-size: Theme.font-xs;
+                            wrap: word-wrap;
+                        }
+                        Text { text: @tr("PRINTER"); color: Theme.text-secondary; font-size: Theme.font-sm; }
+                        HorizontalLayout {
+                            spacing: Theme.space-2;
+                            printer-choice := IconChoice {
+                                name: @tr("Printer queue");
+                                options: root.printers;
+                                labels: root.printer-labels;
+                                current: root.printer;
+                                enabled: !root.working && !root.printer-loading;
+                                selected(value) => { root.printer = value; root.printer-selected(value); }
+                            }
+                            refresh-printers-button := IconButton {
+                                icon: @image-url("../icons/rotate-cw.svg");
+                                label: root.printer-loading ? @tr("Reading printers...") : @tr("Refresh printers");
+                                width: Theme.input-height;
+                                height: Theme.input-height;
+                                quiet: false;
+                                focusable: true;
+                                enabled: !root.working && !root.printer-loading;
+                                clicked => { root.refresh-printers(); }
+                            }
+                        }
+                        if root.printer-warning != "": Text {
+                            text: root.printer-warning;
+                            color: Theme.warn-yellow;
+                            font-size: Theme.font-xs;
+                            wrap: word-wrap;
+                        }
+                        if root.printer-message != "": Text {
+                            text: root.printer-message;
+                            color: Theme.text-secondary;
+                            font-size: Theme.font-xs;
+                            wrap: word-wrap;
+                        }
+                        for option[index] in root.driver-options: HorizontalLayout {
+                            spacing: Theme.space-2;
+                            Text {
+                                text: option.label;
+                                color: Theme.text-secondary;
+                                font-size: Theme.font-sm;
+                                vertical-alignment: center;
+                                min-width: 80px;
+                                max-width: 80px;
+                            }
+                            IconChoice {
+                                name: option.label;
+                                options: option.values;
+                                labels: option.labels;
+                                current: option.current;
+                                enabled: !root.working && !root.printer-loading && option.values.length > 1;
+                                selected(value) => { root.driver-option-selected(index, value); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: Theme.space-2;
+                            Text {
+                                text: @tr("ICC profile");
+                                color: Theme.text-secondary;
+                                font-size: Theme.font-sm;
+                                vertical-alignment: center;
+                                min-width: 80px;
+                                max-width: 80px;
+                            }
+                            profile-selector := PanelButton {
+                                text: root.choosing-profile ? @tr("Choosing...") : root.proof-file == "" ? @tr("No profile selected") : root.proof-file;
+                                words: @tr("Choose ICC profile");
+                                accessible-label: @tr("Choose ICC profile");
+                                accessible-description: root.proof-file == "" ? @tr("No profile selected") : root.proof-file;
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                enabled: !root.working && !root.calibration-color;
+                                clicked => { root.choose-profile(); }
+                            }
+                        }
+                        if root.color-description != "": Text {
+                            text: root.color-description;
+                            color: root.calibration-color ? Theme.warn-yellow : Theme.text-muted;
+                            font-size: Theme.font-xs;
+                            wrap: word-wrap;
+                        }
+                        Text { text: @tr("PAPER"); color: Theme.text-secondary; font-size: Theme.font-sm; }
+                        IconChoice {
+                            name: @tr("Paper");
+                            by-index: true;
+                            options: ["A4", "A3", "A2"];
+                            current-index <=> root.paper;
+                            enabled: !root.working;
+                        }
+                        Segmented {
+                            name: @tr("Orientation");
+                            options: ["Portrait", "Landscape"];
+                            labels: [@tr("Portrait"), @tr("Landscape")];
+                            current <=> root.orientation;
+                            enabled: !root.working;
+                        }
+                        Text { text: @tr("LAYOUT"); color: Theme.text-secondary; font-size: Theme.font-sm; }
+                        IconChoice {
+                            name: @tr("Frames per page");
+                            by-index: true;
+                            options: ["1 image", "2 images", "3 images", "4 images"];
+                            labels: [@tr("1 frame"), @tr("2 frames"), @tr("3 frames"), @tr("4 frames")];
+                            current-index <=> root.image-layout;
+                            enabled: !root.working && !root.calibration-color;
+                        }
+                        if root.image-layout > 0: Segmented {
+                            name: @tr("Frame fit");
+                            options: ["Fit", "Fill"];
+                            labels: [@tr("Fit"), @tr("Fill")];
+                            current <=> root.image-fit;
+                            enabled: !root.working;
+                        }
+                        if root.image-layout > 0: EditSlider {
+                            label: @tr("Spacing");
+                            label-width: 80px;
+                            minimum: 0;
+                            maximum: 30;
+                            default: 5;
+                            step: 1;
+                            value <=> root.image-spacing;
+                            text: round(root.image-spacing * 10) / 10 + " mm";
+                            enabled: !root.working;
+                        }
+                        IconChoice {
+                            name: @tr("Layout mode");
+                            options: ["Centered", "Balanced", "Passe-Partout"];
+                            labels: [@tr("Centered"), @tr("Balanced"), @tr("Passe-Partout")];
+                            current: root.mode;
+                            enabled: !root.working;
+                            selected(value) => { root.mode = value; }
+                        }
+                        if root.mode != "Passe-Partout": EditSlider {
+                            label: @tr("Margin");
+                            label-width: 80px;
+                            minimum: 0;
+                            maximum: 80;
+                            default: 10;
+                            step: 1;
+                            value <=> root.margin;
+                            text: round(root.margin * 10) / 10 + " mm";
+                            enabled: !root.working;
+                        }
+                        if root.mode == "Passe-Partout": EditSlider {
+                            label: @tr("Width");
+                            label-width: 80px;
+                            minimum: 1;
+                            maximum: 600;
+                            default: 180;
+                            step: 1;
+                            value <=> root.opening-width;
+                            text: round(root.opening-width * 10) / 10 + " mm";
+                            enabled: !root.working;
+                        }
+                        if root.mode == "Passe-Partout": EditSlider {
+                            label: @tr("Height");
+                            label-width: 80px;
+                            minimum: 1;
+                            maximum: 600;
+                            default: 180;
+                            step: 1;
+                            value <=> root.opening-height;
+                            text: round(root.opening-height * 10) / 10 + " mm";
+                            enabled: !root.working;
+                        }
+                        Text { text: @tr("SOFT PROOF"); color: Theme.text-secondary; font-size: Theme.font-sm; }
+                        Toggle {
+                            label: @tr("Soft proof");
+                            checked <=> root.proof;
+                            enabled: !root.working && !root.calibration-color;
+                        }
+                        if !root.calibration-color && (root.proof || root.application-color): HorizontalLayout {
+                            spacing: Theme.space-2;
+                            Text {
+                                text: @tr("Intent");
+                                color: Theme.text-secondary;
+                                font-size: Theme.font-sm;
+                                vertical-alignment: center;
+                                min-width: 80px;
+                                max-width: 80px;
+                            }
+                            IconChoice {
+                                name: @tr("Proof intent");
+                                options: ["Perceptual", "Relative", "Saturation", "Absolute"];
+                                labels: [@tr("Perceptual"), @tr("Relative"), @tr("Saturation"), @tr("Absolute")];
+                                current: root.proof-intent;
+                                selected(value) => { root.proof-intent = value; }
+                                enabled: !root.working;
+                            }
+                        }
+                        if !root.calibration-color && (root.proof || root.application-color): Toggle {
+                            label: @tr("Black-point compensation");
+                            checked <=> root.proof-bpc;
+                            enabled: !root.working;
+                        }
+                        if !root.calibration-color && root.proof: Toggle {
+                            label: @tr("Gamut warning");
+                            checked <=> root.proof-gamut;
+                            enabled: !root.working;
+                        }
+                        Text {
+                            text: root.calibration-color ? @tr("Calibration preview uses default edits; soft proof is off.")
+                                : root.proof ? @tr("Soft proof is approximate; results depend on the profile.") : @tr("Adobe RGB screen preview, not a printer proof.");
+                            color: Theme.text-muted;
+                            font-size: Theme.font-xs;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    spacing: Theme.space-3;
+                    Text {
+                        text: root.file-name;
+                        color: Theme.text-secondary;
+                        font-size: Theme.font-sm;
+                        overflow: elide;
+                    }
+                    if root.image-layout > 0 && root.page-count > 1: HorizontalLayout {
+                        spacing: Theme.space-2;
+                        PanelButton {
+                            text: @tr("Previous");
+                            enabled: !root.working && root.page-index > 0;
+                            clicked => { root.page-index -= 1; }
+                        }
+                        Text {
+                            text: @tr("Page {} of {}", root.page-index + 1, root.page-count);
+                            color: Theme.text-secondary;
+                            font-size: Theme.font-sm;
+                            vertical-alignment: center;
+                        }
+                        PanelButton {
+                            text: @tr("Next");
+                            enabled: !root.working && root.page-index + 1 < root.page-count;
+                            clicked => { root.page-index += 1; }
+                        }
+                    }
+                    canvas := Rectangle {
+                        min-height: 80px;
+                        preferred-width: 0px;
+                        preferred-height: 80px;
+                        vertical-stretch: 1;
+                        background: Theme.base;
+                        if root.page.valid: paper := Rectangle {
+                            property <float> scale: min((canvas.width - 20px) / 1px / root.page.width,
+                                (canvas.height - 20px) / 1px / root.page.height);
+                            width: root.page.width * self.scale * 1px;
+                            height: root.page.height * self.scale * 1px;
+                            background: white;
+                            if root.preview-ready && root.image-layout == 0 && !root.calibration-color: Image {
+                                x: root.page.left * paper.scale * 1px;
+                                y: root.page.top * paper.scale * 1px;
+                                width: root.page.image-width * paper.scale * 1px;
+                                height: root.page.image-height * paper.scale * 1px;
+                                source: root.picture;
+                                image-fit: contain;
+                                accessible-label: @tr("Print layout preview");
+                            }
+                            if root.preview-ready && root.calibration-color && root.tiles.length > 0: Image {
+                                x: root.page.left * paper.scale * 1px;
+                                y: root.page.top * paper.scale * 1px;
+                                width: root.page.image-width * paper.scale * 1px;
+                                height: root.page.image-height * paper.scale * 1px;
+                                source: root.tiles[0].picture;
+                                image-fit: contain;
+                                accessible-label: @tr("Calibration target preview");
+                            }
+                            for tile in root.tiles: Image {
+                                visible: root.preview-ready && root.image-layout > 0;
+                                x: tile.left * paper.scale * 1px;
+                                y: tile.top * paper.scale * 1px;
+                                width: tile.width * paper.scale * 1px;
+                                height: tile.height * paper.scale * 1px;
+                                source: tile.picture;
+                                source-clip-x: tile.crop-left;
+                                source-clip-y: tile.crop-top;
+                                source-clip-width: tile.crop-width;
+                                source-clip-height: tile.crop-height;
+                                image-fit: fill;
+                                accessible-label: @tr("Print layout preview");
+                            }
+                            if root.page.opening-width > 0: Rectangle {
+                                x: root.page.opening-left * paper.scale * 1px;
+                                y: root.page.opening-top * paper.scale * 1px;
+                                width: root.page.opening-width * paper.scale * 1px;
+                                height: root.page.opening-height * paper.scale * 1px;
+                                border-width: 1px;
+                                border-color: Theme.text-muted;
+                            }
+                        }
+                        if !root.preview-ready: Text {
+                            width: parent.width - 20px;
+                            text: root.preview-note;
+                            color: root.preview-failed ? Theme.warn-red : Theme.text-secondary;
+                            font-size: Theme.font-sm;
+                            wrap: word-wrap;
+                        }
+                    }
+                    Text {
+                        text: root.page.valid ? root.page.description : root.page.problem;
+                        color: root.page.valid ? Theme.text-secondary : Theme.warn-red;
+                        font-size: Theme.font-sm;
+                        wrap: word-wrap;
+                    }
+                    if root.page.valid && !root.calibration-color: Text {
+                        text: root.page.image-details;
+                        color: root.page.resolution-low ? Theme.warn-red : Theme.text-secondary;
+                        font-size: Theme.font-sm;
+                        wrap: word-wrap;
+                    }
+                    if root.page.valid: Text {
+                        text: root.page.margin-details;
+                        color: Theme.text-secondary;
+                        font-size: Theme.font-sm;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: (root.mode == "Passe-Partout" ? @tr("Opening outline is a preview guide only. ") : "") + (root.calibration-color ? @tr("Export TIFF uses the current edits. ") : "") + @tr("Export TIFF is 300 ppi, 16-bit Adobe RGB; the proof is not applied. Print output has not yet been verified on a physical printer.");
+                        color: Theme.text-muted;
+                        font-size: Theme.font-xs;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.space-2;
+                        Rectangle { horizontal-stretch: 1; }
+                        PanelButton {
+                            text: @tr("Close");
+                            enabled: !root.working;
+                            clicked => { root.open = false; }
+                        }
+                        PanelButton {
+                            text: root.working && !root.choosing-profile && !root.checking ? @tr("Choosing folder...") : @tr("Export TIFF...");
+                            enabled: root.page.valid && (root.image-layout == 0 || root.preview-ready) && !root.working;
+                            clicked => { root.export(); }
+                        }
+                        PanelButton {
+                            text: root.checking ? @tr("Checking...") : root.submitting ? @tr("Submitting...") : @tr("Print");
+                            primary: true;
+                            enabled: root.page.valid && ((root.image-layout == 0 && !root.calibration-color) || root.preview-ready)
+                                && !root.working && !root.submitting && !root.printer-loading && root.printer != "";
+                            clicked => { root.submit(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

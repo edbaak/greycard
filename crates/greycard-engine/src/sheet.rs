@@ -153,6 +153,7 @@ impl Sheet {
             rights: export::Rights::default(),
             // Nor the sheet's: a file to look at is dithered.
             dither: defaults.dither,
+            print_layout: None,
         }
     }
 

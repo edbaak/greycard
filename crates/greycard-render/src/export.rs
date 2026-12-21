@@ -855,6 +855,8 @@ pub struct Settings {
     /// comes out as it went in); and for a picture kept as a JPEG
     /// thumbnail under the threshold. Not the sheet's.
     pub dither: bool,
+    /// A full paper raster, applied after the image is finished.
+    pub print_layout: Option<crate::print::Layout>,
 }
 
 impl Default for Settings {
@@ -871,6 +873,7 @@ impl Default for Settings {
             watermark: None,
             rights: Rights::default(),
             dither: true,
+            print_layout: None,
         }
     }
 }
@@ -1784,6 +1787,28 @@ impl Settings {
             Some(crate::watermark::Kind::Image { .. }) => s.push_str(", an image watermark"),
             None => {}
         }
+        if let Some(layout) = self.print_layout {
+            s.push_str(&format!(
+                ", {} {} page at {} ppi, {} layout",
+                layout.paper.name(),
+                if layout.landscape {
+                    "landscape"
+                } else {
+                    "portrait"
+                },
+                crate::print::PPI,
+                layout.mode.name()
+            ));
+            match layout.mode {
+                crate::print::Mode::PassePartout {
+                    width_mm,
+                    height_mm,
+                } => {
+                    s.push_str(&format!(", opening {width_mm} x {height_mm} mm"));
+                }
+                _ => s.push_str(&format!(", minimum margin {} mm", layout.margin_mm)),
+            }
+        }
         s
     }
 }
@@ -1821,6 +1846,17 @@ pub fn write_seen(
         png::PngEncoder,
     };
     use image::{ExtendedColorType, ImageEncoder};
+    let page = settings
+        .print_layout
+        .map(|layout| {
+            anyhow::ensure!(
+                settings.format == Format::Tiff,
+                "Print layout requires TIFF 16-bit"
+            );
+            layout.compose(rendered)
+        })
+        .transpose()?;
+    let rendered = page.as_ref().unwrap_or(rendered);
     // A grey space's picture is one channel and a color space's three;
     // anything else was not rendered for these settings.
     let grey = rendered.is_grey();

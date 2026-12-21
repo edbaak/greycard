@@ -114,6 +114,8 @@ export component TopBar inherits Rectangle {
     callback export-last-picked();
     callback export-quick-picked(id: string);
     callback export-preset-picked(name: string);
+    in property <bool> print-available;
+    callback print-clicked();
     // Reuse the Export dialog's title for the menu heading and accessible label.
     property <string> export-title: root.export-count > 1
         ? @tr("Export {n} frame" | "Export {n} frames" % root.export-count) : @tr("Export");
@@ -440,6 +442,12 @@ export component TopBar inherits Rectangle {
             icon: @image-url("../icons/sliders-horizontal.svg");
             icon-size: 16px;
             activated => { root.export-dialog-picked(); }
+        }
+        PopItem {
+            code: "print-layout";
+            text: @tr("Print layout...");
+            enabled: root.print-available;
+            activated => { root.print-clicked(); }
         }
         if ExportMenuState.last: export-last-row := PopItem {
             code: "last";

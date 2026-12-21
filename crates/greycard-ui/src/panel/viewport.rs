@@ -2459,16 +2459,9 @@ pub(crate) fn sync_display(
     }
 }
 
-/// An ICC profile from the desktop's chooser, opening beside the
-/// current one or where profiles are kept; `apply` takes the choice
-/// on the event loop.
-pub(crate) fn choose_icc(
-    app: &App,
-    title: impl Into<String>,
-    current: PathBuf,
-    apply: impl Fn(&App, PathBuf) + Send + 'static,
-) {
-    let start = current
+/// The folder beside the current ICC profile, or where profiles are kept.
+pub(crate) fn icc_folder(current: &Path) -> PathBuf {
+    current
         .parent()
         .filter(|p| p.is_dir())
         .map(Path::to_path_buf)
@@ -2491,7 +2484,17 @@ pub(crate) fn choose_icc(
             };
             folders.iter().find(|p| p.is_dir()).cloned().or(Some(home))
         })
-        .unwrap_or_else(|| PathBuf::from("/"));
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// An ICC profile from the desktop's chooser, delivered on the event loop.
+pub(crate) fn choose_icc(
+    app: &App,
+    title: impl Into<String>,
+    current: PathBuf,
+    apply: impl Fn(&App, PathBuf) + Send + 'static,
+) {
+    let start = icc_folder(&current);
     let app_weak = app.as_weak();
     chooser::choose_open(
         title,

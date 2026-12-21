@@ -903,6 +903,7 @@ impl State {
             },
             work: owners::Work {
                 exporting: None,
+                print_job: None,
                 export_held: Vec::new(),
                 export_gathered: Vec::new(),
                 export_choosing: false,
@@ -1274,6 +1275,7 @@ pub(crate) fn install_callbacks(app: &App, state: Rc<Shared>, worker: Rc<Worker>
     panel::color::install(app, &state, &worker);
     panel::viewport::install(app, &state, &worker);
     panel::deliver::install(app, &state, &worker);
+    panel::printing::install(app, &state);
     panel::export_profiles::install(app, &state);
     panel::export_menu::install(app, &state, &worker);
     panel::export_queue::install(app, &state, &worker);

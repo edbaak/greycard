@@ -614,6 +614,11 @@ impl Worker {
                 unreachable!("thumbnails go to the pool above")
             }
             job @ Job::ExportFrame { .. } => q.exports.push_back(job),
+            job @ Job::PrintPreview { .. } => {
+                q.exports
+                    .retain(|pending| !matches!(pending, Job::PrintPreview { .. }));
+                q.exports.push_back(job);
+            }
             Job::ExportSet { set, frames } => {
                 for (index, frame) in frames.into_iter().enumerate() {
                     q.exports.push_back(Job::ExportFrame {

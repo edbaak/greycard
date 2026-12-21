@@ -106,6 +106,7 @@ fn of_set(settings: &Settings, build: &str) -> String {
         watermark,
         rights: the_rights,
         dither,
+        print_layout,
     } = settings;
     h.text("format", format.name());
     h.num("quality", u64::from(*quality));
@@ -157,6 +158,21 @@ fn of_set(settings: &Settings, build: &str) -> String {
     }
     rights(&mut h, "rights", the_rights);
     h.flag("dither", *dither);
+    if let Some(layout) = print_layout {
+        h.text("print paper", layout.paper.name());
+        h.flag("print landscape", layout.landscape);
+        h.num("print margin", layout.margin_mm.to_bits());
+        h.text("print layout mode", layout.mode.name());
+        if let greycard_render::print::Mode::PassePartout {
+            width_mm,
+            height_mm,
+        } = layout.mode
+        {
+            h.num("print opening width", width_mm.to_bits());
+            h.num("print opening height", height_mm.to_bits());
+        }
+        h.text("print layout algorithm", "full-image 1");
+    }
     h.finish()
 }
 
@@ -314,6 +330,86 @@ mod tests {
 
     fn set(settings: Settings) -> Set {
         Set::new(1, None, settings, OnExists::OverwriteIfChanged)
+    }
+
+    #[test]
+    fn print_layout_changes_the_export_fingerprint() {
+        use greycard_render::print::{Layout, Mode, Paper};
+        let settings = Settings::default();
+        let plain = of_set(&settings, "test");
+        let layout = Layout {
+            paper: Paper::A4,
+            landscape: false,
+            mode: Mode::Centered,
+            margin_mm: 10.0,
+        };
+        let printed = |layout| {
+            of_set(
+                &Settings {
+                    print_layout: Some(layout),
+                    ..settings.clone()
+                },
+                "test",
+            )
+        };
+        let first = printed(layout);
+        assert_ne!(first, plain);
+        let opening = Layout {
+            mode: Mode::PassePartout {
+                width_mm: 100.0,
+                height_mm: 150.0,
+            },
+            ..layout
+        };
+        assert_ne!(first, printed(opening));
+        assert_ne!(
+            printed(opening),
+            printed(Layout {
+                mode: Mode::PassePartout {
+                    width_mm: 110.0,
+                    height_mm: 150.0
+                },
+                ..opening
+            })
+        );
+        assert_ne!(
+            printed(opening),
+            printed(Layout {
+                mode: Mode::PassePartout {
+                    width_mm: 100.0,
+                    height_mm: 160.0
+                },
+                ..opening
+            })
+        );
+        assert_ne!(
+            first,
+            printed(Layout {
+                mode: Mode::Balanced,
+                ..layout
+            })
+        );
+        assert_ne!(
+            first,
+            printed(Layout {
+                paper: Paper::A3,
+                ..layout
+            })
+        );
+        assert_ne!(
+            first,
+            printed(Layout {
+                landscape: true,
+                ..layout
+            })
+        );
+        assert_ne!(
+            first,
+            printed(Layout {
+                margin_mm: 12.0,
+                ..layout
+            })
+        );
     }
 
     /// The fingerprint by a worker with no lens database.
