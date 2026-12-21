@@ -365,6 +365,56 @@ fn submit(job: &PendingJob) -> Result<String> {
     job_id(&String::from_utf8_lossy(&output.stdout), &job.options.queue)
 }
 
+pub(crate) fn finish(app: &App, job: PendingJob, tally: &queue::Tally) {
+    if job.set.is_canceled() || tally.canceled != 0 {
+        app.set_status("Print canceled; nothing was submitted.".into());
+        return;
+    }
+    if let Some(detail) = job
+        .incomplete
+        .as_ref()
+        .or_else(|| tally.failed.first().map(|(_, detail)| detail))
+    {
+        app.set_status(format!("Print not submitted: {detail}").into());
+        return;
+    }
+    if tally.exported != job.set.total
+        || tally.skipped != 0
+        || job.paths.iter().any(Option::is_none)
+    {
+        app.set_status("Print not submitted: a page could not be prepared.".into());
+        return;
+    }
+    app.set_print_submitting(true);
+    app.set_status("Submitting print job...".into());
+    let weak = app.as_weak();
+    std::thread::spawn(move || {
+        let result = submit(&job);
+        let cleanup = job.directory.close();
+        if let Err(e) = slint::invoke_from_event_loop(move || {
+            if let Some(app) = weak.upgrade() {
+                app.set_print_submitting(false);
+                let cleanup = cleanup
+                    .err()
+                    .map(|error| {
+                        tracing::warn!("removing temporary print pages: {error}");
+                        format!(" Temporary print files could not be removed: {error}")
+                    })
+                    .unwrap_or_default();
+                match result {
+                    Ok(id) => app.set_status(format!("Print submitted: {id}.{cleanup}").into()),
+                    Err(error) => {
+                        tracing::warn!("print submission: {error:#}");
+                        app.set_status(format!("Print: {error:#}.{cleanup}").into());
+                    }
+                }
+            }
+        }) {
+            tracing::warn!("print submission could not reach the UI: {e}");
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,7 +594,9 @@ mod tests {
                 .read_to_end(&mut raw)
                 .unwrap();
             let pixels = raw
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|p| u16::from_be_bytes([p[0], p[1]]))
                 .collect();
             (String::from_utf8_lossy(&pdf).into_owned(), pixels)
@@ -577,54 +629,4 @@ mod tests {
         assert!((dimensions[2] - 210.0 * 72.0 / 25.4).abs() < 0.01);
         assert!((dimensions[3] - 297.0 * 72.0 / 25.4).abs() < 0.01);
     }
-}
-
-pub(crate) fn finish(app: &App, job: PendingJob, tally: &queue::Tally) {
-    if job.set.is_canceled() || tally.canceled != 0 {
-        app.set_status("Print canceled; nothing was submitted.".into());
-        return;
-    }
-    if let Some(detail) = job
-        .incomplete
-        .as_ref()
-        .or_else(|| tally.failed.first().map(|(_, detail)| detail))
-    {
-        app.set_status(format!("Print not submitted: {detail}").into());
-        return;
-    }
-    if tally.exported != job.set.total
-        || tally.skipped != 0
-        || job.paths.iter().any(Option::is_none)
-    {
-        app.set_status("Print not submitted: a page could not be prepared.".into());
-        return;
-    }
-    app.set_print_submitting(true);
-    app.set_status("Submitting print job...".into());
-    let weak = app.as_weak();
-    std::thread::spawn(move || {
-        let result = submit(&job);
-        let cleanup = job.directory.close();
-        if let Err(e) = slint::invoke_from_event_loop(move || {
-            if let Some(app) = weak.upgrade() {
-                app.set_print_submitting(false);
-                let cleanup = cleanup
-                    .err()
-                    .map(|error| {
-                        tracing::warn!("removing temporary print pages: {error}");
-                        format!(" Temporary print files could not be removed: {error}")
-                    })
-                    .unwrap_or_default();
-                match result {
-                    Ok(id) => app.set_status(format!("Print submitted: {id}.{cleanup}").into()),
-                    Err(error) => {
-                        tracing::warn!("print submission: {error:#}");
-                        app.set_status(format!("Print: {error:#}.{cleanup}").into());
-                    }
-                }
-            }
-        }) {
-            tracing::warn!("print submission could not reach the UI: {e}");
-        }
-    });
 }

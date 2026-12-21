@@ -467,7 +467,7 @@ fn preview_pixels(
         };
         for chunk in pixels.chunks_mut(3 * 2048) {
             anyhow::ensure!(!stop.is_stopped(), "Print preview cancelled");
-            for pixel in chunk.chunks_exact_mut(3) {
+            for pixel in chunk.as_chunks_mut::<3>().0 {
                 let at =
                     [pixel[0], pixel[1], pixel[2]].map(|v| f32::from(v) / 65535.0 * (n - 1) as f32);
                 let base = at.map(|v| (v.floor() as usize).min(n - 2));
@@ -505,6 +505,7 @@ fn preview_pixels(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments, reason = "Matches the Slint callback")]
 fn page(
     paper: i32,
     landscape: bool,
@@ -1654,12 +1655,12 @@ mod tests {
         app.set_print_calibration_color(true);
         crate::testing::settle(&app);
         let mut edited = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(120, 80);
-        for pixel in edited.make_mut_bytes().chunks_exact_mut(3) {
+        for pixel in edited.make_mut_bytes().as_chunks_mut::<3>().0 {
             pixel.copy_from_slice(&[255, 0, 0]);
         }
         app.set_print_picture(slint::Image::from_rgb8(edited));
         let mut target = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(80, 120);
-        for pixel in target.make_mut_bytes().chunks_exact_mut(3) {
+        for pixel in target.make_mut_bytes().as_chunks_mut::<3>().0 {
             pixel.copy_from_slice(&[0, 0, 255]);
         }
         app.set_print_preview_tiles(ModelRc::new(VecModel::from(vec![PrintTile {
@@ -1672,7 +1673,7 @@ mod tests {
         crate::testing::settle(&app);
         let shot = app.window().take_snapshot().expect("a drawing backend");
         let mut blue_bounds = (u32::MAX, u32::MAX, 0, 0);
-        for (i, pixel) in shot.as_bytes().chunks_exact(4).enumerate() {
+        for (i, pixel) in shot.as_bytes().as_chunks::<4>().0.iter().enumerate() {
             assert!(!(pixel[0] > 240 && pixel[1] < 15 && pixel[2] < 15));
             if pixel[0] < 15 && pixel[1] < 15 && pixel[2] > 240 {
                 let (x, y) = (i as u32 % shot.width(), i as u32 / shot.width());
@@ -1778,7 +1779,13 @@ mod tests {
         crate::testing::settle(&app);
 
         let mut first = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(120, 40);
-        for (index, pixel) in first.make_mut_bytes().chunks_exact_mut(3).enumerate() {
+        for (index, pixel) in first
+            .make_mut_bytes()
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
             pixel.copy_from_slice(if (40..80).contains(&(index % 120)) {
                 &[0, 255, 0]
             } else {
@@ -1786,7 +1793,7 @@ mod tests {
             });
         }
         let mut second = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(40, 40);
-        for pixel in second.make_mut_bytes().chunks_exact_mut(3) {
+        for pixel in second.make_mut_bytes().as_chunks_mut::<3>().0 {
             pixel.copy_from_slice(&[0, 0, 255]);
         }
         app.set_print_preview_tiles(ModelRc::new(VecModel::from(vec![
@@ -1842,7 +1849,9 @@ mod tests {
         let shot = app.window().take_snapshot().expect("a drawing backend");
         let count = |rgb: [u8; 3]| {
             shot.as_bytes()
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|p| p[..3] == rgb)
                 .count()
         };
@@ -2122,7 +2131,10 @@ mod tests {
             keyword: "MediaType".into(),
             value: "Removed".into(),
         };
-        assert_eq!(apply_saved(&mut options, &[removed.clone()]), vec![removed]);
+        assert_eq!(
+            apply_saved(&mut options, std::slice::from_ref(&removed)),
+            vec![removed]
+        );
         assert!(options[0].selected.is_empty());
     }
 
@@ -2445,7 +2457,13 @@ mod tests {
             .set_size(slint::LogicalSize::new(1000.0, 760.0));
         app.on_print_page(page);
         let mut picture = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(120, 180);
-        for (i, pixel) in picture.make_mut_bytes().chunks_exact_mut(3).enumerate() {
+        for (i, pixel) in picture
+            .make_mut_bytes()
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
             let (x, y) = ((i % 120) as i32, (i / 120) as i32);
             let color = if y < 20 {
                 [0, 255, 0]
@@ -2467,7 +2485,9 @@ mod tests {
         assert!(
             !waiting
                 .as_bytes()
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .any(|p| p[0] < 15 && p[1] > 240 && p[2] < 15),
             "an old picture is hidden while the preview is being prepared"
         );
@@ -2483,7 +2503,7 @@ mod tests {
                     let shot = app.window().take_snapshot().expect("a drawing backend");
                     let mut red_bounds = (u32::MAX, u32::MAX, 0, 0);
                     let (mut green, mut blue) = (0, 0);
-                    for (i, pixel) in shot.as_bytes().chunks_exact(4).enumerate() {
+                    for (i, pixel) in shot.as_bytes().as_chunks::<4>().0.iter().enumerate() {
                         if pixel[0] > 240 && pixel[1] < 15 && pixel[2] < 15 {
                             let (x, y) = (i as u32 % shot.width(), i as u32 / shot.width());
                             red_bounds.0 = red_bounds.0.min(x);

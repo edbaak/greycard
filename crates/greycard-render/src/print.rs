@@ -131,10 +131,12 @@ pub struct MultiPage {
     pub placements: Vec<Placement>,
 }
 
+type Rgb16Image = ImageBuffer<Rgb<u16>, Vec<u16>>;
+
 pub struct PageComposer {
     layout: MultiLayout,
     count: usize,
-    tiles: Vec<(Opening, ImageBuffer<Rgb<u16>, Vec<u16>>)>,
+    tiles: Vec<(Opening, Rgb16Image)>,
 }
 
 impl PageComposer {
@@ -168,9 +170,8 @@ impl PageComposer {
             .and_then(|n| n.checked_mul(3))
             .context("Invalid print image dimensions")?;
         ensure!(pixels.len() == samples, "Invalid print image buffer");
-        let source: ImageBuffer<Rgb<u16>, Vec<u16>> =
-            ImageBuffer::from_raw(image.width, image.height, pixels)
-                .context("Invalid print image buffer")?;
+        let source: Rgb16Image = ImageBuffer::from_raw(image.width, image.height, pixels)
+            .context("Invalid print image buffer")?;
         let crop = placement.source;
         let cropped = imageops::crop_imm(&source, crop.left, crop.top, crop.width, crop.height);
         let target = placement.destination;
@@ -406,8 +407,8 @@ impl MultiLayout {
         let vertical_gap = spacing
             .checked_mul(rows - 1)
             .context("The image spacing is too large")?;
-        let cell_width = bounds.area.width.checked_sub(horizontal_gap).unwrap_or(0) / columns;
-        let cell_height = bounds.area.height.checked_sub(vertical_gap).unwrap_or(0) / rows;
+        let cell_width = bounds.area.width.saturating_sub(horizontal_gap) / columns;
+        let cell_height = bounds.area.height.saturating_sub(vertical_gap) / rows;
         ensure!(
             cell_width > 0 && cell_height > 0,
             "The image spacing leaves no room for the images"
