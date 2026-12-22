@@ -105,6 +105,19 @@ fn a_mask_is_looked_into_by_its_id_and_one_added_is_structural() {
 }
 
 #[test]
+fn a_quick_brush_setting_is_found_inside_its_mask() {
+    let mut a = populated();
+    a.adjustments[0].quick_brush = Some(crate::brush::QuickBrush {
+        id: "midtones-minus".into(),
+        radius: 0.1,
+        ..Default::default()
+    });
+    let mut b = a.clone();
+    b.adjustments[0].quick_brush.as_mut().unwrap().radius = 0.2;
+    assert_eq!(paths(&a, &b), ["adjustments/#7/masking_brush/radius"]);
+}
+
+#[test]
 fn a_field_left_out_at_its_default_makes_its_object_one_setting() {
     let a = populated();
     let mut b = a.clone();

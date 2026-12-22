@@ -292,6 +292,9 @@ pub struct Adjustment {
     pub enabled: bool,
     pub mask: Mask,
     pub look: Look,
+    /// The named brush associated with this mask, if any.
+    #[serde(rename = "masking_brush", skip_serializing_if = "Option::is_none")]
+    pub quick_brush: Option<crate::brush::QuickBrush>,
     /// Opacity, 0 to 1: how much of the look the mask puts on, the
     /// mask's weight scaled by it after the invert, the feather, and
     /// Refine edge, so half is the look at half strength over the same
@@ -314,6 +317,7 @@ impl Default for Adjustment {
             enabled: true,
             mask: Mask::default(),
             look: Look::default(),
+            quick_brush: None,
             opacity: 1.0,
         }
     }
@@ -683,6 +687,7 @@ impl Edit {
         let copy = Adjustment {
             id,
             name: Adjustment::new_name(&source.mask, id),
+            quick_brush: None,
             ..source.clone()
         };
         self.adjustments.insert(i + 1, copy);
@@ -1352,6 +1357,7 @@ mod tests {
             enabled: true,
             mask: mask::Mask::default(),
             look: Look::default(),
+            quick_brush: None,
             opacity: 1.0,
         });
         // One slider moved: the shadows.
@@ -1538,6 +1544,7 @@ mod tests {
                     ..Default::default()
                 },
                 look,
+                quick_brush: None,
                 opacity: 1.0,
             });
         }

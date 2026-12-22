@@ -2718,6 +2718,7 @@ fn a_pasted_subject_mask_is_made_for_each_frame_and_never_shared() {
                 ..Default::default()
             },
             look: Default::default(),
+            quick_brush: None,
             opacity: 1.0,
         });
     crate::panel::deliver::deliver(&app, made(&files[0], 10));
@@ -2783,6 +2784,7 @@ fn a_pasted_part_keeps_its_person() {
                 ..Default::default()
             },
             look: Default::default(),
+            quick_brush: None,
             opacity: 1.0,
         });
     }

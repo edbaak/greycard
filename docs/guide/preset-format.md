@@ -505,9 +505,15 @@ These rows include optional fields accepted by the reader, even where
 the writer leaves them out. Frame-only geometry, retouch, learned
 denoising, and frame metadata are not preset controls.
 
+An experimental quick-brush association may be carried with a mask.
+`masking_brush.id` identifies the brush; `radius`, `feather`, `flow`,
+and `op` hold its next-stroke settings. They do not change strokes
+already recorded in the mask.
+
 | Object | Fields |
 |---|---|
-| `adjustments[]` | `enabled`, `id`, `look`, `mask`, `name`, `opacity` |
+| `adjustments[]` | `enabled`, `id`, `look`, `mask`, `masking_brush`, `name`, `opacity` |
+| `adjustments[].masking_brush` | `feather`, `flow`, `id`, `op`, `radius` |
 | `adjustments[].look` | `color`, `curves`, `detail`, `grading`, `grain`, `light`, `mixer`, `tint`, `white_balance` |
 | `adjustments[].look.color` | `enabled`, `saturation`, `vibrance` |
 | `adjustments[].look.curves` | `blue`, `blue_yellow`, `enabled`, `green`, `parametric`, `red`, `red_green`, `rgb` |

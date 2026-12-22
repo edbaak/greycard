@@ -231,6 +231,7 @@ fn adjustment(
             refine: a.mask.refine,
         },
         look: a.look.clone(),
+        quick_brush: a.quick_brush.clone(),
         opacity: a.opacity,
     };
     diff(&value(&bare(x)), &value(&bare(y)), path.clone(), out);

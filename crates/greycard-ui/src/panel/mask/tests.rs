@@ -33,6 +33,424 @@ use std::cell::Cell;
 
 use slint::Model;
 
+#[test]
+fn quick_brush_menu_selects_and_reactivates_brushes() {
+    use slint::platform::PointerEventButton;
+
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    state.borrow_mut().develop.source_size = (400, 300);
+    state.borrow_mut().develop.image_size = (400, 300);
+    app.set_panel_tab("Masks".into());
+    crate::testing::settle(&app);
+    let (mask_at, mask_size) = crate::testing::by_id(&app, "AdjustmentsList::new-mask-button");
+    let (brush_at, brush_size) = crate::testing::by_id(&app, "AdjustmentsList::quick-brush-button");
+    assert!(brush_at.x >= mask_at.x + mask_size.width);
+    assert_eq!(brush_at.y, mask_at.y);
+    assert!(brush_size.width >= 120.0, "the Quick Brush label has room");
+    let choose = |name: &str| {
+        crate::testing::settle(&app);
+        let (at, size) = crate::testing::by_id(&app, "AdjustmentsList::quick-brush-button");
+        click(&app, at.x + size.width / 2.0, at.y + size.height / 2.0);
+        let item = crate::testing::menu_entries(&app)
+            .into_iter()
+            .find(|e| e.accessible_label().as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("no Quick Brush menu entry {name}"));
+        item.mock_single_click(PointerEventButton::Left);
+    };
+
+    choose("Midtones (-)");
+    assert_eq!(app.get_midtones(), -2.0);
+    assert_eq!(app.get_exposure(), 0.0);
+    assert_eq!(app.get_placing(), "Brush");
+    assert_eq!(app.get_brush_size(), 0.05);
+    assert_eq!(app.get_brush_feather(), 0.5);
+    assert_eq!(app.get_brush_flow(), 1.0);
+    assert_eq!(app.get_brush_op(), "Add");
+    app.invoke_place_pressed(300.0, 200.0, false);
+    app.invoke_place_released();
+    app.set_midtones(-1.0);
+    choose("Midtones (+)");
+    assert_eq!(app.get_midtones(), 2.0);
+    assert_eq!(app.get_exposure(), 0.0);
+    app.invoke_place_pressed(320.0, 220.0, false);
+    app.invoke_place_released();
+    choose("Midtones (-)");
+    assert_eq!(app.get_midtones(), -1.0);
+    assert_eq!(state.borrow().develop.edit.adjustments.len(), 2);
+}
+
+#[test]
+fn quick_brush_starts_without_the_overlay_but_can_show_it() {
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, Vec::new());
+    state.borrow_mut().develop.source_size = (400, 300);
+    state.borrow_mut().develop.image_size = (400, 300);
+    app.set_panel_tab("Masks".into());
+    app.invoke_darken_quick_brush();
+    assert!(
+        !app.get_show_mask(),
+        "the adjustment is visible while painting"
+    );
+
+    app.invoke_place_pressed(300.0, 200.0, false);
+    app.invoke_place_released();
+    assert!(!app.get_show_mask());
+    app.set_show_mask(true);
+    app.invoke_show_mask_toggled();
+    assert!(app.get_show_mask(), "the overlay can still be enabled");
+    app.invoke_place_pressed(320.0, 220.0, false);
+    app.invoke_place_released();
+    assert!(app.get_show_mask(), "painting keeps the user's choice");
+
+    app.invoke_target_changed(0);
+    app.invoke_darken_quick_brush();
+    assert!(
+        !app.get_show_mask(),
+        "reactivation starts without the overlay"
+    );
+    app.invoke_stop_placing();
+    tool_down(&mut state.borrow_mut(), &app);
+    assert!(!app.get_show_mask(), "putting the brush down keeps it off");
+}
+
+#[test]
+fn quick_brush_reactivation_keeps_the_image_settings() {
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, Vec::new());
+    state.borrow_mut().develop.source_size = (400, 300);
+    state.borrow_mut().develop.image_size = (400, 300);
+    app.set_panel_tab("Masks".into());
+    app.invoke_darken_quick_brush();
+    assert_eq!(app.get_placing(), "Brush");
+    assert_eq!(app.get_midtones(), -2.0);
+    assert_eq!(state.borrow().develop.edit.adjustments.len(), 1);
+
+    app.invoke_place_pressed(300.0, 200.0, false);
+    app.invoke_place_released();
+    app.set_midtones(-1.25);
+    app.set_brush_size(0.08);
+    app.set_brush_feather(0.3);
+    app.set_brush_flow(0.7);
+    app.set_brush_op("Subtract".into());
+    app.set_adjustment_name("Darkened".into());
+    app.invoke_target_changed(0);
+    app.invoke_darken_quick_brush();
+
+    let edit = {
+        let st = state.borrow();
+        read_edit(&app, &st.develop.edit, st.develop.target)
+    };
+    assert_eq!(edit.adjustments.len(), 1);
+    assert_eq!(edit.adjustments[0].name, "Darkened");
+    assert_eq!(edit.adjustments[0].look.light.tone.midtones, -1.25);
+    assert_eq!(app.get_placing(), "Brush");
+    assert_eq!(app.get_brush_size(), 0.08);
+    assert_eq!(app.get_brush_feather(), 0.3);
+    assert_eq!(app.get_brush_flow(), 0.7);
+    assert_eq!(app.get_brush_op(), "Subtract");
+    let Shape::Brush { strokes } = &edit.adjustments[0].mask.components[0].shape else {
+        panic!("the painted brush was not retained");
+    };
+    assert_eq!(
+        strokes[0].radius, 0.05,
+        "earlier strokes keep their settings"
+    );
+
+    app.invoke_place_pressed(320.0, 220.0, false);
+    app.invoke_place_released();
+    let edit = {
+        let st = state.borrow();
+        read_edit(&app, &st.develop.edit, st.develop.target)
+    };
+    let Shape::Brush { strokes } = &edit.adjustments[0].mask.components[0].shape else {
+        panic!("the painted brush was not retained");
+    };
+    assert_eq!(strokes.len(), 2);
+    assert_eq!(strokes[1].radius, 0.08);
+    assert_eq!(strokes[1].op, Op::Subtract);
+
+    app.set_brush_feather(0.6);
+    let edit = {
+        let st = state.borrow();
+        read_edit(&app, &st.develop.edit, st.develop.target)
+    };
+    let mut sidecar = greycard_edit::Sidecar::default();
+    assert!(sidecar.record(edit.clone()));
+    assert_eq!(
+        sidecar.floors().write,
+        greycard_edit::levels::QUICK_BRUSH_LEVEL
+    );
+    let read = greycard_edit::Sidecar::from_json(&sidecar.to_json(), &Edit::default()).unwrap();
+    assert_eq!(read.current(), &edit);
+    app.invoke_target_changed(0);
+    state.borrow_mut().develop.edit = read.current().clone();
+    app.set_brush_size(0.2);
+    app.invoke_darken_quick_brush();
+    assert_eq!(app.get_brush_size(), 0.08, "the reopened image's setting");
+    assert_eq!(app.get_brush_feather(), 0.6);
+    assert_eq!(app.get_midtones(), -1.25);
+}
+
+#[test]
+fn quick_brush_mask_is_listed_when_a_sidecar_is_reopened() {
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    state.borrow_mut().develop.source_size = (400, 300);
+    state.borrow_mut().develop.image_size = (400, 300);
+    app.set_panel_tab("Masks".into());
+    app.invoke_darken_quick_brush();
+    app.invoke_place_pressed(300.0, 200.0, false);
+    app.invoke_place_released();
+    let edit = {
+        let st = state.borrow();
+        read_edit(&app, &st.develop.edit, st.develop.target)
+    };
+    let mut sidecar = greycard_edit::Sidecar::default();
+    assert!(sidecar.record(edit));
+    let reopened = greycard_edit::Sidecar::from_json(&sidecar.to_json(), &Edit::default()).unwrap();
+
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    state.borrow_mut().sidecars[0] = reopened;
+    app.invoke_select(0);
+    app.set_panel_tab("Masks".into());
+    let names = app.get_adjustment_names();
+    assert_eq!(names.row_count(), 2);
+    assert_eq!(names.row_data(1).as_deref(), Some("Midtones (-)"));
+    settle_layout(&app);
+    assert_eq!(mask_row(&app, 0).len(), 1, "Global is selected on open");
+    app.invoke_darken_quick_brush();
+    assert_eq!(state.borrow().develop.edit.adjustments.len(), 1);
+    settle_layout(&app);
+    assert_eq!(mask_row(&app, 1).len(), 1, "the brush reveals the mask");
+    let st = state.borrow();
+    let Shape::Brush { strokes } = &st.develop.edit.adjustments[0].mask.components[0].shape else {
+        panic!("the reopened mask has no brush");
+    };
+    assert_eq!(strokes.len(), 1);
+}
+
+#[test]
+fn quick_brush_leaves_the_earlier_brightness_mask_untouched() {
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    let mut old = Edit::default();
+    old.adjustments.push(Adjustment {
+        id: 1,
+        name: "Brightness (-)".into(),
+        quick_brush: Some(QuickBrush {
+            id: "brightness-minus".into(),
+            radius: 0.08,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    old.adjustments[0].look.light.exposure = -0.5;
+    old.adjustments[0].mask.components.push(Component {
+        shape: Shape::Brush {
+            strokes: vec![Stroke {
+                points: vec![[0.4, 0.5]],
+                ..Default::default()
+            }],
+        },
+        ..Default::default()
+    });
+    let mut sidecar = greycard_edit::Sidecar::default();
+    assert!(sidecar.record(old));
+    let reopened = greycard_edit::Sidecar::from_json(&sidecar.to_json(), &Edit::default()).unwrap();
+    state.borrow_mut().sidecars[0] = reopened;
+    app.invoke_select(0);
+    app.invoke_darken_quick_brush();
+    let st = state.borrow();
+    let edit = read_edit(&app, &st.develop.edit, st.develop.target);
+    assert_eq!(edit.adjustments.len(), 2);
+    assert_eq!(edit.adjustments[0].name, "Brightness (-)");
+    assert_eq!(edit.adjustments[0].look.light.exposure, -0.5);
+    assert_eq!(edit.adjustments[0].look.light.tone.midtones, 0.0);
+    assert_eq!(edit.adjustments[1].name, "Midtones (-)");
+    assert_eq!(edit.adjustments[1].look.light.tone.midtones, -2.0);
+    assert_eq!(app.get_brush_size(), 0.05);
+    let Shape::Brush { strokes } = &edit.adjustments[0].mask.components[0].shape else {
+        panic!("the earlier brush strokes were not retained");
+    };
+    assert_eq!(strokes[0].points, vec![[0.4, 0.5]]);
+}
+
+#[test]
+fn quick_brushes_keep_separate_masks_and_settings_when_switched() {
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, Vec::new());
+    state.borrow_mut().develop.source_size = (400, 300);
+    state.borrow_mut().develop.image_size = (400, 300);
+    app.set_selected(0);
+    app.set_grid_open(false);
+    app.set_panel_tab("Masks".into());
+
+    app.invoke_darken_quick_brush();
+    app.invoke_place_pressed(300.0, 200.0, false);
+    app.invoke_place_released();
+    app.set_midtones(-1.0);
+    app.set_brush_size(0.08);
+
+    app.invoke_brighten_quick_brush();
+    assert_eq!(app.get_midtones(), 2.0);
+    assert_eq!(app.get_brush_size(), 0.05);
+    assert!(!app.get_show_mask());
+    app.invoke_place_pressed(320.0, 220.0, false);
+    app.invoke_place_released();
+    app.set_midtones(0.75);
+    app.set_brush_size(0.12);
+
+    app.invoke_darken_quick_brush();
+    assert_eq!(app.get_midtones(), -1.0);
+    assert_eq!(app.get_brush_size(), 0.08);
+    app.invoke_target_changed(2);
+    assert_eq!(app.get_midtones(), 0.75);
+    assert_eq!(app.get_brush_size(), 0.12);
+    assert_eq!(app.get_placing(), "Brush");
+    let st = state.borrow();
+    assert_eq!(st.develop.edit.adjustments.len(), 2);
+    assert_eq!(st.develop.edit.adjustments[0].name, "Midtones (-)");
+    assert_eq!(st.develop.edit.adjustments[1].name, "Midtones (+)");
+}
+
+#[test]
+fn switching_quick_brushes_discards_only_the_unused_one() {
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, Vec::new());
+    state.borrow_mut().develop.source_size = (400, 300);
+    state.borrow_mut().develop.image_size = (400, 300);
+    app.set_panel_tab("Masks".into());
+    app.invoke_darken_quick_brush();
+    app.invoke_brighten_quick_brush();
+    assert_eq!(state.borrow().develop.edit.adjustments.len(), 1);
+    assert_eq!(app.get_midtones(), 2.0);
+    app.invoke_place_pressed(300.0, 200.0, false);
+    app.invoke_place_released();
+    app.invoke_darken_quick_brush();
+    app.invoke_brighten_quick_brush();
+    let st = state.borrow();
+    assert_eq!(st.develop.edit.adjustments.len(), 1);
+    assert_eq!(st.develop.edit.adjustments[0].name, "Midtones (+)");
+    assert_eq!(app.get_midtones(), 2.0);
+}
+
+#[test]
+fn an_unused_quick_brush_is_removed_when_leaving() {
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, Vec::new());
+    app.set_panel_tab("Masks".into());
+    app.invoke_darken_quick_brush();
+    app.set_midtones(-2.0);
+    app.set_brush_size(0.1);
+    {
+        let st = state.borrow();
+        let mut edit = read_edit(&app, &st.develop.edit, st.develop.target);
+        assert_eq!(discard_empty_brush(&mut edit), Some(0));
+        assert!(edit.adjustments.is_empty());
+    }
+    app.invoke_target_changed(0);
+    assert!(state.borrow().develop.edit.adjustments.is_empty());
+}
+
+#[test]
+fn an_unused_quick_brush_is_not_kept_when_changing_images() {
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(2));
+    app.invoke_select(0);
+    app.set_panel_tab("Masks".into());
+    app.invoke_darken_quick_brush();
+    app.set_midtones(-2.0);
+    app.invoke_select(1);
+    app.invoke_select(0);
+    assert!(state.borrow().develop.edit.adjustments.is_empty());
+    assert!(state.borrow().sidecars[0].current().adjustments.is_empty());
+}
+
+#[test]
+fn quick_brush_respects_the_mask_limit() {
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, Vec::new());
+    app.set_panel_tab("Masks".into());
+    for _ in 0..MAX_LOCALS {
+        app.invoke_new_mask();
+    }
+    app.invoke_darken_quick_brush();
+    let st = state.borrow();
+    assert_eq!(st.develop.edit.adjustments.len(), MAX_LOCALS);
+    assert!(
+        st.develop
+            .edit
+            .adjustments
+            .iter()
+            .all(|a| a.quick_brush.is_none())
+    );
+    assert!(!app.get_status().is_empty());
+}
+
+#[test]
+fn an_unused_quick_brush_makes_room_for_the_next_mask() {
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, Vec::new());
+    app.set_panel_tab("Masks".into());
+    for _ in 1..MAX_LOCALS {
+        app.invoke_new_mask();
+    }
+    app.invoke_darken_quick_brush();
+    assert_eq!(state.borrow().develop.edit.adjustments.len(), MAX_LOCALS);
+    app.invoke_new_mask();
+    let st = state.borrow();
+    assert_eq!(st.develop.edit.adjustments.len(), MAX_LOCALS);
+    assert!(
+        st.develop
+            .edit
+            .adjustments
+            .iter()
+            .all(|a| a.quick_brush.is_none())
+    );
+}
+
+#[test]
+fn quick_brush_settings_are_saved_without_another_stroke() {
+    use std::time::Duration;
+
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    crate::STATE.with(|s| *s.borrow_mut() = Some(state.clone()));
+    app.invoke_select(0);
+    state.borrow_mut().develop.source_size = (400, 300);
+    state.borrow_mut().develop.image_size = (400, 300);
+    app.set_panel_tab("Masks".into());
+    app.invoke_darken_quick_brush();
+    app.invoke_place_pressed(300.0, 200.0, false);
+    app.invoke_place_released();
+    {
+        let mut st = state.borrow_mut();
+        let edit = read_edit(&app, &st.develop.edit, st.develop.target);
+        crate::panel::edit::save_edit(&mut st, edit);
+    }
+    slint::platform::update_timers_and_animations();
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(2));
+    slint::platform::update_timers_and_animations();
+
+    app.set_brush_size(0.12);
+    slint::platform::update_timers_and_animations();
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(2));
+    slint::platform::update_timers_and_animations();
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_secs(2));
+    slint::platform::update_timers_and_animations();
+    let stored = state.borrow().sidecars[0].current().adjustments[0]
+        .quick_brush
+        .as_ref()
+        .unwrap()
+        .radius;
+    crate::STATE.with(|s| *s.borrow_mut() = None);
+    assert_eq!(stored, 0.12);
+}
+
 /// The learned shapes an open carries are those the window would
 /// ask for at once, each with the model its step names: a Sky whose
 /// model is in the store goes with the open, a Subject whose model
@@ -1145,6 +1563,7 @@ fn every_open_asks_for_the_learned_rasters_again() {
             ..Default::default()
         },
         look: Default::default(),
+        quick_brush: None,
         opacity: 1.0,
     });
     st.develop.edit = edit.clone();

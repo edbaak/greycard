@@ -1307,6 +1307,7 @@ mod tests {
                     ..Default::default()
                 },
                 look: Default::default(),
+                quick_brush: None,
                 opacity: 1.0,
             });
             st.develop.bins = Some((Tap::BeforeCurves, None, bins.to_vec()));

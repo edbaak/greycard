@@ -283,9 +283,15 @@ impl Section {
                     .adjustments
                     .iter()
                     .enumerate()
-                    .map(|(i, a)| crate::Adjustment {
-                        id: i as u64 + 1,
-                        ..a.clone()
+                    .map(|(i, a)| {
+                        let mut copy = crate::Adjustment {
+                            id: i as u64 + 1,
+                            ..a.clone()
+                        };
+                        if let Some(brush) = &mut copy.quick_brush {
+                            brush.fresh = false;
+                        }
+                        copy
                     })
                     .collect();
             }
@@ -963,10 +969,29 @@ fn parts_in_order(parts: &[Part], whole: &[Section]) -> Vec<Part> {
 /// Whether `edit` has a mask that is `mask` in all but its id.
 fn has_mask(edit: &Edit, mask: &crate::Adjustment) -> bool {
     edit.adjustments.iter().any(|a| {
-        crate::Adjustment {
+        let matching = crate::Adjustment {
             id: mask.id,
             ..a.clone()
-        } == *mask
+        };
+        if matching == *mask {
+            return true;
+        }
+        // A joined copy may have lost its association to avoid two
+        // masks for one brush. It is still the same copied mask.
+        let collides = mask.quick_brush.as_ref().is_some_and(|brush| {
+            edit.adjustments.iter().any(|existing| {
+                existing
+                    .quick_brush
+                    .as_ref()
+                    .is_some_and(|other| other.id == brush.id)
+            })
+        });
+        if matching.quick_brush.is_none() && collides {
+            let mut detached = mask.clone();
+            detached.quick_brush = None;
+            return matching == detached;
+        }
+        false
     })
 }
 
@@ -1171,7 +1196,21 @@ impl Preset {
                 for a in &self.edit.adjustments {
                     if onto.adjustments.len() < crate::MAX_MASKS && !has_mask(onto, a) {
                         let id = onto.next_id();
-                        onto.adjustments.push(crate::Adjustment { id, ..a.clone() });
+                        let mut copy = crate::Adjustment { id, ..a.clone() };
+                        if let Some(brush) = &mut copy.quick_brush {
+                            brush.fresh = false;
+                        }
+                        if let Some(brush) = &copy.quick_brush
+                            && onto.adjustments.iter().any(|existing| {
+                                existing
+                                    .quick_brush
+                                    .as_ref()
+                                    .is_some_and(|other| other.id == brush.id)
+                            })
+                        {
+                            copy.quick_brush = None;
+                        }
+                        onto.adjustments.push(copy);
                     }
                 }
             } else {
@@ -2490,6 +2529,55 @@ mod tests {
         let mut iso_only = Edit::default();
         iso_only.noise.learned_strength = crate::Noise::blend_for_iso(Some(100));
         assert!(Section::Noise.same(&iso_only, &Edit::default()));
+    }
+
+    #[test]
+    fn a_quick_brush_copy_detaches_only_on_collision() {
+        let brush = crate::brush::QuickBrush {
+            id: "midtones-minus".into(),
+            ..Default::default()
+        };
+        let mut source = Edit::default();
+        source.adjustments.push(crate::Adjustment {
+            id: 1,
+            name: "Darker".into(),
+            quick_brush: Some(brush.clone()),
+            ..Default::default()
+        });
+        let mut duplicate = source.clone();
+        duplicate.duplicate_mask(0).unwrap();
+        assert_eq!(duplicate.adjustments[0].quick_brush, Some(brush.clone()));
+        assert_eq!(duplicate.adjustments[1].quick_brush, None);
+
+        let copied = Preset::of_mask(&source, 1);
+        let mut fresh_source = source.clone();
+        fresh_source.adjustments[0]
+            .quick_brush
+            .as_mut()
+            .unwrap()
+            .fresh = true;
+        let fresh_copy = Preset::of_mask(&fresh_source, 1);
+        assert!(
+            !fresh_copy.edit.adjustments[0]
+                .quick_brush
+                .as_ref()
+                .unwrap()
+                .fresh
+        );
+        let mut ordinary = source.clone();
+        ordinary.adjustments[0].quick_brush = None;
+        copied.apply(&mut ordinary);
+        assert_eq!(ordinary.adjustments.len(), 2);
+        assert!(ordinary.adjustments[1].quick_brush.is_some());
+        let mut target = Edit::default();
+        copied.apply(&mut target);
+        assert_eq!(target.adjustments[0].quick_brush, Some(brush));
+        target.adjustments[0].name = "Modified".into();
+        copied.apply(&mut target);
+        assert_eq!(target.adjustments.len(), 2);
+        assert_eq!(target.adjustments[1].quick_brush, None);
+        copied.apply(&mut target);
+        assert_eq!(target.adjustments.len(), 2);
     }
 
     #[test]

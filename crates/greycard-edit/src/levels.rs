@@ -49,6 +49,9 @@ pub const CURVATURE_LEVEL: u32 = 31;
 /// landing.
 pub const PERSPECTIVE_STRENGTH_LEVEL: u32 = 34;
 
+/// The level of a saved Quick Brush association and its settings.
+pub const QUICK_BRUSH_LEVEL: u32 = 35;
+
 /// Every level, in order.
 pub const LEVELS: &[Level] = &[
     // 2026-11-27: a grain's Roughness away from its default. A build at
@@ -266,6 +269,12 @@ pub const LEVELS: &[Level] = &[
         name: "geometry.strength",
         holds: |e| e.geometry.strength != crate::geometry::FULL_STRENGTH,
     },
+    // Older builds would drop the association and its saved settings.
+    Level {
+        level: QUICK_BRUSH_LEVEL,
+        name: "adjustments.masking_brush",
+        holds: |e| e.adjustments.iter().any(|a| a.quick_brush.is_some()),
+    },
 ];
 
 /// A level a field outside every state holds: the meta, a line's
@@ -421,6 +430,15 @@ mod tests {
         assert!((LEVELS[8].holds)(&edit));
         edit.effects.diffusion.enabled = false;
         assert_eq!(write_floor([&edit]), 19);
+    }
+
+    #[test]
+    fn a_quick_brush_association_holds_its_level() {
+        let mut edit = Edit::default();
+        edit.adjustments.push(crate::Adjustment::default());
+        assert_eq!(write_floor([&edit]), VERSION);
+        edit.adjustments[0].quick_brush = Some(crate::brush::QuickBrush::default());
+        assert_eq!(write_floor([&edit]), QUICK_BRUSH_LEVEL);
     }
 
     /// A lens blur away from its default with an Amount holds level 20,

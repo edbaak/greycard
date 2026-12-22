@@ -106,6 +106,7 @@ fn read_at(path: &str) -> Option<Read> {
         "white_balance" => read_as::<crate::WhiteBalance>,
         "geometry.aspect" => read_as::<crate::geometry::Aspect>,
         "geometry.crop" => read_crop,
+        "adjustments[].masking_brush" => read_as::<brush::QuickBrush>,
         "adjustments[].look.white_balance" => read_as::<crate::white::LocalWhite>,
         SHAPE => read_as::<mask::Shape>,
         "adjustments[].mask.components[].shape.picks[]" => read_as::<mask::Pick>,
@@ -118,7 +119,7 @@ fn read_at(path: &str) -> Option<Read> {
 /// Every path with a rule of its own: for the test that each is one a
 /// state can have.
 #[cfg(test)]
-pub(crate) const RULED: [&str; 13] = [
+pub(crate) const RULED: [&str; 14] = [
     "adjustments",
     "adjustments[].mask.components",
     "adjustments[].mask.components[].shape.strokes",
@@ -127,6 +128,7 @@ pub(crate) const RULED: [&str; 13] = [
     "white_balance",
     "geometry.aspect",
     "geometry.crop",
+    "adjustments[].masking_brush",
     "adjustments[].look.white_balance",
     SHAPE,
     "adjustments[].mask.components[].shape.picks[]",
