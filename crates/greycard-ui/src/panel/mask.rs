@@ -46,6 +46,11 @@ const QUICK_BRUSH_OPACITY: f32 = 1.0;
 const QUICK_BRUSH_OPERATION: Op = Op::Add;
 const QUICK_BRUSH_MIDTONES_MINUS: f32 = -2.0;
 const QUICK_BRUSH_MIDTONES_PLUS: f32 = 2.0;
+const QUICK_BRUSH_EXPOSURE: f32 = 1.0;
+const QUICK_BRUSH_HIGHLIGHTS: f32 = 2.0;
+const QUICK_BRUSH_SHADOWS: f32 = 2.0;
+const QUICK_BRUSH_SATURATION: f32 = 0.5;
+const QUICK_BRUSH_CLARITY: f32 = 0.5;
 
 /// Remove only a newly created quick-brush mask that has no shapes.
 pub(crate) fn discard_empty_brush(edit: &mut Edit) -> Option<usize> {
@@ -2028,8 +2033,63 @@ fn put_tool_down(st: &mut State, app: &App) {
     crate::panel::parts::stopped(st);
 }
 
-/// Select an existing named brush, or create its mask with the given midtones.
-fn activate_quick_brush(app: &App, state: &Shared, id: &str, name: String, midtones: f32) {
+/// Select a built-in brush, retaining an existing mask's per-image settings.
+fn activate_quick_brush(app: &App, state: &Shared, id: &str) {
+    let mut look = Look::default();
+    let name = match id {
+        DARKEN_BRUSH => {
+            look.light.tone.midtones = QUICK_BRUSH_MIDTONES_MINUS;
+            tr!("Midtones (-)")
+        }
+        BRIGHTEN_BRUSH => {
+            look.light.tone.midtones = QUICK_BRUSH_MIDTONES_PLUS;
+            tr!("Midtones (+)")
+        }
+        "exposure-minus" => {
+            look.light.exposure = -QUICK_BRUSH_EXPOSURE;
+            tr!("Exposure (-)")
+        }
+        "exposure-plus" => {
+            look.light.exposure = QUICK_BRUSH_EXPOSURE;
+            tr!("Exposure (+)")
+        }
+        "highlights-minus" => {
+            look.light.tone.highlights = -QUICK_BRUSH_HIGHLIGHTS;
+            tr!("Highlights (-)")
+        }
+        "highlights-plus" => {
+            look.light.tone.highlights = QUICK_BRUSH_HIGHLIGHTS;
+            tr!("Highlights (+)")
+        }
+        "shadows-minus" => {
+            look.light.tone.shadows = -QUICK_BRUSH_SHADOWS;
+            tr!("Shadows (-)")
+        }
+        "shadows-plus" => {
+            look.light.tone.shadows = QUICK_BRUSH_SHADOWS;
+            tr!("Shadows (+)")
+        }
+        "saturation-minus" => {
+            look.color.saturation = -QUICK_BRUSH_SATURATION;
+            tr!("Saturation (-)")
+        }
+        "saturation-plus" => {
+            look.color.saturation = QUICK_BRUSH_SATURATION;
+            tr!("Saturation (+)")
+        }
+        "clarity-minus" => {
+            look.detail.clarity = -QUICK_BRUSH_CLARITY;
+            tr!("Clarity (-)")
+        }
+        "clarity-plus" => {
+            look.detail.clarity = QUICK_BRUSH_CLARITY;
+            tr!("Clarity (+)")
+        }
+        _ => {
+            log::warn!("Unknown Quick Brush: {id}");
+            return;
+        }
+    };
     let (existing, can_add) = {
         let st = state.borrow();
         let mut without_empty = st.develop.edit.clone();
@@ -2065,7 +2125,7 @@ fn activate_quick_brush(app: &App, state: &Shared, id: &str, name: String, midto
     };
     let a = &mut st.develop.edit.adjustments[i];
     a.name = name;
-    a.look.light.tone.midtones = midtones;
+    a.look = look;
     a.quick_brush = Some(brush.clone());
     show_edit(&st, &st.develop.edit, app, Some(i));
     drop(st);
@@ -2100,13 +2160,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             let Some(app) = app_weak.upgrade() else {
                 return;
             };
-            activate_quick_brush(
-                &app,
-                &state,
-                DARKEN_BRUSH,
-                tr!("Midtones (-)"),
-                QUICK_BRUSH_MIDTONES_MINUS,
-            );
+            activate_quick_brush(&app, &state, DARKEN_BRUSH);
         });
     }
     {
@@ -2115,13 +2169,15 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             let Some(app) = app_weak.upgrade() else {
                 return;
             };
-            activate_quick_brush(
-                &app,
-                &state,
-                BRIGHTEN_BRUSH,
-                tr!("Midtones (+)"),
-                QUICK_BRUSH_MIDTONES_PLUS,
-            );
+            activate_quick_brush(&app, &state, BRIGHTEN_BRUSH);
+        });
+    }
+    {
+        let (state, app_weak) = (state.clone(), app.as_weak());
+        app.on_select_quick_brush(move |id| {
+            if let Some(app) = app_weak.upgrade() {
+                activate_quick_brush(&app, &state, id.as_str());
+            }
         });
     }
     // A mask's or a patch's row under the pointer or left: the view

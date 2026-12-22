@@ -134,12 +134,14 @@ The first stage still needs a discoverable way to choose and manage brushes.
 
 ### First prototype
 
-Test-drive built-in **Midtones (-)** and **Midtones (+)** brushes,
-activated from **+ Quick Brush**, before implementing
-the collection or its management interface. They use local **Midtones** adjustments:
-greycard measures this in EV and it is not the same control or scale
-as Capture One's Brightness. They start at -2 and +2 EV; the settings
-are provisional. Shortcuts remain unassigned while available keys are reviewed.
+Test-drive built-in **Midtones**, **Exposure**, **Highlights**, **Shadows**,
+**Saturation**, and **Clarity** brushes, each with a minus and a plus, from
+**+ Quick Brush** before implementing user-defined brushes or their management
+interface. The Midtones brushes start at -2 and +2 EV. Midtones is
+not the same control or scale as Capture One's Brightness. The other starting
+values are Exposure ±1 EV, Highlights and Shadows ±2 EV, Saturation ±50%,
+and Clarity ±50. These settings are provisional. Shortcuts remain unassigned
+while available keys are reviewed.
 
 **Testing only:** use disposable image copies and sidecars in a test
 environment. The prototype will not add sidecar backup or migration

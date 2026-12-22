@@ -200,7 +200,7 @@ Editing:
 - [The Develop tab](guide/develop.md): every section of the panel,
   the Effects tab's too
 - [Crop and retouch](guide/crop-and-retouch.md)
-- [Masks](guide/masks.md), including experimental Quick Brushes
+- [Masks](guide/masks.md), including Quick Brushes
 - [Scopes and color](guide/scopes-and-color.md)
 - [Presets, history and several frames](guide/presets-and-history.md):
   presets, snapshots, the history, versions of a frame, sync and paste

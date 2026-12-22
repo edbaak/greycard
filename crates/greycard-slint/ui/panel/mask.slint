@@ -32,7 +32,7 @@ export component AdjustmentsList inherits Section {
     changed adjustment-names => { root.mask-lit = -1; root.lit-changed(); }
     callback new-mask();
     in property <bool> has-frame;
-    callback quick-brush(int);
+    callback quick-brush(string);
     callback delete-adjustment();
     in property <bool> ctrl-click-menu;
     // Whether the mask clipboard holds a mask, which the menu then
@@ -344,12 +344,52 @@ export component AdjustmentsList inherits Section {
             clicked => { quick-brush-menu.open(0, self.height); }
             quick-brush-menu := PopMenu {
                 PopItem {
+                    text: @tr("Exposure (-)");
+                    activated => { root.quick-brush("exposure-minus"); root.menu-done(); }
+                }
+                PopItem {
+                    text: @tr("Exposure (+)");
+                    activated => { root.quick-brush("exposure-plus"); root.menu-done(); }
+                }
+                PopItem {
+                    text: @tr("Highlights (-)");
+                    activated => { root.quick-brush("highlights-minus"); root.menu-done(); }
+                }
+                PopItem {
+                    text: @tr("Highlights (+)");
+                    activated => { root.quick-brush("highlights-plus"); root.menu-done(); }
+                }
+                PopItem {
                     text: @tr("Midtones (-)");
-                    activated => { root.quick-brush(0); root.menu-done(); }
+                    activated => { root.quick-brush("midtones-minus"); root.menu-done(); }
                 }
                 PopItem {
                     text: @tr("Midtones (+)");
-                    activated => { root.quick-brush(1); root.menu-done(); }
+                    activated => { root.quick-brush("midtones-plus"); root.menu-done(); }
+                }
+                PopItem {
+                    text: @tr("Shadows (-)");
+                    activated => { root.quick-brush("shadows-minus"); root.menu-done(); }
+                }
+                PopItem {
+                    text: @tr("Shadows (+)");
+                    activated => { root.quick-brush("shadows-plus"); root.menu-done(); }
+                }
+                PopItem {
+                    text: @tr("Saturation (-)");
+                    activated => { root.quick-brush("saturation-minus"); root.menu-done(); }
+                }
+                PopItem {
+                    text: @tr("Saturation (+)");
+                    activated => { root.quick-brush("saturation-plus"); root.menu-done(); }
+                }
+                PopItem {
+                    text: @tr("Clarity (-)");
+                    activated => { root.quick-brush("clarity-minus"); root.menu-done(); }
+                }
+                PopItem {
+                    text: @tr("Clarity (+)");
+                    activated => { root.quick-brush("clarity-plus"); root.menu-done(); }
                 }
             }
         }
