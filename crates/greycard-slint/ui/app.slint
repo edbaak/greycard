@@ -2369,11 +2369,16 @@ export component App inherits Window {
     in-out property <float> brush-size: 0.05;
     in-out property <float> brush-feather: 0.5;
     in-out property <float> brush-flow: 1.0;
+    in-out property <float> brush-dab-flow: 1.0;
+    in-out property <float> brush-dab-flow-default: 1.0;
+    in-out property <float> ordinary-brush-dab-flow: 1.0;
+    in-out property <bool> quick-brush-active: false;
     in-out property <string> brush-op: "Add";
     in-out property <bool> brush-restoring: false;
     changed brush-size => { if (!root.brush-restoring) { brush-save-delay.running = true; } }
     changed brush-feather => { if (!root.brush-restoring) { brush-save-delay.running = true; } }
     changed brush-flow => { if (!root.brush-restoring) { brush-save-delay.running = true; } }
+    changed brush-dab-flow => { if (!root.brush-restoring) { brush-save-delay.running = true; } }
     changed brush-op => { if (!root.brush-restoring) { brush-save-delay.running = true; } }
     brush-save-delay := Timer {
         interval: 1ms;
@@ -7031,6 +7036,8 @@ export component App inherits Window {
                                     brush-size <=> root.brush-size;
                                     brush-feather <=> root.brush-feather;
                                     brush-flow <=> root.brush-flow;
+                                    brush-dab-flow <=> root.brush-dab-flow;
+                                    brush-dab-flow-default: root.brush-dab-flow-default;
                                     brush-op <=> root.brush-op;
                                     add-shape(a, b) => { root.add-shape(a, b); }
                                     // As Fit's menu: the keys before People's or

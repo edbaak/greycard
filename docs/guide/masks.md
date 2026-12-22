@@ -31,7 +31,7 @@ you can start painting straight away.
    The brushes do not have keyboard shortcuts yet.
 3. Paint over the picture. **Show mask** starts off so you can see
    the adjustment; switch it on, or press **O**, to see the red mask.
-4. Change the brush's **Size**, **Feather**, **Opacity**, or operation
+4. Change the brush's **Size**, **Feather**, **Opacity**, **Flow**, or operation
    as needed. These changes apply to later strokes, not ones already
    painted. Change the mask's adjustment or other local sliders to
    adjust the whole painted area, including earlier strokes.
@@ -241,7 +241,8 @@ put the brush down.
 |---|---|
 | **Size** | the brush's radius, as a share of the picture's width; the scroll wheel changes it too, one step a click, and a touchpad scroll by as many steps as the same distance on a wheel |
 | **Feather** | how much of the radius fades; Shift and the scroll wheel change it too, the same way |
-| **Opacity** | the most one stroke lays down, however often it passes over a spot; lift and stroke again to build up |
+| **Opacity** | the most one stroke adds or takes away at a spot |
+| **Flow** | how much each brush application contributes, from 1% to 100%; lower values build more gradually. Quick Brushes start at 3%, ordinary brushes at 100% |
 | **Add**, **Subtract**, **Erase** | add to the mask by the opacity, take from it by the opacity, or clear what the brush itself did, completely, under the brush |
 
 **Subtract** takes away from the whole mask under the stroke, whatever
@@ -250,6 +251,41 @@ Subject, or Luminance shape cuts it. **Erase** clears only the brush's
 own strokes, added or subtracted. Choosing **Subtract** in **Add a
 shape** for a new brush puts this row on **Subtract** until the brush
 is put down.
+
+With Flow below 100%, moving over the same spot builds coverage without
+lifting the brush, up to that stroke's Opacity. Lifting and starting a
+new stroke can build it further. The brush samples along its path, so
+holding it still does not continue to build coverage. Feather controls
+how much each application contributes near the edge.
+
+For example, with Opacity at 30% and Flow at 15%, an application at
+the full-strength center of the brush adds 4.5 percentage points of
+coverage. It takes seven such applications to reach the stroke's 30%
+limit. A new stroke can add more, up to 100% in total. Applications
+are sampled along the path: one pass can include several, and the
+feathered edge receives less.
+
+To try Flow, start with Opacity at 100%, Flow at 10%, and Feather at
+90%, then move the brush back and forth while watching the picture.
+Lower Flow gives you more time to stop at the effect you want; a soft
+edge helps it blend into the surroundings. These are starting points,
+not rules:
+
+| Use | Opacity | Flow | Feather |
+|---|---:|---:|---:|
+| Dodge and burn | 100% | 5–10% | 85–100% |
+| Portrait retouching | 50–100% | 3–10% | 80–100% |
+| Reduce highlights | 100% | 10–20% | 70–90% |
+| Adjust a landscape | 100% | 10–25% | 80–100% |
+| Enhance eyes | 50–100% | 5–15% | 60–80% |
+
+Use **Show mask** to see where you have painted, particularly at low
+Flow. If the effect stops increasing during a stroke, its Opacity
+limit may have been reached; start another stroke to add more. If the
+effect is barely visible, check Flow, Opacity, and the adjustment's
+strength, or paint over the area again. If the whole masked adjustment
+is too strong, change its adjustment sliders instead of repainting. A
+Highlights adjustment cannot recover detail the camera did not record.
 
 Press the **middle button** during a stroke to make it a straight
 line from where it began to where you let go. Or click once, then

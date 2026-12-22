@@ -213,13 +213,12 @@ pub fn refined(
                 greycard_edit::mask::Sample { lightness: l, a, b }
             });
             let raster = |i: usize| rasters.get(i).and_then(|r| r.as_ref());
-            mask.at_cut(
+            mask.at_composed(
                 (u, v),
                 picture.aspect,
-                s,
-                depth.map(|d| d.at(u, v)),
+                (s, depth.map(|d| d.at(u, v))),
                 |i, u, v| raster(i).map_or(0.0, |r| r.0.at(u, v)),
-                |i, u, v| raster(i).map_or(0.0, |r| r.0.cut_at(u, v)),
+                |i, u, v, acc, _| raster(i).map_or(acc, |r| r.0.composite(u, v, acc)),
             )
         })
         .collect();

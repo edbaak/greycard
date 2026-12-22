@@ -1583,6 +1583,25 @@ impl Mask {
         raster: impl Fn(usize, f32, f32) -> f32,
         cut: impl Fn(usize, f32, f32) -> f32,
     ) -> f32 {
+        self.at_composed(
+            (u, v),
+            aspect,
+            (sample, depth),
+            &raster,
+            |i, u, v, acc, paint| acc + paint - acc * paint - cut(i, u, v) * acc,
+        )
+    }
+
+    /// Compose the mask with a brush map supplied by the renderer.
+    pub fn at_composed(
+        &self,
+        (u, v): (f32, f32),
+        aspect: f32,
+        inputs: (Option<Sample>, Option<f32>),
+        raster: impl Fn(usize, f32, f32) -> f32,
+        brush: impl Fn(usize, f32, f32, f32, f32) -> f32,
+    ) -> f32 {
+        let (sample, depth) = inputs;
         if self.is_empty() {
             return 0.0;
         }
@@ -1598,7 +1617,7 @@ impl Mask {
                 c.shape.at(u, v, aspect)
             };
             if c.paints_on_mask() {
-                acc = (acc + s - acc * s - cut(i, u, v) * acc).clamp(0.0, 1.0);
+                acc = brush(i, u, v, acc, s).clamp(0.0, 1.0);
                 continue;
             }
             let s = if c.invert { 1.0 - s } else { s };

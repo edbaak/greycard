@@ -74,6 +74,8 @@ pub(super) struct LocalGpu {
 /// floor's feather in `b.x`. A depth window is kind 7, its near, far
 /// and their feathers in `a` and the map read as a raster is, from two
 /// layers, its high bytes and then its low ones (`ShapeGpu::depth`).
+/// A Flow brush is kind 8, its paint layer followed by pairs of
+/// slope and intercept layers, one pair for each affine line.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct ShapeGpu {
@@ -128,6 +130,19 @@ impl ShapeGpu {
         wide: bool,
         most: u32,
     ) -> Self {
+        if let Some(r) = raster
+            && c.paints_on_mask()
+            && let Some(lines) = r.0.flow_lines()
+        {
+            return Self {
+                kind: 8,
+                flags: 0,
+                layer,
+                wide: wide as u32,
+                a: [lines.len() as f32, 0.0, 0.0, 0.0],
+                b: raster_b(r, most),
+            };
+        }
         if let Some(r) = raster
             && cuts(c, r)
         {
@@ -280,6 +295,8 @@ pub(super) enum Plane {
     Paint(RasterRef),
     /// A brush's cut.
     Cut(RasterRef),
+    /// One coefficient of a Flow brush's affine line.
+    Flow(RasterRef, usize, bool),
     /// The frame's depth map's high bytes (true) or its low ones. Two
     /// eight-bit layers rather than one 16-bit texture: `R16Unorm` is
     /// not on every device (a WebGPU feature, not core), and an
@@ -315,20 +332,20 @@ impl Layer {
         }
     }
 
-    /// Which plane of its raster the layer is: 0 its paint, 1 its cut,
-    /// 2 and 3 a depth map's low bytes and high ones.
-    fn plane_index(&self) -> u8 {
+    /// Which plane of its raster the layer is.
+    fn plane_index(&self) -> PlaneIndex {
         match &self.plane {
-            Plane::Paint(_) => 0,
-            Plane::Cut(_) => 1,
-            Plane::Depth(_, high) => 2 + *high as u8,
+            Plane::Paint(_) => PlaneIndex::Paint,
+            Plane::Cut(_) => PlaneIndex::Cut,
+            Plane::Flow(_, line, slope) => PlaneIndex::Flow(*line, *slope),
+            Plane::Depth(_, high) => PlaneIndex::Depth(*high),
         }
     }
 
     /// Its raster's version.
     fn version(&self) -> u64 {
         match &self.plane {
-            Plane::Paint(r) | Plane::Cut(r) => r.0.version,
+            Plane::Paint(r) | Plane::Cut(r) | Plane::Flow(r, _, _) => r.0.version,
             Plane::Depth(d, _) => d.0.version,
         }
     }
@@ -339,7 +356,7 @@ impl Layer {
     fn data(&self) -> std::borrow::Cow<'_, [u8]> {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         let r = match &self.plane {
-            Plane::Paint(r) | Plane::Cut(r) => &r.0,
+            Plane::Paint(r) | Plane::Cut(r) | Plane::Flow(r, _, _) => &r.0,
             Plane::Depth(d, high) => {
                 let d = &d.0;
                 let words: std::borrow::Cow<'_, [u16]> = if (w, h) == (d.width, d.height) {
@@ -357,14 +374,22 @@ impl Layer {
                 return words.iter().map(byte).collect::<Vec<u8>>().into();
             }
         };
-        let data = match (&self.plane, r.cut()) {
-            (Plane::Cut(_), Some(cut)) => cut,
-            _ => r.data(),
+        let data: std::borrow::Cow<'_, [u8]> = match (&self.plane, r.cut()) {
+            (Plane::Cut(_), Some(cut)) => cut.into(),
+            (Plane::Flow(_, line, slope), _) => {
+                let coefficients = r.flow_lines().expect("Flow layer has a map");
+                coefficients[*line]
+                    .iter()
+                    .map(|pair| (pair[usize::from(!slope)].clamp(0.0, 1.0) * 255.0).round() as u8)
+                    .collect::<Vec<_>>()
+                    .into()
+            }
+            _ => r.data().into(),
         };
         if (w, h) == (r.width, r.height) {
-            data.into()
+            data
         } else {
-            super::reduce::bytes_spread(data, r.width, r.height, w, h).into()
+            super::reduce::bytes_spread(&data, r.width, r.height, w, h).into()
         }
     }
 }
@@ -375,8 +400,7 @@ pub(super) struct LocalsGpu {
     pub(super) tables: Vec<[f32; 4]>,
     pub(super) shapes: Vec<ShapeGpu>,
     /// The narrow rasters (a brush's, a learned mask's at
-    /// `RASTER_WIDTH`), in the order of their layers: a brush that
-    /// cuts takes two, its paint and its cut.
+    /// `RASTER_WIDTH`), in the order of their layers.
     pub(super) rasters: Vec<Layer>,
     /// The wide ones (a Sky's past the rule), in the order of theirs.
     pub(super) wide: Vec<Layer>,
@@ -461,7 +485,18 @@ pub(super) fn locals_gpu(
             {
                 let array = if is_wide { &mut wide } else { &mut rasters };
                 array.push(Layer::paint(r, most));
-                if cuts(c, r) {
+                if c.paints_on_mask()
+                    && let Some(lines) = r.0.flow_lines()
+                {
+                    for line in 0..lines.len() {
+                        for slope in [true, false] {
+                            array.push(Layer {
+                                plane: Plane::Flow(r.clone(), line, slope),
+                                size: raster_size(&r.0, most),
+                            });
+                        }
+                    }
+                } else if cuts(c, r) {
                     array.push(Layer {
                         plane: Plane::Cut(r.clone()),
                         size: raster_size(&r.0, most),
@@ -544,7 +579,15 @@ pub(super) fn is_wide(raster: &greycard_edit::brush::Raster) -> bool {
 struct CachedLayer {
     raster: CachedRaster,
     version: u64,
-    plane: u8,
+    plane: PlaneIndex,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlaneIndex {
+    Paint,
+    Cut,
+    Flow(usize, bool),
+    Depth(bool),
 }
 
 /// The weak handle of a [`CachedLayer`]: a raster's, or a depth map's.
@@ -567,7 +610,9 @@ impl CachedRaster {
 impl CachedLayer {
     fn of(layer: &Layer) -> Self {
         let raster = match &layer.plane {
-            Plane::Paint(r) | Plane::Cut(r) => CachedRaster::Bytes(Arc::downgrade(&r.0)),
+            Plane::Paint(r) | Plane::Cut(r) | Plane::Flow(r, _, _) => {
+                CachedRaster::Bytes(Arc::downgrade(&r.0))
+            }
             Plane::Depth(d, _) => CachedRaster::Words(Arc::downgrade(&d.0)),
         };
         Self {
@@ -579,7 +624,7 @@ impl CachedLayer {
 
     fn matches(&self, layer: &Layer) -> bool {
         let same = match (&self.raster, &layer.plane) {
-            (CachedRaster::Bytes(w), Plane::Paint(r) | Plane::Cut(r)) => {
+            (CachedRaster::Bytes(w), Plane::Paint(r) | Plane::Cut(r) | Plane::Flow(r, _, _)) => {
                 w.upgrade().is_some_and(|h| Arc::ptr_eq(&h, &r.0))
             }
             (CachedRaster::Words(w), Plane::Depth(d, _)) => {

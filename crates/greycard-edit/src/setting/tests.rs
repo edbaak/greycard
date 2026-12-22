@@ -288,6 +288,7 @@ fn a_masks_shapes_kept_out_of_its_json_are_found_as_in_it() {
                 radius: 0.02,
                 feather: 0.5,
                 flow: 1.0,
+                dab_flow: None,
                 op: Default::default(),
             }],
         },

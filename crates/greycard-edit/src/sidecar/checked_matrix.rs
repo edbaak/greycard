@@ -68,6 +68,7 @@ fn base(ev: f32, crop: [f32; 4]) -> Edit {
                             radius: 0.03,
                             feather: 0.5,
                             flow: 1.0,
+                            dab_flow: None,
                             op: Default::default(),
                         }],
                     },

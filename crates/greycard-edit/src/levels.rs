@@ -52,6 +52,9 @@ pub const PERSPECTIVE_STRENGTH_LEVEL: u32 = 34;
 /// The level of a saved Quick Brush association and its settings.
 pub const QUICK_BRUSH_LEVEL: u32 = 35;
 
+/// The level of accumulating brush flow.
+pub const BRUSH_FLOW_LEVEL: u32 = 36;
+
 /// Every level, in order.
 pub const LEVELS: &[Level] = &[
     // 2026-11-27: a grain's Roughness away from its default. A build at
@@ -275,6 +278,21 @@ pub const LEVELS: &[Level] = &[
         name: "adjustments.masking_brush",
         holds: |e| e.adjustments.iter().any(|a| a.quick_brush.is_some()),
     },
+    Level {
+        level: BRUSH_FLOW_LEVEL,
+        name: "brush.dab_flow",
+        holds: |e| {
+            e.adjustments.iter().any(|a| {
+                a.quick_brush.as_ref().is_some_and(|b| b.dab_flow != 1.0)
+                    || a.mask.components.iter().any(|c| match &c.shape {
+                        crate::mask::Shape::Brush { strokes } => {
+                            strokes.iter().any(|s| s.dab_flow.is_some())
+                        }
+                        _ => false,
+                    })
+            })
+        },
+    },
 ];
 
 /// A level a field outside every state holds: the meta, a line's
@@ -380,6 +398,37 @@ mod tests {
     /// its own, so a release waits for them or gives them up; each
     /// leaves this list as it lands.
     const PROMISED: &[u32] = &[];
+
+    #[test]
+    fn flow_strokes_and_quick_brush_settings_raise_the_floor() {
+        use crate::brush::{QuickBrush, Stroke};
+        use crate::mask::{Component, Shape};
+        let mut edit = Edit::default();
+        let mut adjustment = crate::Adjustment::default();
+        adjustment.mask.components.push(Component {
+            shape: Shape::Brush {
+                strokes: vec![Stroke {
+                    dab_flow: Some(1.0),
+                    ..Stroke::default()
+                }],
+            },
+            ..Component::default()
+        });
+        edit.adjustments.push(adjustment);
+        assert_eq!(write_floor([&edit]), BRUSH_FLOW_LEVEL);
+        let Shape::Brush { strokes } = &mut edit.adjustments[0].mask.components[0].shape else {
+            unreachable!();
+        };
+        strokes[0].dab_flow = None;
+        assert_eq!(write_floor([&edit]), VERSION);
+        edit.adjustments[0].quick_brush = Some(QuickBrush {
+            dab_flow: 0.1,
+            ..QuickBrush::default()
+        });
+        assert_eq!(write_floor([&edit]), BRUSH_FLOW_LEVEL);
+        edit.adjustments[0].quick_brush.as_mut().unwrap().dab_flow = 1.0;
+        assert_eq!(write_floor([&edit]), QUICK_BRUSH_LEVEL);
+    }
 
     /// The levels run strictly up from the schema's next, by one, so
     /// none is ever skipped, but for those promised, or given twice, and

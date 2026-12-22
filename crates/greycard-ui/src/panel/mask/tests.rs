@@ -92,6 +92,7 @@ fn quick_brush_menu_selects_and_reactivates_brushes() {
     assert_eq!(app.get_brush_size(), 0.05);
     assert_eq!(app.get_brush_feather(), 0.5);
     assert_eq!(app.get_brush_flow(), 1.0);
+    assert_eq!(app.get_brush_dab_flow(), 0.03);
     assert_eq!(app.get_brush_op(), "Add");
     app.invoke_place_pressed(300.0, 200.0, false);
     app.invoke_place_released();
@@ -223,6 +224,82 @@ fn quick_brush_starts_without_the_overlay_but_can_show_it() {
 }
 
 #[test]
+fn ordinary_and_quick_brushes_keep_separate_flow_settings() {
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, Vec::new());
+    state.borrow_mut().develop.source_size = (400, 300);
+    state.borrow_mut().develop.image_size = (400, 300);
+    app.set_panel_tab("Masks".into());
+    let reset_flow = || {
+        slint::platform::update_timers_and_animations();
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(600));
+        slint::platform::update_timers_and_animations();
+        let (at, size) = crate::testing::by_id(&app, "AdjustmentsSection::brush-dab-flow-slider");
+        click(&app, at.x + 30.0, at.y + size.height / 2.0);
+        click(&app, at.x + 30.0, at.y + size.height / 2.0);
+    };
+    assert_eq!(app.get_brush_dab_flow(), 1.0);
+    app.invoke_darken_quick_brush();
+    assert_eq!(app.get_brush_dab_flow(), 0.03);
+    assert_eq!(app.get_brush_dab_flow_default(), 0.03);
+    assert!(app.get_quick_brush_active());
+    assert_eq!(app.get_ordinary_brush_dab_flow(), 1.0);
+    app.set_brush_dab_flow(0.5);
+    reset_flow();
+    assert_eq!(app.get_brush_dab_flow(), 0.03);
+    app.invoke_place_pressed(300.0, 200.0, false);
+    app.invoke_place_released();
+    assert!(app.get_quick_brush_active());
+    assert_eq!(app.get_ordinary_brush_dab_flow(), 1.0);
+    app.invoke_new_mask();
+    assert_eq!(app.get_brush_dab_flow(), 1.0);
+    assert_eq!(app.get_brush_dab_flow_default(), 1.0);
+    app.invoke_add_shape("Brush".into(), "Add".into());
+    app.set_brush_dab_flow(0.5);
+    reset_flow();
+    assert_eq!(app.get_brush_dab_flow(), 1.0);
+    app.set_brush_dab_flow(0.37);
+    app.invoke_darken_quick_brush();
+    assert_eq!(app.get_brush_dab_flow(), 0.03);
+    app.set_brush_dab_flow(0.2);
+    app.invoke_new_mask();
+    assert_eq!(app.get_brush_dab_flow(), 0.37);
+    app.invoke_darken_quick_brush();
+    assert_eq!(app.get_brush_dab_flow(), 0.2);
+}
+
+#[test]
+fn ordinary_brush_records_flow_for_each_new_stroke() {
+    let app = window(1);
+    assert_eq!(app.get_brush_dab_flow(), 1.0);
+    app.set_brush_flow(0.4);
+    app.set_brush_dab_flow(0.0);
+    let first = stroke_from(&app, (0.5, 0.3));
+    assert_eq!(first.flow, 0.4);
+    assert_eq!(first.dab_flow, Some(0.01));
+
+    app.set_brush_dab_flow(0.2);
+    app.set_brush_op("Subtract".into());
+    let second = stroke_from(&app, (0.5, 0.3));
+    assert_eq!(second.dab_flow, Some(0.2));
+    assert_eq!(first.dab_flow, Some(0.01));
+
+    app.set_brush_op("Erase".into());
+    assert_eq!(stroke_from(&app, (0.5, 0.3)).dab_flow, None);
+}
+
+#[test]
+fn a_flow_subtract_shows_its_touched_area() {
+    let mut stroke = Stroke::new(Op::Subtract, 0.02, 0.0, 0.5);
+    stroke.dab_flow = Some(1.0);
+    stroke.points.push([0.5, 0.025]);
+    let raster = RasterRef(Arc::new(Raster::of(&[stroke], 0.05)));
+    assert_eq!(raster.0.at(0.5, 0.025), 0.0);
+    let visible = touched(raster);
+    assert!((visible.0.at(0.5, 0.025) - 0.5).abs() < 0.01);
+}
+
+#[test]
 fn quick_brush_reactivation_keeps_the_image_settings() {
     let app = window(1);
     let (state, _worker) = crate::testing::state_for(&app, Vec::new());
@@ -240,6 +317,7 @@ fn quick_brush_reactivation_keeps_the_image_settings() {
     app.set_brush_size(0.08);
     app.set_brush_feather(0.3);
     app.set_brush_flow(0.7);
+    app.set_brush_dab_flow(0.2);
     app.set_brush_op("Subtract".into());
     app.set_adjustment_name("Darkened".into());
     app.invoke_target_changed(0);
@@ -256,6 +334,7 @@ fn quick_brush_reactivation_keeps_the_image_settings() {
     assert_eq!(app.get_brush_size(), 0.08);
     assert_eq!(app.get_brush_feather(), 0.3);
     assert_eq!(app.get_brush_flow(), 0.7);
+    assert_eq!(app.get_brush_dab_flow(), 0.2);
     assert_eq!(app.get_brush_op(), "Subtract");
     let Shape::Brush { strokes } = &edit.adjustments[0].mask.components[0].shape else {
         panic!("the painted brush was not retained");
@@ -277,6 +356,8 @@ fn quick_brush_reactivation_keeps_the_image_settings() {
     assert_eq!(strokes.len(), 2);
     assert_eq!(strokes[1].radius, 0.08);
     assert_eq!(strokes[1].op, Op::Subtract);
+    assert_eq!(strokes[0].dab_flow, Some(0.03));
+    assert_eq!(strokes[1].dab_flow, Some(0.2));
 
     app.set_brush_feather(0.6);
     let edit = {
@@ -287,7 +368,7 @@ fn quick_brush_reactivation_keeps_the_image_settings() {
     assert!(sidecar.record(edit.clone()));
     assert_eq!(
         sidecar.floors().write,
-        greycard_edit::levels::QUICK_BRUSH_LEVEL
+        greycard_edit::levels::BRUSH_FLOW_LEVEL
     );
     let read = greycard_edit::Sidecar::from_json(&sidecar.to_json(), &Edit::default()).unwrap();
     assert_eq!(read.current(), &edit);
@@ -297,6 +378,7 @@ fn quick_brush_reactivation_keeps_the_image_settings() {
     app.invoke_darken_quick_brush();
     assert_eq!(app.get_brush_size(), 0.08, "the reopened image's setting");
     assert_eq!(app.get_brush_feather(), 0.6);
+    assert_eq!(app.get_brush_dab_flow(), 0.2);
     assert_eq!(app.get_midtones(), -1.25);
 }
 
@@ -1817,6 +1899,42 @@ fn a_refined_mask_is_made_again_only_when_its_making_moves() {
     edit.adjustments[0].mask.refine = 0.0;
     assert!(made(&edit, &other, 1.0).is_none());
     assert!(cache.is_empty());
+}
+
+#[test]
+fn a_flow_brush_waits_for_the_picture_size() {
+    let mut stroke =
+        greycard_edit::brush::Stroke::new(greycard_edit::brush::Op::Add, 0.1, 0.5, 1.0);
+    stroke.dab_flow = Some(0.2);
+    stroke.points.push([0.3, 0.3]);
+    let mut edit = Edit::default();
+    edit.adjustments.push(Adjustment {
+        id: 7,
+        mask: Mask {
+            components: vec![greycard_edit::mask::Component {
+                shape: Shape::Brush {
+                    strokes: vec![stroke],
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let mut rasters = HashMap::new();
+    let mut learned = HashMap::new();
+    let waiting = bake_locals(&edit, &mut rasters, &mut learned, 0.0, None).0;
+    assert!(waiting[0].rasters[0].is_none());
+    let ready = bake_locals(&edit, &mut rasters, &mut learned, 2.0 / 3.0, None).0;
+    let raster = ready[0].rasters[0].as_ref().unwrap();
+    assert!(raster.0.at(0.3, 0.3) > 0.0);
+    let waiting = bake_locals(&edit, &mut rasters, &mut learned, 0.0, None).0;
+    assert!(waiting[0].rasters[0].is_none());
+    let ready_again = bake_locals(&edit, &mut rasters, &mut learned, 2.0 / 3.0, None).0;
+    assert!(Arc::ptr_eq(
+        &raster.0,
+        &ready_again[0].rasters[0].as_ref().unwrap().0
+    ));
 }
 
 /// A brush baked again with its strokes as they were, while the
@@ -7007,6 +7125,7 @@ fn a_move_in_a_mask_of_many_strokes_timed() {
                             radius: 0.02,
                             feather: 0.5,
                             flow: 1.0,
+                            dab_flow: None,
                             op: Default::default(),
                         })
                         .collect(),

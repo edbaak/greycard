@@ -2906,6 +2906,7 @@ fn the_settings_moved_check_is_summed_up_in_the_log_at_each_rest() {
                 radius: 0.02,
                 feather: 0.5,
                 flow: 1.0,
+                dab_flow: None,
                 op: Default::default(),
             };
             let mask = &mut st.develop.edit.adjustments[0];
