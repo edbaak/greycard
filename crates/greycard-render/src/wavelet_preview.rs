@@ -134,7 +134,7 @@ mod tests {
 
     #[test]
     fn invalid_selection_leaves_the_picture_untouched() {
-        for range in [0..=1, 2..=1, 1..=4] {
+        for range in [0..=1, std::ops::RangeInclusive::new(2, 1), 1..=4] {
             let mut preview = image();
             let original = preview.clone();
             assert!(render(&mut preview, 3, Selection::Detail(range)).is_err());

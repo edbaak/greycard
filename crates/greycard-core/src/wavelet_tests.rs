@@ -218,7 +218,12 @@ fn neutral_rgb_components_are_neutral_and_repeatable() {
         let mut image = input.clone();
         let mut components = Vec::new();
         process(&mut image, 7, 5, 3, 2, None, |_, band| {
-            assert!(band.chunks_exact(3).all(|p| p[0] == p[1] && p[1] == p[2]));
+            assert!(
+                band.as_chunks::<3>()
+                    .0
+                    .iter()
+                    .all(|p| p[0] == p[1] && p[1] == p[2])
+            );
             components.push(band.to_vec());
         })
         .unwrap();
