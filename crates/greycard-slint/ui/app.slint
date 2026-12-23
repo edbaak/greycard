@@ -41,7 +41,7 @@ import { MenuState } from "kit/menu.slint";
 import { LensSection } from "panel/lens.slint";
 import { ProofSection, MonitorSection } from "panel/display.slint";
 import { CropSection, RotateSection, PerspectiveSection } from "panel/crop.slint";
-import { RetouchSection } from "panel/retouch.slint";
+import { RetouchSection, ToneTextureSection } from "panel/retouch.slint";
 import { NavigatorSection } from "panel/navigator.slint";
 import { SnapshotsSection, HistorySection } from "panel/history.slint";
 import { PanelHead } from "panel/scopes.slint";
@@ -3438,6 +3438,12 @@ export component App inherits Window {
     // opacity, the patches by name, the chosen one, and its pins on the
     // view: its center, then its source.
     in-out property <string> retouch-mode: "";
+    in-out property <string> tone-texture-preview: "Normal";
+    in-out property <float> tone-texture-first: 1;
+    in-out property <float> tone-texture-last: 1;
+    in property <float> tone-texture-most: 5;
+    in property <bool> tone-texture-waiting: false;
+    callback tone-texture-changed();
     in-out property <float> patch-size: 0.02;
     in-out property <float> patch-feather: 0.3;
     in-out property <float> patch-opacity: 1.0;
@@ -7860,6 +7866,18 @@ export component App inherits Window {
                                     delete-patch => { root.delete-patch(); }
                                     patch-edited => { root.patch-edited(); }
                                     patch-another => { root.patch-another(); }
+                                }
+                                if section == "tone-texture": ToneTextureSection {
+                                    reorderable: retouch-stack.movable;
+                                    reorder-started => { retouch-stack.start(i); }
+                                    reorder-moved(x, y) => { retouch-stack.move(x, y); }
+                                    reorder-ended(commit) => { return retouch-stack.end(commit); }
+                                    preview <=> root.tone-texture-preview;
+                                    first <=> root.tone-texture-first;
+                                    last <=> root.tone-texture-last;
+                                    most: root.tone-texture-most;
+                                    waiting: root.tone-texture-waiting;
+                                    preview-changed => { root.tone-texture-changed(); }
                                 }
                             }
                         }

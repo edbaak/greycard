@@ -425,6 +425,11 @@ impl Worker {
             .is_some_and(|t| !t.is_finished())
     }
 
+    /// Drop a component preview that has not started yet.
+    pub fn cancel_wavelet_preview(&self) {
+        self.queue.0.lock().expect("worker queue").wavelet_preview = None;
+    }
+
     pub fn send(&self, job: Job) {
         if let Job::Fetch { model, warm } = job {
             let (deliver, reducer) = (self.deliver.clone(), self.background.clone());
@@ -633,6 +638,7 @@ impl Worker {
             Job::People => q.people = true,
             Job::Landscape => q.landscape = true,
             job @ Job::MaskPicture { .. } => q.mask_picture = Some(job),
+            job @ Job::WaveletPreview { .. } => q.wavelet_preview = Some(job),
             job @ Job::PersonOn(_) => q.people_on.push_back(job),
             Job::Keep {
                 frame,

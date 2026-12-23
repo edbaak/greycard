@@ -271,6 +271,13 @@ pub enum Job {
     /// the open picture's develop `generation` drawn without one: made
     /// from the base in hand, answered with `MaskPicture`.
     MaskPicture { edit: Box<Edit>, generation: u64 },
+    /// A temporary diagnostic of the open frame's patched picture.
+    WaveletPreview {
+        generation: u64,
+        request: u64,
+        scales: usize,
+        selection: greycard_render::wavelet_preview::Selection,
+    },
     /// `frame` was saved under `edit` at `turn`: when it is the open
     /// frame and its develop is in hand, the edit's pictures are made
     /// from it and kept (`edited`); when the develop is still to land,
@@ -335,6 +342,7 @@ impl Job {
             Job::People => "finding people",
             Job::Landscape => "the landscape masks",
             Job::MaskPicture { .. } => "the refined masks' picture",
+            Job::WaveletPreview { .. } => "the tone and texture preview",
             Job::Keep { .. } => "a save",
             Job::MasksFor(_) => "another frame's masks",
             Job::PersonOn(_) => "a person on another frame",
@@ -793,6 +801,12 @@ pub enum Outcome {
         generation: u64,
         picture: Option<Arc<greycard_render::refine::MaskPicture>>,
     },
+    /// A viewport-only component picture, never a develop or an export.
+    WaveletPreview {
+        generation: u64,
+        request: u64,
+        picture: Result<Arc<Halves>, String>,
+    },
     /// A file of a model (or of the runtime) coming: its bytes so far
     /// and in all, zero when the server did not say.
     Fetching {
@@ -991,6 +1005,8 @@ struct Queue {
     /// The refined masks' picture is wanted (`Job::MaskPicture`), the
     /// newest ask replacing an older.
     mask_picture: Option<Job>,
+    /// The latest component preview, behind the current develop.
+    wavelet_preview: Option<Job>,
     /// The saves of the open frame (`Job::Keep`), the newest a frame,
     /// taken ahead of a develop or an open queued after them, so a frame
     /// left at once still has its picture in hand when its save is seen.
@@ -1467,6 +1483,7 @@ impl FrameDevelop {
 #[derive(Debug, Clone, PartialEq)]
 enum Blame {
     Develop(u64),
+    WaveletPreview(u64, u64),
     Mask(Key),
     People,
     Landscape,
@@ -1483,6 +1500,11 @@ impl Blame {
             | Job::DevelopAside { generation, .. }
             | Job::Fill { generation }
             | Job::Settle { generation } => Blame::Develop(*generation),
+            Job::WaveletPreview {
+                generation,
+                request,
+                ..
+            } => Blame::WaveletPreview(*generation, *request),
             // A frame of a set is caught where it runs, and counted
             // there as the set's failure.
             Job::ExportSet { .. } | Job::ExportFrame { .. } => Blame::Nobody,
@@ -1509,6 +1531,11 @@ impl Blame {
             Blame::Develop(generation) => Outcome::Failed {
                 generation,
                 message,
+            },
+            Blame::WaveletPreview(generation, request) => Outcome::WaveletPreview {
+                generation,
+                request,
+                picture: Err(message),
             },
             Blame::Mask(key) => Outcome::MaskFailed { key, message },
             Blame::People => Outcome::People {

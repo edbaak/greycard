@@ -66,6 +66,7 @@ pub mod stack;
 pub mod stop;
 pub mod tone_curve;
 pub mod vanishing;
+pub mod wavelet;
 
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

@@ -794,6 +794,7 @@ fn others(q: &Queue, frame_open: bool) -> bool {
         || q.people
         || q.landscape
         || q.mask_picture.is_some()
+        || q.wavelet_preview.is_some()
         || !q.masks.is_empty()
         || super::masks::settling_left(&q.settling, Instant::now())
             .is_some_and(|left| left.is_zero())

@@ -1060,6 +1060,7 @@ impl State {
                 drawn_guide: Arc::new(finish::Guide::NONE),
                 drawn_generation: 0,
                 drawn_planes: None,
+                tone_texture: Default::default(),
                 picture_asked: None,
                 as_shot_white: None,
                 before_as_shot: None,

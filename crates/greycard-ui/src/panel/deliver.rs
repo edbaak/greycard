@@ -979,6 +979,9 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             if generation != st.develop.generation {
                 return;
             }
+            if app.get_tone_texture_preview() != "Normal" {
+                crate::panel::retouch::tone_texture_off(&mut st, app);
+            }
             st.develop.settle_for = settles.then_some(generation);
             // In full, whatever was asked: nothing is owed after it.
             if !matches!(image, crate::worker::Developed::Reduced { .. }) {
@@ -1681,6 +1684,19 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
         }
         Outcome::Landscape { file, offers } => {
             crate::panel::landscape::found(&mut state.borrow_mut(), app, file, offers);
+        }
+        Outcome::WaveletPreview {
+            generation,
+            request,
+            picture,
+        } => {
+            crate::panel::retouch::tone_texture_landed(
+                &mut state.borrow_mut(),
+                app,
+                generation,
+                request,
+                picture,
+            );
         }
         Outcome::MaskPicture {
             generation,

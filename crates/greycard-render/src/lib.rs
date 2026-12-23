@@ -23,6 +23,7 @@ pub mod profile_tone;
 pub mod reduce;
 pub mod refine;
 pub mod watermark;
+pub mod wavelet_preview;
 
 /// What an organic grain is, as tests (a prototype for the grain's
 /// rebuild).

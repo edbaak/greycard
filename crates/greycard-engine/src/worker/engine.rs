@@ -493,6 +493,9 @@ pub(super) fn run(
                 if let Some(job) = q.mask_picture.take() {
                     break job;
                 }
+                if let Some(job) = q.wavelet_preview.take() {
+                    break job;
+                }
                 // The open frame's next fill, before the masks, which a
                 // fill landing would ask for again; an export first, which
                 // makes its own fills in its one walk. Paused while the
@@ -2806,6 +2809,40 @@ pub(super) fn run(
                     .and_then(|b| super::masks::picture_for(b, &edit));
                 deliver(Outcome::MaskPicture {
                     generation,
+                    picture,
+                });
+            }
+            Job::WaveletPreview {
+                generation,
+                request,
+                scales,
+                selection,
+            } => {
+                let picture = if developed != Some(generation) {
+                    Err("the picture changed before its preview was made".into())
+                } else if let Some(b) = base.as_ref() {
+                    let source = b.patched_picture();
+                    let mut data = Vec::new();
+                    match data.try_reserve_exact(source.data.len()) {
+                        Err(e) => Err(format!("tone and texture preview allocation failed: {e}")),
+                        Ok(()) => {
+                            data.extend_from_slice(&source.data);
+                            let mut image = WorkingImage {
+                                width: source.width,
+                                height: source.height,
+                                data,
+                            };
+                            greycard_render::wavelet_preview::render(&mut image, scales, selection)
+                                .map(|()| Arc::new(Halves::from_image(&image, None)))
+                                .map_err(|e| e.to_string())
+                        }
+                    }
+                } else {
+                    Err("no developed picture is available for the preview".into())
+                };
+                deliver(Outcome::WaveletPreview {
+                    generation,
+                    request,
                     picture,
                 });
             }

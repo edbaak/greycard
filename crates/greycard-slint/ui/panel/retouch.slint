@@ -4,7 +4,84 @@
 // variation.
 
 import { Theme } from "../theme.slint";
-import { TipArea, Section, EditSlider, Steps, PanelButton, Segmented, ButtonKeys } from "../controls.slint";
+import { TipArea, Section, EditSlider, RangeSlider, Steps, PanelButton, Segmented, ButtonKeys } from "../controls.slint";
+
+export component ToneTextureSection inherits Section {
+    in-out property <string> preview: "Normal";
+    in-out property <float> first: 1;
+    in-out property <float> last: 1;
+    in property <float> most: 5;
+    in property <bool> waiting;
+    callback preview-changed();
+
+    title: @tr("TONE AND TEXTURE");
+    Segmented {
+        name: @tr("Preview");
+        options: ["Normal", "Texture", "Tone"];
+        labels: [@tr("Normal"), @tr("Texture"), @tr("Tone")];
+        current <=> root.preview;
+        selected(_) => { root.preview-changed(); }
+    }
+    if root.preview != "Normal": Text {
+        text: root.waiting ? @tr("Making preview...") : @tr("Diagnostic preview");
+        color: Theme.text-secondary;
+        font-size: Theme.font-sm;
+    }
+    if root.preview == "Texture": VerticalLayout {
+        spacing: Theme.space-2;
+        Text {
+            text: @tr("Texture range");
+            color: Theme.text;
+            font-size: Theme.font-sm;
+        }
+        RangeSlider {
+            label-width: 40px;
+            low-label: @tr("Finest texture");
+            high-label: @tr("Coarsest texture");
+            minimum: 1;
+            maximum: max(2, root.most);
+            low-default: 1;
+            high-default: 1;
+            step: 1;
+            steps: Steps.whole;
+            enabled: root.most > 1;
+            low <=> root.first;
+            high <=> root.last;
+            low-text: round(root.first) + "";
+            high-text: round(root.last) + "";
+            property <int> requested-first: 1;
+            property <int> requested-last: 1;
+            init => {
+                self.requested-first = round(root.first);
+                self.requested-last = round(root.last);
+            }
+            changed(low, high) => {
+                root.first = min(root.most, round(low));
+                root.last = min(root.most, round(high));
+                if (self.requested-first != root.first || self.requested-last != root.last) {
+                    self.requested-first = root.first;
+                    self.requested-last = root.last;
+                    root.preview-changed();
+                }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 40px;
+            padding-right: 60px;
+            Text {
+                text: @tr("Fine");
+                color: Theme.text-secondary;
+                font-size: Theme.font-sm;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: @tr("Coarse");
+                color: Theme.text-secondary;
+                font-size: Theme.font-sm;
+            }
+        }
+    }
+}
 
 export component RetouchSection inherits Section {
     in-out property <bool> retouch-enabled;

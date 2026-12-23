@@ -108,7 +108,7 @@ pub(crate) const VIEWS: &[View] = &[
     },
     View {
         name: "retouch",
-        first: &["retouch"],
+        first: &["retouch", "tone-texture"],
         pane: "retouch",
         get: App::get_retouch_order,
         set: App::set_retouch_order,

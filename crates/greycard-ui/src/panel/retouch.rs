@@ -9,8 +9,144 @@ use crate::ai::{FillHaves, FillNotHere};
 use crate::panel::assets::offer_model;
 use crate::panel::edit::develop_soon;
 use crate::panel::viewport::{ViewMap, source_known, source_to_view, view_to_source};
-use crate::worker::Worker;
+use crate::worker::{Job, Worker};
 use crate::{App, Shared, State, outline};
+
+#[derive(Default)]
+pub(crate) struct ToneTexture {
+    request: u64,
+    pub(crate) generation: Option<u64>,
+    original: Option<(greycard_gpu::wgpu::Texture, (u32, u32))>,
+}
+
+/// Put the photograph back without developing or changing its edit.
+pub(crate) fn tone_texture_off(st: &mut State, app: &App) {
+    st.develop.tone_texture.request += 1;
+    st.develop.tone_texture.generation = None;
+    crate::WORKER.with(|worker| {
+        if let Some(worker) = worker.borrow().as_ref() {
+            worker.cancel_wavelet_preview();
+        }
+    });
+    if let Some((texture, size)) = st.develop.tone_texture.original.take()
+        && let Some(renderer) = st.develop.renderer.as_mut()
+    {
+        renderer.set_source_sized(texture, size);
+    }
+    app.set_tone_texture_preview("Normal".into());
+    app.set_tone_texture_waiting(false);
+    app.window().request_redraw();
+}
+
+fn tone_texture_changed(st: &mut State, app: &App, worker: &Worker) {
+    let mode = app.get_tone_texture_preview();
+    if mode == "Normal" {
+        tone_texture_off(st, app);
+        return;
+    }
+    if st.develop.retouching.is_some() {
+        tone_texture_off(st, app);
+        app.set_status(tr!("Finish the repair before showing a preview").into());
+        return;
+    }
+    if !crate::panel::edit::develops_here(st)
+        || st.develop.generation != st.develop.drawn_generation
+        || st.develop.pending.is_some()
+        || st.develop.settle_for.is_some()
+        || app.get_panel_tab() != "Retouch"
+        || (app.get_grid_open() && !app.get_lightbox())
+        || st.culling.cull.is_some()
+    {
+        tone_texture_off(st, app);
+        app.set_status(tr!("Wait for the picture to finish developing").into());
+        return;
+    }
+    let (width, height) = st.develop.source_size;
+    let scales = greycard_core::wavelet::max_scales(width as usize, height as usize).min(5);
+    if scales == 0 {
+        tone_texture_off(st, app);
+        app.set_status(tr!("The picture is too small for a preview").into());
+        return;
+    }
+    app.set_tone_texture_most(scales as f32);
+    let first = (app.get_tone_texture_first().round() as usize).clamp(1, scales);
+    let last = (app.get_tone_texture_last().round() as usize).clamp(first, scales);
+    app.set_tone_texture_first(first as f32);
+    app.set_tone_texture_last(last as f32);
+    let selection = match mode.as_str() {
+        "Texture" => greycard_render::wavelet_preview::Selection::Detail(first..=last),
+        "Tone" => greycard_render::wavelet_preview::Selection::Residual,
+        _ => {
+            tone_texture_off(st, app);
+            app.set_status(tr!("Unknown tone and texture preview").into());
+            return;
+        }
+    };
+    st.develop.tone_texture.request += 1;
+    let request = st.develop.tone_texture.request;
+    let generation = st.develop.generation;
+    st.develop.tone_texture.generation = Some(generation);
+    app.set_tone_texture_waiting(true);
+    worker.send(Job::WaveletPreview {
+        generation,
+        request,
+        scales,
+        selection,
+    });
+}
+
+pub(crate) fn tone_texture_landed(
+    st: &mut State,
+    app: &App,
+    generation: u64,
+    request: u64,
+    picture: Result<std::sync::Arc<crate::worker::Halves>, String>,
+) {
+    if st.develop.tone_texture.request != request
+        || st.develop.tone_texture.generation != Some(generation)
+        || st.develop.generation != generation
+        || !crate::panel::edit::develops_here(st)
+        || app.get_panel_tab() != "Retouch"
+        || (app.get_grid_open() && !app.get_lightbox())
+        || st.culling.cull.is_some()
+        || app.get_tone_texture_preview() == "Normal"
+    {
+        return;
+    }
+    app.set_tone_texture_waiting(false);
+    let picture = match picture {
+        Ok(picture) => picture,
+        Err(message) => {
+            tone_texture_off(st, app);
+            app.set_status(format!("Tone and Texture preview: {message}").into());
+            return;
+        }
+    };
+    let Some(renderer) = st.develop.renderer.as_mut() else {
+        tone_texture_off(st, app);
+        app.set_status(tr!("The preview needs the viewport").into());
+        return;
+    };
+    if st.develop.tone_texture.original.is_none() {
+        let Some((texture, size)) = renderer.developed().cloned().zip(renderer.developed_size())
+        else {
+            tone_texture_off(st, app);
+            app.set_status(tr!("Wait for the picture to reach the viewport").into());
+            return;
+        };
+        st.develop.tone_texture.original = Some((texture, size));
+    }
+    if !renderer.upload_shared(&picture) {
+        tone_texture_off(st, app);
+        app.set_status(tr!("Not enough graphics memory for the preview").into());
+        return;
+    }
+    app.window().request_redraw();
+}
+
+pub(crate) fn tone_texture_showing(st: &State) -> bool {
+    st.develop.tone_texture.original.is_some()
+}
 
 /// What the status line says while a repair tool is in hand.
 pub(crate) fn retouch_hint() -> String {
@@ -566,6 +702,14 @@ pub(crate) fn another(st: &mut State, app: &App) -> bool {
 }
 
 pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
+    {
+        let (state, worker, app_weak) = (state.clone(), worker.clone(), app.as_weak());
+        app.on_tone_texture_changed(move || {
+            if let Some(app) = app_weak.upgrade() {
+                tone_texture_changed(&mut state.borrow_mut(), &app, &worker);
+            }
+        });
+    }
     // The repair tools: heal or clone in hand, a patch chosen, its
     // sliders, its handles, its deletion.
     {
@@ -575,6 +719,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                 return;
             };
             let mut st = state.borrow_mut();
+            tone_texture_off(&mut st, &app);
             crate::panel::straight::taken(&mut st);
             let method = RetouchMethod::from_name(kind.as_str());
             if method.is_none() || st.develop.retouching == method {
@@ -855,6 +1000,67 @@ mod tests {
         /// The UNets [`super::prepare_remove`] would have opened ahead.
         pub(super) static PREPARED: std::cell::RefCell<Vec<greycard_ai::remove::Steps>> =
             const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    #[test]
+    fn texture_range_selects_whole_scales() {
+        use i_slint_backend_testing::ElementHandle;
+
+        let app = window(1);
+        app.set_panel_tab("Retouch".into());
+        app.set_tone_texture_preview("Texture".into());
+        let changes = Rc::new(std::cell::Cell::new(0));
+        let counted = changes.clone();
+        app.on_tone_texture_changed(move || counted.set(counted.get() + 1));
+        crate::testing::settle(&app);
+        let end = |id: &str, label: &str| {
+            ElementHandle::find_by_element_id(&app, id)
+                .find(|e| e.accessible_label().as_deref() == Some(label))
+                .expect("the named texture range handle")
+        };
+        let low = || end("RangeSlider::low-handle", "Finest texture");
+        let high = || end("RangeSlider::high-handle", "Coarsest texture");
+        let range = || (app.get_tone_texture_first(), app.get_tone_texture_last());
+
+        assert_eq!(range(), (1.0, 1.0));
+        high().invoke_accessible_increment_action();
+        assert_eq!(range(), (1.0, 2.0));
+        low().invoke_accessible_increment_action();
+        assert_eq!(range(), (2.0, 2.0));
+        low().invoke_accessible_increment_action();
+        assert_eq!(range(), (3.0, 3.0));
+        high().invoke_accessible_decrement_action();
+        assert_eq!(range(), (2.0, 2.0));
+        assert_eq!(changes.get(), 4);
+
+        app.set_tone_texture_preview("Normal".into());
+        crate::testing::settle(&app);
+        app.set_tone_texture_first(1.0);
+        app.set_tone_texture_last(5.0);
+        app.set_tone_texture_preview("Texture".into());
+        crate::testing::settle(&app);
+        let center = |e: &ElementHandle| {
+            let (at, size) = (e.absolute_position(), e.size());
+            (at.x + size.width / 2.0, at.y + size.height / 2.0)
+        };
+        let (left, y) = center(&low());
+        let (right, _) = center(&high());
+        app.set_tone_texture_preview("Normal".into());
+        crate::testing::settle(&app);
+        app.set_tone_texture_last(1.0);
+        app.set_tone_texture_preview("Texture".into());
+        crate::testing::settle(&app);
+        crate::testing::drag(
+            &app,
+            &[
+                (left, y),
+                (left + 6.0, y),
+                (left + 8.0, y),
+                ((left + right) / 2.0 + 4.0, y),
+            ],
+        );
+        assert_eq!(range(), (1.0, 3.0));
+        assert_eq!(changes.get(), 5);
     }
 
     /// A develop landing for the state developing now, with which

@@ -1377,6 +1377,15 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
                     let started = std::time::Instant::now();
                     let mut st = state.borrow_mut();
                     let st = &mut *st;
+                    if app.get_tone_texture_preview() != "Normal"
+                        && (app.get_panel_tab() != "Retouch"
+                            || (app.get_grid_open() && !app.get_lightbox())
+                            || st.culling.cull.is_some()
+                            || !crate::panel::edit::develops_here(st)
+                            || st.develop.tone_texture.generation != Some(st.develop.generation))
+                    {
+                        crate::panel::retouch::tone_texture_off(st, &app);
+                    }
                     // A frame drawn while a folder's pictures come,
                     // for the run's line in the log.
                     if let Some(run) = st.views.thumb_run.as_mut() {
@@ -1716,6 +1725,7 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
                     // after the masks.
                     let focus_shown =
                         crate::panel::lens_blur::focus_shown(st, &app, &edit, &mut locals);
+                    let diagnostic = crate::panel::retouch::tone_texture_showing(st);
                     let Some(renderer) = st.develop.renderer.as_mut() else {
                         return;
                     };
@@ -1751,6 +1761,26 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
                     }
                     if lit_shape.is_some() {
                         view.show_mask = lit_shape;
+                    }
+                    if diagnostic {
+                        let mut neutral = View::blank();
+                        neutral.zoom = view.zoom;
+                        neutral.pixel = view.pixel;
+                        neutral.blocks = view.blocks;
+                        neutral.center = view.center;
+                        neutral.on_grid = view.on_grid;
+                        neutral.matrix = view.matrix;
+                        neutral.persp = view.persp;
+                        neutral.plane = view.plane;
+                        neutral.cubic = view.cubic;
+                        neutral.empty_black = view.empty_black;
+                        neutral.frame_origin = view.frame_origin;
+                        neutral.frame_size = view.frame_size;
+                        neutral.source_turn = view.source_turn;
+                        neutral.canvas = view.canvas;
+                        neutral.source = greycard_render::finish::Source::Display;
+                        renderer.set_look(None);
+                        view = neutral;
                     }
                     // The navigator's rectangle: what the view shows of
                     // the frame, as fractions of it.
