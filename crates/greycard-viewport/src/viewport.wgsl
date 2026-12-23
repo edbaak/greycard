@@ -91,6 +91,9 @@ struct Params {
     // picture past the device's textures); the texture is read through
     // `texel_at`, then `to_texture`. Also keeps m0 16-byte aligned.
     source_turn: f32,
+    levels0: array<vec4<f32>, 4>,
+    levels1: array<vec4<f32>, 4>,
+    levels_enabled: vec4<f32>,
     m0: vec4<f32>,
     m1: vec4<f32>,
     m2: vec4<f32>,
@@ -936,7 +939,18 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // #endif
     // The point curves, on the encoded working-space value, before the
     // matrix, as `finish.rs` does; then the color curves.
-    let curves_in = encode(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)));
+    var curves_in = encode(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)));
+    if (any(p.levels_enabled > vec4<f32>(0.5))) {
+        for (var k = 0u; k < 3u; k = k + 1u) {
+            if (p.levels_enabled[k + 1u] > 0.5) {
+                curves_in[k] = levels_at(curves_in[k], k + 1u);
+            }
+            if (p.levels_enabled.x > 0.5) {
+                curves_in[k] = levels_at(curves_in[k], 0u);
+            }
+        }
+        curves_in = clamp(curves_in, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
     // An analysis draw tapped here: what the curves take in, a local's
     // or, past the locals' own, the global one's.
     if (p.cubic.w > 2.5 && p.cubic.w < 3.5) {
@@ -2715,9 +2729,46 @@ fn decode(v: vec3<f32>) -> vec3<f32> {
     return select(high, low, v <= vec3<f32>(0.04045));
 }
 
+fn levels_at(input: f32, channel: u32) -> f32 {
+    let a = p.levels0[channel];
+    let b = p.levels1[channel];
+    let black = a.x;
+    let white = a.y;
+    let midpoint = a.z;
+    let x = (input - black) / (white - black);
+    var y: f32;
+    if (x < 0.0) {
+        y = x * b.y;
+    } else if (x > 1.0) {
+        y = 1.0 + (x - 1.0) * b.w;
+    } else {
+        var start = 0.0;
+        var width = midpoint;
+        var y0 = 0.0;
+        var y1 = 0.5;
+        var m0 = b.y;
+        var m1 = b.z;
+        if (x >= midpoint) {
+            start = midpoint;
+            width = 1.0 - midpoint;
+            y0 = 0.5;
+            y1 = 1.0;
+            m0 = b.z;
+            m1 = b.w;
+        }
+        let t = (x - start) / width;
+        let t2 = t * t;
+        let t3 = t2 * t;
+        y = clamp((2.0 * t3 - 3.0 * t2 + 1.0) * y0
+            + (t3 - 2.0 * t2 + t) * width * m0
+            + (-2.0 * t3 + 3.0 * t2) * y1
+            + (t3 - t2) * width * m1, 0.0, 1.0);
+    }
+    return a.w + y * (b.x - a.w);
+}
+
 // Each channel through the locals' tables, each adding its departure
-// from the line by its weight, held to 0 to 1: what the global table
-// takes in.
+// from the line by its weight, held to 0 to 1.
 fn locals_curved(e: vec3<f32>, count: u32, weights: array<f32, 16>) -> vec3<f32> {
     var x = e;
     // #if MASKS

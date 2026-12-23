@@ -4,6 +4,46 @@ use crate::SortMenu;
 use greycard_edit::Placement;
 use slint::Model;
 
+#[test]
+fn auto_levels_thresholds_validate_restore_and_round_trip() {
+    let app = crate::testing::window(0);
+    let (state, _worker) = crate::testing::state_for(&app, Vec::new());
+    let default: settings::Settings = serde_json::from_str("{}").unwrap();
+    show_auto_levels(&app, &default);
+    assert_eq!(app.get_auto_levels_shadows_typed(), "0.10");
+    assert_eq!(app.get_auto_levels_highlights_typed(), "0.10");
+
+    app.set_auto_levels_shadows_typed("10".into());
+    app.invoke_auto_levels_threshold_changed(0);
+    app.set_auto_levels_highlights_typed("0".into());
+    app.invoke_auto_levels_threshold_changed(1);
+    assert_eq!(app.get_auto_levels_shadows(), 1000);
+    assert_eq!(app.get_auto_levels_highlights(), 0);
+
+    app.set_auto_levels_shadows_typed("10.01".into());
+    app.invoke_auto_levels_threshold_changed(0);
+    assert_eq!(app.get_auto_levels_shadows_typed(), "10.00");
+    assert!(!app.get_auto_levels_error().is_empty());
+    assert_eq!(threshold_typed("NaN"), None);
+    assert_eq!(threshold_typed("-0.01"), None);
+
+    let dir = scratch("auto-levels");
+    let path = dir.join("settings.json");
+    settings::Settings::change_at(&path, |s| {
+        s.auto_levels_shadows = app.get_auto_levels_shadows() as u16;
+        s.auto_levels_highlights = app.get_auto_levels_highlights() as u16;
+    });
+    let loaded = settings::Settings::load_from(&path);
+    show_auto_levels(&app, &loaded);
+    assert_eq!(app.get_auto_levels_shadows_typed(), "10.00");
+    assert_eq!(app.get_auto_levels_highlights_typed(), "0.00");
+    app.invoke_auto_levels_threshold_reset();
+    assert_eq!(app.get_auto_levels_shadows(), 10);
+    assert_eq!(app.get_auto_levels_highlights(), 10);
+    assert!(app.get_auto_levels_error().is_empty());
+    drop(state);
+}
+
 fn scratch(name: &str) -> greycard_core::testing::Scratch {
     greycard_core::testing::Scratch::new(&format!("prefs-{name}"))
 }

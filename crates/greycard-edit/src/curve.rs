@@ -34,6 +34,8 @@ pub struct CurveLut {
     pub color: [[f32; 2]; LUT_SIZE],
     /// Any shift at all, so a finish can skip the round trip to Oklab.
     pub shaded: bool,
+    /// Global Levels, before local and global curves; absent for a neutral edit.
+    pub levels: Option<crate::tonal_levels::BakedChannels>,
 }
 
 /// Which curve.
@@ -347,6 +349,7 @@ impl Curves {
             tone: [[0.0f32; 4]; LUT_SIZE],
             color: [[0.0f32; 2]; LUT_SIZE],
             shaded: false,
+            levels: None,
         };
         if self.enabled {
             let master = Spline::new(&self.rgb);
@@ -434,14 +437,18 @@ impl TakenIn {
 /// rising set of points gives a rising curve. Flat beyond the ends:
 /// an end slid in along its edge sets where black or white begins,
 /// everything past it taking its Out.
-struct Spline {
+pub(crate) struct Spline {
     xs: Vec<f32>,
     ys: Vec<f32>,
     tangents: Vec<f32>,
 }
 
 impl Spline {
-    fn new(points: &[Point]) -> Self {
+    pub(crate) fn tangents(&self) -> &[f32] {
+        &self.tangents
+    }
+
+    pub(crate) fn new(points: &[Point]) -> Self {
         let mut sorted: Vec<Point> = points.to_vec();
         sorted.sort_by(|a, b| a[0].total_cmp(&b[0]));
         sorted.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6);
@@ -503,6 +510,17 @@ impl Spline {
             + h01 * self.ys[k + 1]
             + h11 * h * self.tangents[k + 1];
         y.clamp(0.0, 1.0)
+    }
+
+    pub(crate) fn at_extrapolated(&self, x: f32) -> f32 {
+        let last = self.xs.len() - 1;
+        if x < self.xs[0] {
+            return self.ys[0] + (x - self.xs[0]) * self.tangents[0];
+        }
+        if x > self.xs[last] {
+            return self.ys[last] + (x - self.xs[last]) * self.tangents[last];
+        }
+        self.at(x)
     }
 }
 

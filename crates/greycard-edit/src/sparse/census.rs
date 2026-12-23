@@ -62,7 +62,7 @@ use crate::{
     camera::ProfileChoice,
     grading::Wheel,
     grain::Grain,
-    levels::{CURVATURE_LEVEL, NEGATIVE_LEVEL, PERSPECTIVE_STRENGTH_LEVEL},
+    levels::{CURVATURE_LEVEL, NEGATIVE_LEVEL, PERSPECTIVE_STRENGTH_LEVEL, TONAL_LEVELS_LEVEL},
     look::LutChoice,
 };
 
@@ -73,6 +73,7 @@ use crate::{
 /// `levels.rs` hands it, never another. A section added whole takes one
 /// line, and its own fields none.
 pub(crate) const LATER: &[(&str, u32, &str)] = &[
+    ("tonal_levels", TONAL_LEVELS_LEVEL, "{}"),
     ("grain.roughness", 11, "0.5"),
     (
         "adjustments[].mask.components[].shape{depth}.far",
@@ -523,6 +524,7 @@ pub(crate) fn tree(edit: &Edit) -> Value {
         sharpen => sharpen_tree,
         output_sharpen => output_sharpen_tree,
         curves => curves_tree,
+        tonal_levels => tonal_levels_tree,
         mixer => mixer_tree,
         color => color_tree,
         bw => bw_tree,
@@ -548,6 +550,36 @@ pub(crate) fn tree(edit: &Edit) -> Value {
         own_tone_curve,
         placed_under,
     } never { unturned })
+}
+
+fn tonal_levels_tree(levels: &crate::tonal_levels::Levels) -> Value {
+    take!(
+        &levels.0,
+        crate::tonal_levels::Points {
+            enabled,
+            input_black,
+            input_white,
+            midpoint,
+            output_black,
+            output_white,
+            red => tonal_channel_tree,
+            green => tonal_channel_tree,
+            blue => tonal_channel_tree,
+        }
+    )
+}
+
+fn tonal_channel_tree(points: &crate::tonal_levels::ChannelPoints) -> Value {
+    take!(
+        points,
+        crate::tonal_levels::ChannelPoints {
+            input_black,
+            input_white,
+            midpoint,
+            output_black,
+            output_white,
+        }
+    )
 }
 
 fn light_tree(l: &Light) -> Value {
@@ -1181,6 +1213,24 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
         radius: 1.2,
         threshold: 0.3,
     };
+    e.tonal_levels = crate::tonal_levels::Levels::new([0.1, 0.9, 0.4, 0.05, 0.95])
+        .unwrap()
+        .with_channel(
+            crate::tonal_levels::Channel::Red,
+            [0.1, 0.9, 0.4, 0.05, 0.95],
+        )
+        .unwrap()
+        .with_channel(
+            crate::tonal_levels::Channel::Green,
+            [0.1, 0.9, 0.4, 0.05, 0.95],
+        )
+        .unwrap()
+        .with_channel(
+            crate::tonal_levels::Channel::Blue,
+            [0.1, 0.9, 0.4, 0.05, 0.95],
+        )
+        .unwrap()
+        .with_enabled(false);
     e.tint.enabled = false;
     e.vignette.place = crate::vignette::Place::Display;
     e.vignette.center = [0.3, 0.6];
@@ -2194,6 +2244,7 @@ fn an_edit_without_a_lift_keeps_its_floor_and_writes_none() {
         e.lens_blur = Default::default();
         e.film = Default::default();
         e.hot_pixels = HotPixels::Normal;
+        e.tonal_levels = Default::default();
         e.look_lut.enabled = true;
         e.vignette.center = crate::vignette::MIDDLE;
         for c in e

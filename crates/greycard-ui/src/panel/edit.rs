@@ -8,7 +8,7 @@ use greycard_edit::{
     BaseSource, Color, Curves, Demosaic, Edit, Grain, Learned, Light, LocalWhite, Look, Mixer,
     Negative, NegativeKind, Vignette, WhiteBalance,
 };
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::panel::assets::{show_looks, show_profiles};
 use crate::panel::color::{
@@ -1305,8 +1305,72 @@ fn read_lens_blur(app: &App, base: &greycard_edit::LensBlur) -> greycard_edit::L
     }
 }
 
+pub(crate) fn read_levels(app: &App) -> greycard_edit::tonal_levels::Levels {
+    use greycard_edit::tonal_levels::{Channel, Levels};
+    let selected = Channel::from_name(app.get_levels_channel().as_str())
+        .expect("the Levels channel selector has a known channel");
+    let current = [
+        app.get_levels_input_black(),
+        app.get_levels_input_white(),
+        app.get_levels_midpoint(),
+        app.get_levels_output_black(),
+        app.get_levels_output_white(),
+    ];
+    let mut levels = Levels::default().with_enabled(app.get_levels_enabled());
+    for channel in Channel::ALL {
+        let points = if channel == selected {
+            current
+        } else {
+            let model = match channel {
+                Channel::Rgb => app.get_levels_rgb(),
+                Channel::Red => app.get_levels_red(),
+                Channel::Green => app.get_levels_green(),
+                Channel::Blue => app.get_levels_blue(),
+            };
+            model
+                .iter()
+                .collect::<Vec<_>>()
+                .try_into()
+                .expect("five Levels points")
+        };
+        levels = levels
+            .with_channel(channel, points)
+            .expect("Levels controls keep their points ordered");
+    }
+    levels
+}
+
+pub(crate) fn show_levels(app: &App, levels: greycard_edit::tonal_levels::Levels) {
+    use greycard_edit::tonal_levels::Channel;
+    app.set_levels_enabled(levels.enabled());
+    for channel in Channel::ALL {
+        let model = ModelRc::new(VecModel::from(levels.points_for(channel).to_vec()));
+        match channel {
+            Channel::Rgb => app.set_levels_rgb(model),
+            Channel::Red => app.set_levels_red(model),
+            Channel::Green => app.set_levels_green(model),
+            Channel::Blue => app.set_levels_blue(model),
+        }
+    }
+    let selected = Channel::from_name(app.get_levels_channel().as_str())
+        .expect("the Levels channel selector has a known channel");
+    let [
+        input_black,
+        input_white,
+        midpoint,
+        output_black,
+        output_white,
+    ] = levels.points_for(selected);
+    app.set_levels_input_black(input_black);
+    app.set_levels_input_white(input_white);
+    app.set_levels_midpoint(midpoint);
+    app.set_levels_output_black(output_black);
+    app.set_levels_output_white(output_white);
+}
+
 pub(crate) fn read_edit(app: &App, base: &Edit, target: Option<usize>) -> Edit {
     let mut edit = base.clone();
+    edit.tonal_levels = read_levels(app);
     // A curve the panel holds in order that `base` has out of order,
     // and is otherwise the same, is `base`'s: no edit by itself.
     let mut look = read_look(app);
@@ -1707,6 +1771,7 @@ fn said_foreign_white(st: &State, wb: &WhiteBalance) {
 /// Put an edit on the panel, its look that of `target`. As-shot
 /// temperature and tint arrive with the frame and are filled in then.
 pub(crate) fn show_edit(st: &State, edit: &Edit, app: &App, target: Option<usize>) {
+    show_levels(app, edit.tonal_levels);
     // Another edit on the panel, or another target: no wheel in hand.
     app.set_wheel_hand(-1);
     let look = edit.target_look(target);
@@ -1985,6 +2050,11 @@ pub(crate) const FOLDS: &[Fold] = &[
     ),
     ("light", App::get_collapsed_light, App::set_collapsed_light),
     ("color", App::get_collapsed_color, App::set_collapsed_color),
+    (
+        "levels",
+        App::get_collapsed_levels,
+        App::set_collapsed_levels,
+    ),
     (
         "curves",
         App::get_collapsed_curves,

@@ -20,7 +20,8 @@
 //!   is a *structural* setting: the other settings' paths go through
 //!   it, so nothing is moved across it.
 //! - At [`WHOLE`]'s sections, each one setting: a turn, a straighten or
-//!   a perspective refits the crop, and a profile its tone curve.
+//!   a perspective refits the crop, a profile its tone curve, and Levels'
+//!   endpoints must stay ordered.
 
 use std::collections::BTreeSet;
 
@@ -30,7 +31,7 @@ use serde_json::{Map, Value};
 use crate::Edit;
 
 /// The sections that are one setting whatever moved in them, by key.
-pub const WHOLE: [&str; 2] = ["geometry", "camera"];
+pub const WHOLE: [&str; 3] = ["geometry", "camera", "tonal_levels"];
 
 /// One step of a setting's path: an object's key, or an item of a list
 /// by its id.
@@ -102,6 +103,7 @@ pub fn moved(a: &Edit, b: &Edit) -> Vec<Setting> {
         sharpen,
         output_sharpen,
         curves,
+        tonal_levels,
         mixer,
         color,
         bw,
@@ -156,6 +158,7 @@ pub fn moved(a: &Edit, b: &Edit) -> Vec<Setting> {
     section!(sharpen, "sharpen");
     section!(output_sharpen, "output_sharpen");
     section!(curves, "curves");
+    section!(tonal_levels, "tonal_levels");
     section!(mixer, "mixer");
     section!(color, "color");
     section!(bw, "bw");

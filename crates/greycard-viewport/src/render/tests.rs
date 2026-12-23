@@ -8937,6 +8937,8 @@ fn case_fields(case: &Case, seen: &mut Moved) {
         sharpen: _,
         output_sharpen,
         curves,
+        // Covered by the focused Levels parity test.
+        tonal_levels: _,
         mixer,
         color,
         bw,
@@ -11158,6 +11160,173 @@ fn strong_curve() -> CurveLut {
         ..Default::default()
     };
     curves.bake()
+}
+
+#[test]
+fn levels_match_the_cpu_before_masked_and_global_curves() {
+    let Some((device, queue)) = device("Levels CPU and GPU parity") else {
+        return;
+    };
+    let image = field();
+    let (w, h) = (image.width, image.height);
+    let seen = WorkingImage {
+        width: w,
+        height: h,
+        data: image
+            .data
+            .iter()
+            .map(|v| half::f16::from_f32(*v).to_f32())
+            .collect(),
+    };
+    let mut renderer = Renderer::new(&device, &queue);
+    renderer.upload(&Halves::from_image(&image, None));
+    let mut local = local_of(vec![(
+        Shape::Linear {
+            from: [0.2, 0.0],
+            to: [0.8, 0.0],
+            curvature: 0.0,
+        },
+        Mode::Add,
+    )]);
+    local.baked.curves = strong_curve();
+    let locals = vec![local];
+    let mut edit = greycard_edit::Edit {
+        tonal_levels: greycard_edit::tonal_levels::Levels::new([0.08, 0.86, 0.4, 0.1, 0.9])
+            .unwrap()
+            .with_channel(
+                greycard_edit::tonal_levels::Channel::Red,
+                [0.1, 0.9, 0.65, 0.05, 0.95],
+            )
+            .unwrap()
+            .with_channel(
+                greycard_edit::tonal_levels::Channel::Blue,
+                [0.05, 0.95, 0.3, 0.1, 0.9],
+            )
+            .unwrap(),
+        ..Default::default()
+    };
+    edit.curves.rgb = vec![[0.0, 0.0], [0.5, 0.6], [1.0, 1.0]];
+    let view = View {
+        center: (w as f32 / 2.0, h as f32 / 2.0),
+        plane: (w as f32, h as f32),
+        frame_size: (w as f32, h as f32),
+        locals: locals.clone(),
+        ..View::with_look(&edit)
+    };
+    let target = renderer.render(w as u32, h as u32, &view).0;
+    let gpu = renderer.read_back(&target).expect("read back");
+    let cpu: Vec<f32> = greycard_render::finish::finish_with(
+        &seen,
+        None,
+        &Baked::global(&edit, Source::SCENE),
+        &locals,
+        |x, y| ((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / w as f32),
+        |_, _| (0.0, None),
+        None,
+        None,
+        None,
+        &greycard_render::export::Space::Srgb.matrix(),
+        |v: f32| v,
+    );
+    let worst = cpu
+        .iter()
+        .zip(gpu.pixels().flat_map(|p| [p[0], p[1], p[2]]))
+        .map(|(a, b)| (a - f32::from(b) / 255.0).abs())
+        .fold(0.0f32, f32::max);
+    assert!(worst < 3.0 / 255.0, "CPU/GPU difference: {worst}");
+}
+
+#[test]
+fn auto_levels_histogram_uses_current_color_channels() {
+    use greycard_edit::tonal_levels::{Channel, Levels};
+    let Some((device, queue)) = device("Auto Levels histogram") else {
+        return;
+    };
+    let mut renderer = Renderer::new(&device, &queue);
+    let base = field_view(&mut renderer);
+    let mut colored = base.clone();
+    colored.curves.levels = Levels::default()
+        .with_channel(Channel::Red, [0.0, 0.75, 0.35, 0.0, 1.0])
+        .unwrap()
+        .bake();
+    assert!(renderer.auto_levels_histogram(&base).1);
+    let mut actual = None;
+    for _ in 0..100 {
+        let (bins, in_flight) = renderer.auto_levels_histogram(&colored);
+        assert!(bins.is_none() || !in_flight, "no stale histogram");
+        if let Some(bins) = bins {
+            actual = Some(bins.to_vec());
+        }
+        if !in_flight && actual.is_some() {
+            break;
+        }
+        let _ = renderer.device.poll(gpu::PollType::wait_indefinitely());
+    }
+    let actual = actual.expect("Auto Levels histogram landed");
+    let expected = tapped_bins(&mut renderer, &colored, Tap::BeforeCurves);
+    let without_color = tapped_bins(&mut renderer, &base, Tap::BeforeCurves);
+    assert_eq!(actual, expected);
+    assert_ne!(actual, without_color);
+}
+
+#[test]
+fn levels_refresh_the_histograms_before_curves() {
+    let Some((device, queue)) = device("Levels histogram") else {
+        return;
+    };
+    let mut renderer = Renderer::new(&device, &queue);
+    let view = field_view(&mut renderer);
+    let before = tapped_bins(&mut renderer, &view, Tap::BeforeCurves);
+    let mut adjusted = view.clone();
+    adjusted.curves.levels = greycard_edit::tonal_levels::Levels::new([0.0, 1.0, 0.35, 0.0, 1.0])
+        .unwrap()
+        .bake();
+    let after = tapped_bins(&mut renderer, &adjusted, Tap::BeforeCurves);
+    assert_ne!(before, after);
+}
+
+#[test]
+fn levels_input_histogram_is_independent_and_follows_upstream_edits() {
+    let Some((device, queue)) = device("Levels input histogram") else {
+        return;
+    };
+    let mut renderer = Renderer::new(&device, &queue);
+    let view = field_view(&mut renderer);
+    assert!(renderer.levels_histogram(&view).1);
+    assert!(renderer.histogram_at(&view, Tap::BeforeCurves, None).1);
+    let _ = renderer.device.poll(gpu::PollType::wait_indefinitely());
+    let (levels, _) = renderer.levels_histogram(&view);
+    let levels = levels.expect("Levels readback").to_vec();
+    let (curves, _) = renderer.histogram_at(&view, Tap::BeforeCurves, None);
+    assert_eq!(curves.expect("curves readback"), levels);
+
+    let mut edited = view.clone();
+    edited.curves = strong_curve();
+    edited.curves.levels = greycard_edit::tonal_levels::Levels::new([0.0, 1.0, 0.35, 0.0, 1.0])
+        .unwrap()
+        .bake();
+    let (bins, out) = renderer.levels_histogram(&edited);
+    assert!(
+        bins.is_none() && !out,
+        "downstream edits do not change Levels' input"
+    );
+    assert_ne!(
+        tapped_bins(&mut renderer, &edited, Tap::BeforeCurves),
+        levels
+    );
+
+    edited.light.exposure = 0.5;
+    assert!(renderer.levels_histogram(&edited).1);
+    let _ = renderer.device.poll(gpu::PollType::wait_indefinitely());
+    let (bins, _) = renderer.levels_histogram(&edited);
+    assert_ne!(bins.expect("upstream edit readback"), levels);
+
+    edited.light.exposure = 1.0;
+    assert!(renderer.levels_histogram(&edited).1);
+    renderer.another_picture();
+    let _ = renderer.device.poll(gpu::PollType::wait_indefinitely());
+    let (bins, out) = renderer.levels_histogram(&edited);
+    assert!(bins.is_none() && !out, "do not show the previous picture");
 }
 
 /// The field, uploaded, and a view of all of it.

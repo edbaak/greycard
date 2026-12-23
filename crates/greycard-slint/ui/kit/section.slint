@@ -86,6 +86,9 @@ export component Section inherits VerticalLayout {
     // `action-enabled` is false.
     in property <bool> action-button: false;
     in property <bool> action-enabled: true;
+    property <int> action-focus-clear;
+    callback release-action-focus();
+    public function clear-action-focus() { root.action-focus-clear += 1; }
     // A reset at the header's right, left of the switch or of its
     // room: a click puts the whole section back to what a new edit
     // has, as one step, and leaves the fold and the section's place as
@@ -403,6 +406,8 @@ export component Section inherits VerticalLayout {
                             height: action-button.height;
                         }
                         action-button := PanelButton {
+                            property <int> focus-clear: root.action-focus-clear;
+                            changed focus-clear => { if (self.focused) { root.release-action-focus(); } }
                             x: Theme.space-1;
                             width: self.preferred-width;
                             height: Theme.icon + 2 * Theme.space-1;

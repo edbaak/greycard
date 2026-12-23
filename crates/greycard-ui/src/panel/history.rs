@@ -629,6 +629,7 @@ pub(crate) fn same_develop(a: &Edit, b: &Edit) -> bool {
         sharpen,
         output_sharpen: _,
         curves: _,
+        tonal_levels: _,
         mixer: _,
         color: _,
         bw: _,

@@ -313,7 +313,11 @@ impl View {
             color: edit.color,
             bw: edit.bw,
             tint: edit.tint,
-            curves: edit.curves.bake_with(&edit.grading),
+            curves: {
+                let mut curves = edit.curves.bake_with(&edit.grading);
+                curves.levels = edit.tonal_levels.bake();
+                curves
+            },
             display_curve: edit.display_curve,
             vignette: edit.vignette,
             grain: edit.grain,
@@ -474,6 +478,10 @@ struct Scopes {
     /// ([`Renderer::histogram_at`]), its own read back beside the
     /// scopes'.
     tap: scopes::Readback,
+    /// Levels' input histogram, independent of the curves' read back.
+    levels_tap: scopes::Readback,
+    /// The one-shot histogram used by combined RGB Auto Levels.
+    auto_levels_tap: scopes::Readback,
     /// The same frame through the monitor's table, for the navigator.
     navigator: Option<gpu::Texture>,
     /// The analysis picture and the navigator's, read back beside the

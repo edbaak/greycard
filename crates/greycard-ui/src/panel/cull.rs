@@ -2564,6 +2564,8 @@ fn show_overlays(st: &mut State, app: &App, up: bool) {
         // frame's histogram back behind a picture it does not
         // describe.
         st.develop.bins = None;
+        st.develop.levels_histogram_bins = None;
+        app.set_levels_histogram(slint::Image::default());
         app.set_scope_picture(slint::Image::default());
         app.set_curve_image(draw_curve(app, None));
         app.set_clip_shadows_lit(false);

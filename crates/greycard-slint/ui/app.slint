@@ -25,6 +25,7 @@ import { PresetsSection, PresetWords } from "panel/presets.slint";
 export { PresetWords }
 import { WhiteBalanceSection, ColorSection, MixerSection, BlackWhiteSection, GradingSection, TintSection } from "panel/color.slint";
 import { CurvesSection } from "panel/curve.slint";
+import { LevelsSection } from "panel/levels.slint";
 import { LightSection, NoiseSection, DetailSection, OutputSharpenSection, SharpenSection, VignetteSection, GrainSection, BloomSection, HalationSection, DiffusionSection, LensBlurSection, FilmSection, DemosaicSection, NegativeSection } from "panel/edit.slint";
 export { DetailWords, NoiseWords } from "panel/edit.slint";
 export { StripMarks } from "stores/marks.slint";
@@ -1699,6 +1700,20 @@ export component App inherits Window {
     in-out property <float> saturation: 0;
     in-out property <float> vibrance: 0;
     in-out property <bool> as-shot: true;
+    in-out property <bool> levels-enabled: true;
+    in-out property <string> levels-channel: "RGB";
+    in-out property <[float]> levels-rgb: [0, 1, 0.5, 0, 1];
+    in-out property <[float]> levels-red: [0, 1, 0.5, 0, 1];
+    in-out property <[float]> levels-green: [0, 1, 0.5, 0, 1];
+    in-out property <[float]> levels-blue: [0, 1, 0.5, 0, 1];
+    callback levels-channel-selected(string);
+    callback levels-auto();
+    in-out property <float> levels-input-black: 0;
+    in property <image> levels-histogram;
+    in-out property <float> levels-input-white: 1;
+    in-out property <float> levels-midpoint: 0.5;
+    in-out property <float> levels-output-black: 0;
+    in-out property <float> levels-output-white: 1;
     // The curves: which of the two the section shows, "Parametric" or
     // "Point" (both apply); the parametric curve's four amounts and
     // three splits; the point curves as flat x, y pairs per channel;
@@ -1896,6 +1911,7 @@ export component App inherits Window {
     function alone-with-masks() {
         if (root.shown-tab == "Masks") {
             root.collapsed-look = true;
+            root.collapsed-levels = true;
             root.collapsed-camera = true;
             root.collapsed-bw = true;
             root.collapsed-negative = true;
@@ -1917,6 +1933,7 @@ export component App inherits Window {
             root.collapsed-grain = true;
         } else if (root.shown-tab == "Effects") {
             root.collapsed-mask = true;
+            root.collapsed-levels = true;
             root.collapsed-wb = true;
             root.collapsed-light = true;
             root.collapsed-color = true;
@@ -1944,6 +1961,7 @@ export component App inherits Window {
     function alone-with-cull() {
         if (root.shown-tab == "Cull") {
             root.collapsed-look = true;
+            root.collapsed-levels = true;
             root.collapsed-wb = true;
             root.collapsed-camera = true;
             root.collapsed-light = true;
@@ -2066,6 +2084,7 @@ export component App inherits Window {
     in-out property <bool> collapsed-mask: false;
     in-out property <bool> collapsed-wb: false;
     in-out property <bool> collapsed-light: false;
+    in-out property <bool> collapsed-levels: false;
     in-out property <bool> collapsed-curves: false;
     in-out property <bool> collapsed-mixer: false;
     in-out property <bool> collapsed-color: false;
@@ -3814,6 +3833,8 @@ export component App inherits Window {
             root.preview-cache-cap-changed();
             root.network-poll-changed();
             root.grid-cell-typed-changed();
+            root.auto-levels-threshold-changed(0);
+            root.auto-levels-threshold-changed(1);
             root.ui-scale-changed();
             root.rights-changed();
             root.edit-in-keep();
@@ -3833,6 +3854,13 @@ export component App inherits Window {
     // starts with the lens section on.
     in-out property <bool> lens-on-new: true;
     callback lens-on-new-changed();
+    in-out property <int> auto-levels-shadows: 10;
+    in-out property <int> auto-levels-highlights: 10;
+    in-out property <string> auto-levels-shadows-typed: "0.10";
+    in-out property <string> auto-levels-highlights-typed: "0.10";
+    in-out property <string> auto-levels-error;
+    callback auto-levels-threshold-changed(int);
+    callback auto-levels-threshold-reset();
     // The Settings sheet's scale row (`window_fit::scale`): the
     // interface's scale as typed and as taken, the one this window
     // started at, and whether SLINT_SCALE_FACTOR, set by hand,
@@ -7264,6 +7292,30 @@ export component App inherits Window {
                                     dull: root.dull;
                                     view-changed => { root.view-changed(); }
                                 }
+                                if section == "levels" && root.shown-tab == "Develop": LevelsSection {
+                                    reorderable: develop-stack.movable;
+                                    reorder-started => { develop-stack.start(i); }
+                                    reorder-moved(x, y) => { develop-stack.move(x, y); }
+                                    reorder-ended(commit) => { return develop-stack.end(commit); }
+                                    one-of-panel: !root.grid-open;
+                                    has-reset: true;
+                                    reset-live: root.section-resets.levels;
+                                    reset-clicked => { self.clear-action-focus(); root.section-reset(section); }
+                                    release-action-focus => { keys.focus(); }
+                                    histogram: root.levels-histogram;
+                                    levels-enabled <=> root.levels-enabled;
+                                    channel: root.levels-channel;
+                                    channel-selected(value) => { root.levels-channel-selected(value); }
+                                    auto-levels => { root.levels-auto(); }
+                                    input-black <=> root.levels-input-black;
+                                    input-white <=> root.levels-input-white;
+                                    midpoint <=> root.levels-midpoint;
+                                    output-black <=> root.levels-output-black;
+                                    output-white <=> root.levels-output-white;
+                                    collapsed-levels <=> root.collapsed-levels;
+                                    opened-alone => { root.alone-with-masks(); }
+                                    view-changed => { root.view-changed(); }
+                                }
                                 if section == "curves" && (root.shown-tab == "Develop" || (root.shown-tab == "Masks" && root.target > 0)): CurvesSection {
                                     reorderable: develop-stack.movable;
                                     reorder-started => { develop-stack.start(i); }
@@ -9892,6 +9944,11 @@ export component App inherits Window {
         crop-start-changed => { root.crop-start-changed(); }
         lens-on-new <=> root.lens-on-new;
         lens-on-new-changed => { root.lens-on-new-changed(); }
+        auto-levels-shadows-typed <=> root.auto-levels-shadows-typed;
+        auto-levels-highlights-typed <=> root.auto-levels-highlights-typed;
+        auto-levels-error <=> root.auto-levels-error;
+        auto-levels-threshold-changed(which) => { root.auto-levels-threshold-changed(which); }
+        auto-levels-threshold-reset => { root.auto-levels-threshold-reset(); }
         fill-choice <=> root.fill-choice;
         fill-why-not: root.fill-why-not;
         fill-chosen(c) => { root.fill-chosen(c); }

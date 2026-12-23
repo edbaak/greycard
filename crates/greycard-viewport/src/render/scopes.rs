@@ -301,6 +301,8 @@ enum Slot {
     Scopes,
     /// [`Renderer::histogram_at`]'s.
     Tap,
+    Levels,
+    AutoLevels,
 }
 
 impl Scopes {
@@ -362,6 +364,8 @@ impl Scopes {
             layout,
             main: Readback::new(device, "scope", scope::MAX),
             tap: Readback::new(device, "tapped histogram", scope::HIST),
+            levels_tap: Readback::new(device, "levels histogram", scope::HIST),
+            auto_levels_tap: Readback::new(device, "auto levels histogram", scope::HIST),
             navigator: None,
             picture_staging: None,
             picture_in_flight: None,
@@ -377,6 +381,8 @@ impl Scopes {
     pub(super) fn image_changed(&mut self) {
         self.main.changed = true;
         self.tap.changed = true;
+        self.levels_tap.changed = true;
+        self.auto_levels_tap.changed = true;
     }
 
     /// What follows the curves changed (the display table, the export
@@ -400,6 +406,8 @@ impl Scopes {
         match slot {
             Slot::Scopes => &self.main,
             Slot::Tap => &self.tap,
+            Slot::Levels => &self.levels_tap,
+            Slot::AutoLevels => &self.auto_levels_tap,
         }
     }
 
@@ -407,6 +415,8 @@ impl Scopes {
         match slot {
             Slot::Scopes => &mut self.main,
             Slot::Tap => &mut self.tap,
+            Slot::Levels => &mut self.levels_tap,
+            Slot::AutoLevels => &mut self.auto_levels_tap,
         }
     }
 }
@@ -608,6 +618,29 @@ impl Renderer {
         tap: Tap,
         weigh_by: Option<usize>,
     ) -> (Option<&[u32]>, bool) {
+        self.histogram_in_slot(v, tap, weigh_by, Slot::Tap)
+    }
+
+    /// The encoded working-space input to Levels, before Levels and
+    /// every user curve, with its own readback beside the curves'.
+    pub fn levels_histogram(&mut self, v: &View) -> (Option<&[u32]>, bool) {
+        let mut before_levels = v.clone();
+        before_levels.curves.levels = None;
+        self.histogram_in_slot(&before_levels, Tap::BeforeCurves, None, Slot::Levels)
+    }
+
+    /// Histogram after the individual Levels channels, before the RGB channel.
+    pub fn auto_levels_histogram(&mut self, v: &View) -> (Option<&[u32]>, bool) {
+        self.histogram_in_slot(v, Tap::BeforeCurves, None, Slot::AutoLevels)
+    }
+
+    fn histogram_in_slot(
+        &mut self,
+        v: &View,
+        tap: Tap,
+        weigh_by: Option<usize>,
+        slot: Slot,
+    ) -> (Option<&[u32]>, bool) {
         self.sync_sample(v);
         let weigh_by = weigh_by.filter(|&k| k < v.locals.len().min(MAX_LOCALS));
         let _ = crate::lost::poll(&self.device, gpu::PollType::Poll);
@@ -627,12 +660,18 @@ impl Renderer {
         };
         match tap {
             Tap::BeforeCurves => {
+                let levels = before.curves.levels;
                 before.curves = level;
+                before.curves.levels = levels;
                 for local in &mut before.locals {
                     local.baked.curves = level;
                 }
             }
-            Tap::BeforeGlobalCurves => before.curves = level,
+            Tap::BeforeGlobalCurves => {
+                let levels = before.curves.levels;
+                before.curves = level;
+                before.curves.levels = levels;
+            }
             Tap::AfterCurves => {
                 colorless(&mut before.curves);
                 for local in &mut before.locals {
@@ -652,24 +691,27 @@ impl Renderer {
         // under another weighing are of another curve's input: let go,
         // never drawn behind this one.
         let open = self.scopes.pictures;
-        self.scopes.tap.collect(&self.device, |landed| {
-            landed.picture == open && landed.tap == taken.tap && landed.weigh_by == taken.weigh_by
+        self.scopes.slot_mut(slot).collect(&self.device, |landed| {
+            landed.picture == open
+                && landed.tap == taken.tap
+                && landed.weigh_by == taken.weigh_by
+                && (slot != Slot::AutoLevels || landed == &taken)
         });
         // Nothing is sent over the last frame's source after another
         // is opened: its own develop is waited for.
-        if self.scopes.tap.wants(&taken)
+        if self.scopes.slot(slot).wants(&taken)
             && self.source.is_some()
             && self.scopes.source_picture == open
         {
             let whole = whole_frame(&before, weigh_by, self.most_side);
-            let (encoder, _) = self.bin_frame(Slot::Tap, &whole, &taken);
+            let (encoder, _) = self.bin_frame(slot, &whole, &taken);
             self.queue.submit(Some(encoder.finish()));
-            self.scopes.tap.sent(taken);
+            self.scopes.slot_mut(slot).sent(taken);
         }
-        let in_flight = self.scopes.tap.in_flight.is_some();
+        let in_flight = self.scopes.slot(slot).in_flight.is_some();
         (
             self.scopes
-                .tap
+                .slot_mut(slot)
                 .take_fresh()
                 .map(|(_, _, b)| &b[..scope::HIST]),
             in_flight,
@@ -697,7 +739,20 @@ impl Renderer {
     /// hidden): one on its way is let go when it lands, and the next
     /// call takes its own afresh, so it never draws bins taken before.
     pub fn let_histogram_go(&mut self) {
-        let tap = &mut self.scopes.tap;
+        self.let_histogram_slot_go(Slot::Tap);
+    }
+
+    /// Stop showing the Levels input histogram until it is requested again.
+    pub fn let_levels_histogram_go(&mut self) {
+        self.let_histogram_slot_go(Slot::Levels);
+    }
+
+    pub fn let_auto_levels_histogram_go(&mut self) {
+        self.let_histogram_slot_go(Slot::AutoLevels);
+    }
+
+    fn let_histogram_slot_go(&mut self, slot: Slot) {
+        let tap = self.scopes.slot_mut(slot);
         tap.taken = None;
         tap.latest = None;
         tap.fresh = false;

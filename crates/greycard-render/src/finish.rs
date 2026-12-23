@@ -491,6 +491,8 @@ impl Baked {
     /// through `Edit::acting_mixer`, which is nothing while the
     /// conversion is on.
     pub fn global(edit: &Edit, source: Source) -> Self {
+        let mut look = Self::of(&edit.look());
+        look.curves.levels = edit.tonal_levels.bake();
         Self {
             bw: edit.bw,
             mixer: edit.acting_mixer(),
@@ -499,7 +501,7 @@ impl Baked {
             output_sharpen: edit.output_sharpen,
             vignette_shown: edit.vignette.on_display(),
             grain: picture_grain(edit, source).acting(),
-            ..Self::of(&edit.look())
+            ..look
         }
     }
 
@@ -1268,6 +1270,10 @@ pub fn finish_pixel_display(
     }
     c = [0, 1, 2].map(|k| {
         let x = encode(c[k].clamp(0.0, 1.0));
+        let x = global
+            .curves
+            .levels
+            .map_or(x, |levels| levels.at(x, k).clamp(0.0, 1.0));
         let mut x2 = x;
         for (b, w) in locals {
             x2 += w * (lookup(&b.curves, k, x) - x);
@@ -1505,8 +1511,16 @@ pub fn pick(
     if profile.is_some() {
         c = crate::gamut::into_working(c);
     }
-    let encoded = c.map(|v| encode(v.clamp(0.0, 1.0)));
+    let encoded = [0, 1, 2].map(|k| {
+        let x = encode(c[k].clamp(0.0, 1.0));
+        curves
+            .levels
+            .map_or(x, |levels| levels.at(x, k).clamp(0.0, 1.0))
+    });
     let luma = encode((LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2]).clamp(0.0, 1.0));
+    let luma = curves
+        .levels
+        .map_or(luma, |levels| levels.master_at(luma).clamp(0.0, 1.0));
     let shaded = [0, 1, 2].map(|k| decode(lookup(curves, k, encoded[k])));
     let shown = if curves.shaded {
         shade_by(shaded, |l| color_shift(curves, l))

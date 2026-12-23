@@ -381,6 +381,29 @@ fitted look is made for one display curve; see [LOOK](#look).
 | **Vibrance** | −100% to +100% | Strengthens or mutes colors, more on pale colors and less on skin. |
 | **Saturation** | −100% to +100% | Strengthens or mutes every color alike. −100% is grey. |
 
+## Levels
+
+The Levels histogram shows the picture entering Levels, before Levels
+and Curves. Drag the black, midpoint and white handles below it, or
+the output black and white handles above it. Lines connect the input
+and output points; the last handle selected has an orange line.
+Double-click a handle to reset just that value. The numeric fields above
+and below the histogram offer finer control. Choose **RGB**, **Red**,
+**Green**, or **Blue** to adjust each independently; the histogram shows
+the chosen channel. The header reset restores all channels.
+The header switch bypasses Levels while keeping its settings.
+Auto sets the RGB input endpoints from the whole image, after the individual
+colour channels. It resets the RGB midpoint and outputs, but leaves the colour
+channels unchanged. In **Settings → Editing**, choose separate shadow and
+highlight thresholds from 0.00% to 10.00% (both default to 0.10%). They exclude
+pooled channel samples at each end, not necessarily that percentage of pixels.
+Individual-channel Auto is still to come.
+
+Levels aims to retain detail beyond the input endpoints where the
+output has room; the eventual output range still limits what can be
+shown. Levels is global and applies before Curves. Each individual
+channel is applied before the combined RGB adjustment.
+
 ## Curves
 
 Choose **Parametric** or **Point** at the top. **Reset** puts back

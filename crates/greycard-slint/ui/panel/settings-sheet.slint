@@ -213,6 +213,11 @@ export component SettingsSheet inherits Rectangle {
     /// sidecar already written keeps its own.
     in-out property <bool> lens-on-new;
     callback lens-on-new-changed();
+    in-out property <string> auto-levels-shadows-typed;
+    in-out property <string> auto-levels-highlights-typed;
+    in-out property <string> auto-levels-error;
+    callback auto-levels-threshold-changed(int);
+    callback auto-levels-threshold-reset();
     in-out property <string> fill-choice;
     in property <[string]> fill-why-not;
     callback fill-chosen(string);
@@ -1274,6 +1279,56 @@ export component SettingsSheet inherits Rectangle {
                                         picks: false;
                                         selected(c) => { root.fill-chosen(c); }
                                     }
+                                }
+                            }
+                            Rule { }
+                            Heading { text: @tr("AUTO LEVELS"); }
+                            VerticalLayout {
+                                padding-left: root.indent;
+                                spacing: root.row-gap;
+                                HorizontalLayout {
+                                    spacing: Theme.space-2;
+                                    shadows-words := Text { accessible-role: none; text: @tr("Shadows"); width: root.label-w; color: Theme.text; font-size: Theme.font-sm; vertical-alignment: center; }
+                                    TextField {
+                                        height: Theme.input-height;
+                                        name: shadows-words.text;
+                                        width: root.field-w;
+                                        text <=> root.auto-levels-shadows-typed;
+                                        accepted => { root.auto-levels-threshold-changed(0); }
+                                    }
+                                    Text { text: "%"; color: Theme.text-secondary; font-size: Theme.font-sm; vertical-alignment: center; horizontal-stretch: 1; }
+                                }
+                                HorizontalLayout {
+                                    spacing: Theme.space-2;
+                                    highlights-words := Text { accessible-role: none; text: @tr("Highlights"); width: root.label-w; color: Theme.text; font-size: Theme.font-sm; vertical-alignment: center; }
+                                    TextField {
+                                        height: Theme.input-height;
+                                        name: highlights-words.text;
+                                        width: root.field-w;
+                                        text <=> root.auto-levels-highlights-typed;
+                                        accepted => { root.auto-levels-threshold-changed(1); }
+                                    }
+                                    Text { text: "%"; color: Theme.text-secondary; font-size: Theme.font-sm; vertical-alignment: center; horizontal-stretch: 1; }
+                                }
+                                HorizontalLayout {
+                                    spacing: Theme.space-2;
+                                    Text {
+                                        text: @tr("Channel samples excluded at each end, from 0.00 to 10.00%.");
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        wrap: word-wrap;
+                                        horizontal-stretch: 1;
+                                    }
+                                    PanelButton {
+                                        text: @tr("Restore defaults");
+                                        clicked => { root.auto-levels-threshold-reset(); }
+                                    }
+                                }
+                                if root.auto-levels-error != "": Text {
+                                    text: root.auto-levels-error;
+                                    color: Theme.warn-red;
+                                    font-size: Theme.font-xs;
+                                    wrap: word-wrap;
                                 }
                             }
                             Rule { }

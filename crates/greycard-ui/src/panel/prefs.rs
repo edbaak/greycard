@@ -18,6 +18,72 @@ use crate::{App, Shared, State, chooser, grid, settings, tr};
 pub(crate) const BESIDE: &str = "Beside the raw";
 pub(crate) const FOLDER: &str = "Hidden folder";
 
+fn threshold_typed(typed: &str) -> Option<u16> {
+    let percent = typed.trim().parse::<f64>().ok()?;
+    if !percent.is_finite() || !(0.0..=10.0).contains(&percent) {
+        return None;
+    }
+    Some((percent * 100.0).round() as u16)
+}
+
+fn show_threshold(app: &App, which: i32, value: u16) {
+    let text = format!("{:.2}", f64::from(value) / 100.0).into();
+    if which == 0 {
+        app.set_auto_levels_shadows(i32::from(value));
+        app.set_auto_levels_shadows_typed(text);
+    } else {
+        app.set_auto_levels_highlights(i32::from(value));
+        app.set_auto_levels_highlights_typed(text);
+    }
+}
+
+pub(crate) fn show_auto_levels(app: &App, kept: &settings::Settings) {
+    for (which, value) in [kept.auto_levels_shadows, kept.auto_levels_highlights]
+        .into_iter()
+        .enumerate()
+    {
+        let value = if value <= 1000 {
+            value
+        } else {
+            tracing::warn!("auto levels threshold {value} is outside 0..=1000; using 0.10%");
+            10
+        };
+        show_threshold(app, which as i32, value);
+    }
+}
+
+fn auto_levels_threshold_changed(st: &State, app: &App, which: i32) {
+    let (typed, previous) = if which == 0 {
+        (
+            app.get_auto_levels_shadows_typed(),
+            app.get_auto_levels_shadows(),
+        )
+    } else {
+        (
+            app.get_auto_levels_highlights_typed(),
+            app.get_auto_levels_highlights(),
+        )
+    };
+    let Some(value) = threshold_typed(&typed) else {
+        let error = tr!("Enter a percentage from 0 to 10.");
+        app.set_auto_levels_error(error.clone().into());
+        app.set_status(error.into());
+        show_threshold(app, which, previous as u16);
+        return;
+    };
+    app.set_auto_levels_error("".into());
+    show_threshold(app, which, value);
+    if i32::from(value) != previous {
+        keep(st, |s| {
+            if which == 0 {
+                s.auto_levels_shadows = value;
+            } else {
+                s.auto_levels_highlights = value;
+            }
+        });
+    }
+}
+
 pub(crate) fn placement_name(placement: greycard_edit::Placement) -> &'static str {
     match placement {
         greycard_edit::Placement::Beside => BESIDE,
@@ -1097,6 +1163,28 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
         });
     }
     // Ctrl+, or the gear: the count first, then the sheet.
+    {
+        let (state, app_weak) = (state.clone(), app.as_weak());
+        app.on_auto_levels_threshold_changed(move |which| {
+            if let Some(app) = app_weak.upgrade() {
+                auto_levels_threshold_changed(&state.borrow(), &app, which);
+            }
+        });
+    }
+    {
+        let (state, app_weak) = (state.clone(), app.as_weak());
+        app.on_auto_levels_threshold_reset(move || {
+            if let Some(app) = app_weak.upgrade() {
+                show_threshold(&app, 0, 10);
+                show_threshold(&app, 1, 10);
+                app.set_auto_levels_error("".into());
+                keep(&state.borrow(), |s| {
+                    s.auto_levels_shadows = 10;
+                    s.auto_levels_highlights = 10;
+                });
+            }
+        });
+    }
     {
         let (state, app_weak, worker) = (state.clone(), app.as_weak(), worker.clone());
         app.on_settings_asked(move || {

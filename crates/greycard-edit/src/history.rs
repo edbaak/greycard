@@ -129,6 +129,9 @@ fn changes(b: &Edit, a: &Edit) -> Vec<String> {
     if b.white_balance != a.white_balance {
         out.push(white_balance(b, a));
     }
+    if b.tonal_levels != a.tonal_levels {
+        out.push("Levels".to_string());
+    }
     out.extend(look(&b.look(), &a.look(), ""));
     if b.display_curve != a.display_curve {
         out.push(format!("Display curve: {}", a.display_curve.name()));
@@ -1267,6 +1270,14 @@ mod tests {
         e.bw.strength = 2.0;
         assert_eq!(describe(&base, &e, &[]), "Black and white strength 2.00x");
         assert_eq!(describe(&base, &base, &[]), "No change");
+    }
+
+    #[test]
+    fn a_levels_change_is_named() {
+        let before = Edit::default();
+        let mut after = before.clone();
+        after.tonal_levels = crate::tonal_levels::Levels::new([0.0, 1.0, 0.4, 0.0, 1.0]).unwrap();
+        assert_eq!(describe(&before, &after, &[]), "Levels");
     }
 
     /// The highlight fill's switch is named as the other switches are,

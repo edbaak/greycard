@@ -80,6 +80,7 @@ pub(crate) const VIEWS: &[View] = &[
             "camera",
             "light",
             "color",
+            "levels",
             "curves",
             "mixer",
             "black-and-white",

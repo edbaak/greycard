@@ -40,6 +40,7 @@ fn moved() -> Edit {
     e.light.baseline = Some(-0.5);
     e.display_curve = DisplayCurve::Agx;
     e.color.saturation = 0.4;
+    e.tonal_levels = greycard_edit::tonal_levels::Levels::new([0.1, 0.9, 0.4, 0.05, 0.95]).unwrap();
     e.curves.rgb = vec![[0.0, 0.1], [1.0, 1.0]];
     e.mixer.hue[0] = 0.2;
     e.bw.enabled = !e.bw.enabled;
@@ -198,7 +199,10 @@ fn the_window_draws_a_reset_on_every_section_that_has_one() {
         } else if let Some(f) = line.strip_prefix("reset-live: root.section-resets.") {
             let (name, cond) = block.clone().expect("a reset inside a section's block");
             headers.push((name, cond, f.trim_end_matches(';').to_string(), false));
-        } else if line == "reset-clicked => { root.section-reset(section); }" {
+        } else if line == "reset-clicked => { root.section-reset(section); }"
+            || line
+                == "reset-clicked => { self.clear-action-focus(); root.section-reset(section); }"
+        {
             headers.last_mut().expect("its reset-live first").3 = true;
         }
     }

@@ -2973,6 +2973,8 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 gpu: _,
                 start_note: _,
                 bins: _,
+                levels_histogram_bins: _,
+                auto_levels_pending: _,
                 scope: _,
                 hover: _,
                 hover_shown: _,

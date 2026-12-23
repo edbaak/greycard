@@ -3,6 +3,552 @@ use slint::Model;
 use super::*;
 use crate::testing::window;
 
+#[test]
+fn levels_are_shown_and_read_as_global_even_when_a_mask_is_selected() {
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    let mut edit = state.borrow().develop.edit.clone();
+    edit.adjustments.push(greycard_edit::Adjustment::default());
+    edit.tonal_levels =
+        greycard_edit::tonal_levels::Levels::new([0.1, 0.9, 0.4, 0.05, 0.95]).unwrap();
+    show_edit(&state.borrow(), &edit, &app, None);
+    assert_eq!(read_edit(&app, &edit, None).tonal_levels, edit.tonal_levels);
+    show_edit(&state.borrow(), &edit, &app, Some(0));
+    app.set_levels_midpoint(0.6);
+    let changed = read_edit(&app, &edit, Some(0));
+    assert_eq!(changed.tonal_levels.points(), [0.1, 0.9, 0.6, 0.05, 0.95]);
+}
+
+#[test]
+fn levels_channels_keep_their_values_and_reset_together() {
+    use greycard_edit::tonal_levels::Channel;
+    let (app, state, _worker, rest) = held_setup(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 4000.0));
+    for (_, _, set) in FOLDS {
+        set(&app, true);
+    }
+    app.set_collapsed_levels(false);
+    rest();
+    let (at, size) = crate::testing::by_id(&app, "LevelsSection::channels");
+    let (black, black_size) = crate::testing::by_id(&app, "LevelsSection::output-black-field");
+    let (white, _) = crate::testing::by_id(&app, "LevelsSection::output-white-field");
+    assert!(at.x >= black.x + black_size.width);
+    assert!(at.x + size.width <= white.x);
+    assert!(size.width > 0.0);
+    let select = |index: f32| {
+        crate::testing::click(
+            &app,
+            at.x + size.width * (index + 0.5) / 4.0,
+            at.y + size.height / 2.0,
+        );
+    };
+    app.set_levels_input_black(0.1);
+    app.invoke_view_changed();
+    select(1.0);
+    assert_eq!(app.get_levels_channel(), "Red");
+    assert_eq!(app.get_levels_input_black(), 0.0);
+    app.set_levels_output_white(0.8);
+    app.invoke_view_changed();
+    select(3.0);
+    assert_eq!(app.get_levels_channel(), "Blue");
+    app.set_levels_midpoint(0.4);
+    app.invoke_view_changed();
+    select(1.0);
+    assert_eq!(app.get_levels_output_white(), 0.8);
+    let levels = read_levels(&app);
+    assert_eq!(levels.points_for(Channel::Rgb)[0], 0.1);
+    assert_eq!(levels.points_for(Channel::Blue)[2], 0.4);
+    assert_eq!(levels.points_for(Channel::Red)[4], 0.8);
+    rest();
+    assert_eq!(state.borrow().sidecars[0].current().tonal_levels, levels);
+    let (at, size) = crate::testing::header_reset(&app, "LevelsSection");
+    crate::testing::click(&app, at.x + size.width / 2.0, at.y + size.height / 2.0);
+    assert_eq!(read_levels(&app), Default::default());
+    app.invoke_undo();
+    assert_eq!(read_levels(&app), levels);
+    app.invoke_redo();
+    assert_eq!(read_levels(&app), Default::default());
+}
+
+#[test]
+fn levels_switch_preserves_settings_blocks_edits_and_supports_history() {
+    use crate::testing::{by_id, click, drag, section_bounds};
+    use greycard_edit::tonal_levels::Channel;
+    use slint::platform::WindowEvent;
+
+    let (app, state, _worker, rest) = held_setup(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 4000.0));
+    for (_, _, set) in FOLDS {
+        set(&app, true);
+    }
+    app.set_collapsed_levels(false);
+    app.set_levels_input_black(0.2);
+    app.invoke_view_changed();
+    rest();
+    let enabled = read_levels(&app);
+    let (switch, switch_size) = section_bounds(&app, "LevelsSection", "Section::header-switch");
+    click(
+        &app,
+        switch.x + switch_size.width / 2.0,
+        switch.y + switch_size.height / 2.0,
+    );
+    assert!(!app.get_levels_enabled());
+    let disabled = enabled.with_enabled(false);
+    assert_eq!(read_levels(&app), disabled);
+    rest();
+    assert_eq!(state.borrow().sidecars[0].current().tonal_levels, disabled);
+    app.invoke_undo();
+    assert_eq!(read_levels(&app), enabled);
+    app.invoke_redo();
+    assert_eq!(read_levels(&app), disabled);
+
+    let (graph, size) = by_id(&app, "LevelsSection::levels-graph");
+    let x = |v: f32| graph.x + 7.0 + (size.width - 14.0) * v;
+    for y in [graph.y + 9.0, graph.y + 133.0] {
+        drag(&app, &[(x(0.2), y), (x(0.5), y)]);
+        click(&app, x(0.2), y);
+        click(&app, x(0.2), y);
+    }
+    let (field, size) = by_id(&app, "LevelsSection::input-black-field");
+    click(
+        &app,
+        field.x + size.width / 2.0,
+        field.y + size.height / 2.0,
+    );
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: "9".into() });
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: "\n".into() });
+    assert_eq!(read_levels(&app), disabled);
+
+    let (channels, size) = by_id(&app, "LevelsSection::channels");
+    click(
+        &app,
+        channels.x + size.width * 1.5 / 4.0,
+        channels.y + size.height / 2.0,
+    );
+    assert_eq!(app.get_levels_channel(), "Red");
+    assert_eq!(read_levels(&app), disabled);
+    assert_eq!(read_levels(&app).points_for(Channel::Rgb)[0], 0.2);
+
+    let (reset, size) = crate::testing::header_reset(&app, "LevelsSection");
+    click(
+        &app,
+        reset.x + size.width / 2.0,
+        reset.y + size.height / 2.0,
+    );
+    assert_eq!(read_levels(&app), Default::default());
+    app.invoke_undo();
+    assert_eq!(read_levels(&app), disabled);
+}
+
+#[test]
+fn auto_levels_resets_only_rgb_and_is_one_undo_step() {
+    use greycard_edit::tonal_levels::{Channel, Levels};
+    let (app, state, worker, rest) = held_setup(1);
+    let levels = Levels::new([0.1, 0.9, 0.3, 0.1, 0.8])
+        .unwrap()
+        .with_channel(Channel::Red, [0.05, 0.8, 0.6, 0.1, 0.9])
+        .unwrap();
+    show_levels(&app, levels);
+    app.invoke_view_changed();
+    rest();
+    let before = read_edit(&app, &state.borrow().develop.edit, None);
+    state.borrow_mut().develop.auto_levels_pending = Some((0, before.clone(), 10, 10));
+    let mut bins = vec![0; 3 * 256];
+    for channel in 0..3 {
+        bins[channel * 256 + 40] = 100;
+        bins[channel * 256 + 200] = 100;
+    }
+    crate::panel::viewport::finish_auto_levels(&mut state.borrow_mut(), &app, &worker, &bins);
+    let after = read_levels(&app);
+    assert_eq!(
+        after.points_for(Channel::Rgb),
+        [40.0 / 255.0, 200.0 / 255.0, 0.5, 0.0, 1.0]
+    );
+    assert_eq!(
+        after.points_for(Channel::Red),
+        levels.points_for(Channel::Red)
+    );
+    app.invoke_undo();
+    assert_eq!(read_levels(&app), levels);
+    app.invoke_redo();
+    assert_eq!(read_levels(&app), after);
+}
+
+#[test]
+fn auto_levels_does_not_apply_to_a_changed_edit() {
+    let (app, state, worker, _rest) = held_setup(1);
+    let before = read_edit(&app, &state.borrow().develop.edit, None);
+    state.borrow_mut().develop.auto_levels_pending = Some((0, before, 10, 10));
+    app.set_levels_input_black(0.1);
+    let mut bins = vec![0; 3 * 256];
+    bins[40] = 10;
+    bins[200] = 10;
+    crate::panel::viewport::finish_auto_levels(&mut state.borrow_mut(), &app, &worker, &bins);
+    assert_eq!(app.get_levels_input_black(), 0.1);
+    assert_eq!(app.get_status(), "auto levels: edit changed; try again");
+}
+
+#[test]
+fn auto_levels_uses_thresholds_from_when_it_was_requested() {
+    use greycard_edit::tonal_levels::Channel;
+    let (app, state, worker, _rest) = held_setup(1);
+    let before = read_edit(&app, &state.borrow().develop.edit, None);
+    state.borrow_mut().develop.auto_levels_pending = Some((0, before, 1000, 0));
+    app.set_auto_levels_shadows(0);
+    app.set_auto_levels_highlights(1000);
+    let mut bins = vec![0; 3 * 256];
+    bins[5] = 100;
+    bins[40] = 900;
+    bins[200] = 900;
+    bins[250] = 100;
+    crate::panel::viewport::finish_auto_levels(&mut state.borrow_mut(), &app, &worker, &bins);
+    assert_eq!(
+        read_levels(&app).points_for(Channel::Rgb),
+        [40.0 / 255.0, 250.0 / 255.0, 0.5, 0.0, 1.0]
+    );
+}
+
+#[test]
+fn levels_auto_focus_clears_on_handle_drag_and_header_reset() {
+    use crate::testing::{by_id, click, drag, header_reset, section_bounds, settle};
+    use slint::{ModelRc, VecModel};
+
+    crate::testing::drawing_backend();
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 1200.0));
+    let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    app.set_panel_tab("Develop".into());
+    app.set_develop_order(ModelRc::new(VecModel::from(vec!["levels".into()])));
+    app.set_collapsed_levels(false);
+    settle(&app);
+    let (auto, size) = section_bounds(&app, "LevelsSection", "Section::action-button");
+    let blue_border = || {
+        let image = app.window().take_snapshot().expect("a drawing backend");
+        let scale = app.window().scale_factor();
+        let x0 = (auto.x * scale).floor() as u32;
+        let y0 = (auto.y * scale).floor() as u32;
+        let x1 = ((auto.x + size.width) * scale).ceil() as u32;
+        let y1 = ((auto.y + size.height) * scale).ceil() as u32;
+        (y0..y1).any(|y| {
+            (x0..x1).any(|x| {
+                let p = image.as_slice()[(y * image.width() + x) as usize];
+                i32::from(p.b) - i32::from(p.r) > 40 && p.b > 90
+            })
+        })
+    };
+    let press_auto = || click(&app, auto.x + size.width / 2.0, auto.y + size.height / 2.0);
+    press_auto();
+    assert!(blue_border(), "Auto is focused");
+    let (graph, graph_size) = by_id(&app, "LevelsSection::levels-graph");
+    let x = |v: f32| graph.x + 7.0 + (graph_size.width - 14.0) * v;
+    drag(
+        &app,
+        &[(x(0.0), graph.y + 133.0), (x(0.2), graph.y + 133.0)],
+    );
+    assert!(!blue_border(), "dragging a handle clears Auto's focus");
+
+    press_auto();
+    assert!(blue_border(), "Auto can be focused again");
+    let (reset, size) = header_reset(&app, "LevelsSection");
+    click(
+        &app,
+        reset.x + size.width / 2.0,
+        reset.y + size.height / 2.0,
+    );
+    assert!(!blue_border(), "reset clears Auto's focus");
+    assert_eq!(app.get_levels_input_black(), 0.0);
+    crate::testing::press(&app, "v");
+    assert!(app.get_bw_enabled(), "window shortcuts still work");
+}
+
+#[test]
+fn levels_handles_update_values_and_keep_their_limits() {
+    use crate::testing::{by_id, drag, settle};
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 4000.0));
+    let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    for (_, _, set) in FOLDS {
+        set(&app, true);
+    }
+    app.set_panel_tab("Develop".into());
+    app.set_collapsed_levels(false);
+    settle(&app);
+    let (at, size) = by_id(&app, "LevelsSection::levels-graph");
+    let x = |v: f32| at.x + 7.0 + (size.width - 14.0) * v;
+    let input_y = at.y + 133.0;
+    let output_y = at.y + 9.0;
+
+    drag(&app, &[(x(0.0), input_y), (x(0.2), input_y)]);
+    assert!((app.get_levels_input_black() - 0.2).abs() < 0.01);
+    drag(&app, &[(x(0.6), input_y), (x(0.99), input_y)]);
+    assert!((app.get_levels_midpoint() - 0.9).abs() < 0.001);
+    drag(&app, &[(x(1.0), input_y), (x(0.0), input_y)]);
+    assert!(app.get_levels_input_white() > app.get_levels_input_black());
+
+    drag(&app, &[(x(0.0), output_y), (x(0.25), output_y)]);
+    assert!((app.get_levels_output_black() - 0.25).abs() < 0.01);
+    drag(&app, &[(x(1.0), output_y), (x(0.0), output_y)]);
+    assert_eq!(app.get_levels_output_white(), app.get_levels_output_black());
+    drag(&app, &[(x(0.25), output_y), (x(0.8), output_y)]);
+    assert!((app.get_levels_output_white() - 0.8).abs() < 0.01);
+}
+
+#[test]
+fn levels_double_click_resets_only_the_chosen_handle() {
+    use crate::testing::{by_id, click, settle};
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 4000.0));
+    let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    for (_, _, set) in FOLDS {
+        set(&app, true);
+    }
+    app.set_panel_tab("Develop".into());
+    app.set_collapsed_levels(false);
+    settle(&app);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(2));
+    slint::platform::update_timers_and_animations();
+    let (at, size) = by_id(&app, "LevelsSection::levels-graph");
+    let x = |v: f32| at.x + 7.0 + (size.width - 14.0) * v;
+    let values = || {
+        [
+            app.get_levels_input_black(),
+            app.get_levels_input_white(),
+            app.get_levels_midpoint(),
+            app.get_levels_output_black(),
+            app.get_levels_output_white(),
+        ]
+    };
+    let before = [0.2, 0.8, 0.3, 0.15, 0.85];
+    for (index, position, y, default) in [
+        (0, 0.2, at.y + 133.0, 0.0),
+        (1, 0.8, at.y + 133.0, 1.0),
+        (2, 0.38, at.y + 133.0, 0.5),
+        (3, 0.15, at.y + 9.0, 0.0),
+        (4, 0.85, at.y + 9.0, 1.0),
+    ] {
+        app.set_levels_input_black(before[0]);
+        app.set_levels_input_white(before[1]);
+        app.set_levels_midpoint(before[2]);
+        app.set_levels_output_black(before[3]);
+        app.set_levels_output_white(before[4]);
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(2));
+        click(&app, x(position), y);
+        click(&app, x(position), y);
+        let mut expected = before;
+        expected[index] = default;
+        assert_eq!(values(), expected, "handle {index}");
+    }
+
+    // At coincident output points the last-selected endpoint can be reset.
+    app.set_levels_output_black(0.5);
+    app.set_levels_output_white(0.5);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(2));
+    click(&app, x(0.5), at.y + 9.0);
+    click(&app, x(0.5), at.y + 9.0);
+    assert_eq!(app.get_levels_output_black(), 0.5);
+    assert_eq!(app.get_levels_output_white(), 1.0);
+
+    app.set_levels_output_white(0.5);
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(2));
+    click(&app, x(0.5) - 3.0, at.y + 9.0);
+    click(&app, x(0.5) - 3.0, at.y + 9.0);
+    assert_eq!(app.get_levels_output_black(), 0.0);
+    assert_eq!(app.get_levels_output_white(), 0.5);
+}
+
+#[test]
+fn levels_handle_drag_is_one_undo_step_even_with_a_pause() {
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let rows = [
+        (133.0, App::get_levels_input_black as fn(&App) -> f32),
+        (9.0, App::get_levels_output_black),
+    ];
+    for (row_y, value) in rows {
+        let (app, state, _worker, rest) = held_setup(1);
+        app.window()
+            .set_size(slint::LogicalSize::new(1500.0, 4000.0));
+        for (_, _, set) in FOLDS {
+            set(&app, true);
+        }
+        app.set_collapsed_levels(false);
+        rest();
+        let (at, size) = crate::testing::by_id(&app, "LevelsSection::levels-graph");
+        let position = |v: f32| {
+            slint::LogicalPosition::new(at.x + 7.0 + (size.width - 14.0) * v, at.y + row_y)
+        };
+        let states = || state.borrow().sidecars[0].states();
+        let before = states();
+        app.window().dispatch_event(WindowEvent::PointerMoved {
+            position: position(0.0),
+        });
+        app.window().dispatch_event(WindowEvent::PointerPressed {
+            position: position(0.0),
+            button: PointerEventButton::Left,
+        });
+        app.window().dispatch_event(WindowEvent::PointerMoved {
+            position: position(0.2),
+        });
+        assert!(value(&app) > 0.19);
+        rest();
+        assert_eq!(states(), before, "no history step while the handle is held");
+        app.window().dispatch_event(WindowEvent::PointerMoved {
+            position: position(0.3),
+        });
+        app.window().dispatch_event(WindowEvent::PointerReleased {
+            position: position(0.3),
+            button: PointerEventButton::Left,
+        });
+        rest();
+        assert_eq!(states(), before + 1, "the whole drag is one history step");
+        let changed = value(&app);
+        app.invoke_undo();
+        assert_eq!(value(&app), 0.0);
+        app.invoke_redo();
+        assert_eq!(value(&app), changed);
+
+        app.window().dispatch_event(WindowEvent::PointerMoved {
+            position: position(0.3),
+        });
+        app.window().dispatch_event(WindowEvent::PointerPressed {
+            position: position(0.3),
+            button: PointerEventButton::Left,
+        });
+        assert!(app.global::<crate::SliderHold>().get_held());
+        app.set_panel_tab("Crop".into());
+        app.invoke_tab_changed("Crop".into());
+        assert!(!app.global::<crate::SliderHold>().get_held());
+    }
+}
+
+#[test]
+fn levels_double_click_reset_is_one_undo_step() {
+    let (app, state, _worker, rest) = held_setup(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 4000.0));
+    for (_, _, set) in FOLDS {
+        set(&app, true);
+    }
+    app.set_collapsed_levels(false);
+    rest();
+    let (at, size) = crate::testing::by_id(&app, "LevelsSection::levels-graph");
+    let x = |v: f32| at.x + 7.0 + (size.width - 14.0) * v;
+    let y = at.y + 133.0;
+    crate::testing::drag(&app, &[(x(0.0), y), (x(0.2), y)]);
+    rest();
+    let changed = app.get_levels_input_black();
+    let before = state.borrow().sidecars[0].states();
+    crate::testing::click(&app, x(0.2) + 2.0, y);
+    crate::testing::click(&app, x(0.2) + 2.0, y);
+    assert_eq!(app.get_levels_input_black(), 0.0);
+    rest();
+    assert_eq!(state.borrow().sidecars[0].states(), before + 1);
+    app.invoke_undo();
+    assert_eq!(app.get_levels_input_black(), changed);
+    app.invoke_redo();
+    assert_eq!(app.get_levels_input_black(), 0.0);
+}
+
+#[test]
+fn levels_fields_accept_numbers_and_keep_points_ordered() {
+    use crate::testing::{by_id, click, press, settle, type_text};
+    use slint::platform::Key;
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 4000.0));
+    let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    for (_, _, set) in FOLDS {
+        set(&app, true);
+    }
+    app.set_panel_tab("Develop".into());
+    app.set_collapsed_levels(false);
+    settle(&app);
+    let enter = |field: &str, value: &str| {
+        let (at, size) = by_id(&app, field);
+        click(&app, at.x + size.width / 2.0, at.y + size.height / 2.0);
+        type_text(&app, value);
+        press(&app, Key::Return);
+    };
+    enter("LevelsSection::output-black-field", "26");
+    enter("LevelsSection::output-white-field", "220");
+    enter("LevelsSection::input-black-field", "20");
+    enter("LevelsSection::input-white-field", "200");
+    enter("LevelsSection::midpoint-field", "37");
+    let values = read_edit(&app, &Edit::default(), None)
+        .tonal_levels
+        .points();
+    for (got, want) in values.into_iter().zip([
+        20.0 / 255.0,
+        200.0 / 255.0,
+        0.37,
+        26.0 / 255.0,
+        220.0 / 255.0,
+    ]) {
+        assert!((got - want).abs() < 1e-5, "{got} != {want}");
+    }
+    enter("LevelsSection::input-black-field", "255");
+    assert!(
+        app.get_levels_input_white() - app.get_levels_input_black()
+            >= greycard_edit::curve::MIN_GAP
+    );
+    enter("LevelsSection::midpoint-field", "100");
+    assert_eq!(app.get_levels_midpoint(), 0.9);
+    enter("LevelsSection::output-white-field", "0");
+    assert_eq!(app.get_levels_output_black(), app.get_levels_output_white());
+    enter("LevelsSection::midpoint-field", "not a number");
+    assert_eq!(app.get_levels_midpoint(), 0.9);
+}
+
+#[test]
+fn levels_last_selected_handle_highlights_its_line() {
+    use crate::testing::{by_id, drag, settle};
+    use slint::{ModelRc, VecModel};
+    crate::testing::drawing_backend();
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 1200.0));
+    let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    for (_, _, set) in FOLDS {
+        set(&app, true);
+    }
+    app.set_panel_tab("Develop".into());
+    app.set_develop_order(ModelRc::new(VecModel::from(vec!["levels".into()])));
+    app.set_collapsed_levels(false);
+    settle(&app);
+    let (at, size) = by_id(&app, "LevelsSection::levels-graph");
+    let x = |v: f32| at.x + 7.0 + (size.width - 14.0) * v;
+    let orange_at = |fraction: f32| {
+        let image = app.window().take_snapshot().expect("a drawing backend");
+        let px = image.as_bytes();
+        let (cx, cy) = (x(fraction).round() as i32, (at.y + 71.0).round() as i32);
+        (-3..=3).any(|dy| {
+            (-3..=3).any(|dx| {
+                let i = (((cy + dy) as u32 * image.width() + (cx + dx) as u32) * 4) as usize;
+                px[i] > 170 && px[i + 1] > 40 && px[i + 1] < 180 && px[i + 2] < 90
+            })
+        })
+    };
+    let y = at.y + 133.0;
+    drag(&app, &[(x(0.5), y), (x(0.3), y)]);
+    assert!(orange_at(0.4), "the midpoint line is orange");
+    drag(&app, &[(x(1.0), y), (x(0.8), y)]);
+    assert!(orange_at(0.9), "the white line is orange");
+    assert!(!orange_at(0.4), "the midpoint line is no longer orange");
+}
+
 /// The profiled Strength slider runs over the edit crate's range,
 /// and a value at its new low end goes into the edit as it is.
 #[test]

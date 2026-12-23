@@ -49,6 +49,13 @@ pub const CURVATURE_LEVEL: u32 = 31;
 /// landing.
 pub const PERSPECTIVE_STRENGTH_LEVEL: u32 = 34;
 
+/// Global Levels.
+pub const TONAL_LEVELS_LEVEL: u32 = 35;
+/// Independent Levels color channels.
+pub const TONAL_LEVELS_CHANNELS_LEVEL: u32 = 36;
+/// Levels switched off, retaining its settings.
+pub const TONAL_LEVELS_SWITCH_LEVEL: u32 = 37;
+
 /// Every level, in order.
 pub const LEVELS: &[Level] = &[
     // 2026-11-27: a grain's Roughness away from its default. A build at
@@ -266,6 +273,21 @@ pub const LEVELS: &[Level] = &[
         name: "geometry.strength",
         holds: |e| e.geometry.strength != crate::geometry::FULL_STRENGTH,
     },
+    Level {
+        level: TONAL_LEVELS_LEVEL,
+        name: "tonal_levels",
+        holds: |e| !e.tonal_levels.is_default(),
+    },
+    Level {
+        level: TONAL_LEVELS_CHANNELS_LEVEL,
+        name: "tonal_levels color channels",
+        holds: |e| e.tonal_levels.has_color_channels(),
+    },
+    Level {
+        level: TONAL_LEVELS_SWITCH_LEVEL,
+        name: "tonal_levels.enabled",
+        holds: |e| !e.tonal_levels.enabled(),
+    },
 ];
 
 /// A level a field outside every state holds: the meta, a line's
@@ -371,6 +393,25 @@ mod tests {
     /// its own, so a release waits for them or gives them up; each
     /// leaves this list as it lands.
     const PROMISED: &[u32] = &[];
+
+    #[test]
+    fn tonal_levels_raise_the_floor_only_when_changed() {
+        let mut edit = Edit::default();
+        assert_eq!(write_floor([&edit]), VERSION);
+        edit.tonal_levels = crate::tonal_levels::Levels::new([0.1, 0.9, 0.4, 0.05, 0.95]).unwrap();
+        assert_eq!(write_floor([&edit]), TONAL_LEVELS_LEVEL);
+        edit.tonal_levels = edit
+            .tonal_levels
+            .with_channel(crate::tonal_levels::Channel::Red, [0.1, 0.9, 0.5, 0.0, 1.0])
+            .unwrap();
+        assert_eq!(write_floor([&edit]), TONAL_LEVELS_CHANNELS_LEVEL);
+        edit.tonal_levels = edit.tonal_levels.with_enabled(false);
+        assert_eq!(write_floor([&edit]), TONAL_LEVELS_SWITCH_LEVEL);
+        edit.tonal_levels = crate::tonal_levels::Levels::default().with_enabled(false);
+        assert_eq!(write_floor([&edit]), TONAL_LEVELS_SWITCH_LEVEL);
+        edit.tonal_levels = edit.tonal_levels.with_enabled(true);
+        assert_eq!(write_floor([&edit]), VERSION);
+    }
 
     /// The levels run strictly up from the schema's next, by one, so
     /// none is ever skipped, but for those promised, or given twice, and

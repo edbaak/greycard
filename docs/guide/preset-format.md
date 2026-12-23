@@ -218,6 +218,10 @@ with; this build renders it using its own current rendering.
 | `display_curve` | `channels` or `agx`. |
 | `color` | `enabled`, `saturation`, `vibrance`; the latter two scale Oklab chroma, from `-1` to `1`, neutral at `0`. |
 | `curves` | `enabled`, `parametric`, and point arrays `rgb`, `red`, `green`, `blue`, `red_green`, `blue_yellow`. Each point is `[x, y]` on axes from `0` to `1`. RGB and channel curves are neutral along the diagonal; the two color curves are neutral at `y = 0.5`. |
+| `tonal_levels` | Global Levels: `enabled`, `input_black`, `input_white`, `midpoint`, `output_black`, and `output_white`. The five points use a normalized 0 to 1 scale, and the midpoint is relative to the input endpoints. Optional `red`, `green`, and `blue` objects carry the same five fields for individual channels. Levels cannot yet be selected for a preset. |
+| `tonal_levels.red` | `input_black`, `input_white`, `midpoint`, `output_black`, `output_white` for red. |
+| `tonal_levels.green` | `input_black`, `input_white`, `midpoint`, `output_black`, `output_white` for green. |
+| `tonal_levels.blue` | `input_black`, `input_white`, `midpoint`, `output_black`, `output_white` for blue. |
 | `curves.parametric` | `highlights`, `lights`, `darks`, `shadows` from `-1` to `1`, and three ordered `splits` along the encoded axis. |
 | `mixer` | `enabled` and eight-element arrays `hue`, `saturation`, `luminance`: red, orange, yellow, green, aqua, blue, purple, magenta. Hue is in Oklab degrees, saturation is a chroma change, luminance is in stops. |
 | `bw` | `enabled`, eight band `weights` in the same order as the mixer, and `strength`. |
@@ -551,7 +555,7 @@ denoising, and frame metadata are not preset controls.
 | `curves` | `blue`, `blue_yellow`, `enabled`, `green`, `parametric`, `red`, `red_green`, `rgb` |
 | `curves.parametric` | `darks`, `highlights`, `lights`, `shadows`, `splits` |
 | `detail` | `clarity`, `dehaze`, `enabled`, `output_sharpen`, `output_sharpen_radius`, `output_sharpen_threshold`, `sharpen`, `structure`, `texture` |
-| `edit` | `adjustments`, `bw`, `camera`, `color`, `curves`, `demosaic`, `detail`, `display_curve`, `effects`, `film`, `grading`, `grain`, `highlight_fill`, `hot_pixels`, `lens`, `lens_blur`, `light`, `look`, `mixer`, `negative`, `noise`, `output_sharpen`, `process`, `sharpen`, `tint`, `version`, `vignette`, `white_balance` |
+| `edit` | `adjustments`, `bw`, `camera`, `color`, `curves`, `demosaic`, `detail`, `display_curve`, `effects`, `film`, `grading`, `grain`, `highlight_fill`, `hot_pixels`, `lens`, `lens_blur`, `light`, `look`, `mixer`, `negative`, `noise`, `output_sharpen`, `process`, `sharpen`, `tint`, `tonal_levels`, `version`, `vignette`, `white_balance` |
 | `effects` | `bloom`, `diffusion`, `halation` |
 | `effects.bloom` | `amount`, `enabled`, `radius`, `threshold` |
 | `effects.diffusion` | `amount`, `enabled`, `radius` |

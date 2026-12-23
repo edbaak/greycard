@@ -662,9 +662,12 @@ fn develop_and_masks_share_one_order_and_their_six_sections() {
         "the six shared sections are the same ones"
     );
 
-    // A move on one tab is the other's too: TINT, at 10 now that
-    // NEGATIVE and FILM are the Film tab's, to the front.
-    app.invoke_section_moved("develop".into(), 10, 0, 11);
+    // A move on one tab is the other's too: TINT to the front.
+    let tint = order_of(&app, "develop")
+        .iter()
+        .position(|name| name == "tint")
+        .unwrap() as i32;
+    app.invoke_section_moved("develop".into(), tint, 0, tint + 1);
     let order = order_of(&app, "develop");
     assert_eq!(order[0], "tint");
     let on_masks: Vec<String> = named(&app).into_iter().map(|(n, _)| n).collect();
@@ -824,11 +827,13 @@ fn a_saved_order_from_before_the_effects_tab_loses_and_doubles_nothing() {
     let effects = order_of(&app, "effects");
     assert_eq!(effects, names_of(first_of("effects")));
     // Develop's as it was dragged, less what moved.
-    let kept: Vec<String> = before
+    let mut kept: Vec<String> = before
         .iter()
         .filter(|n| !["effects", "vignette", "lens-blur"].contains(&n.as_str()))
         .cloned()
         .collect();
+    let curves = kept.iter().position(|name| name == "curves").unwrap();
+    kept.insert(curves, "levels".into());
     assert_eq!(develop, kept);
     // Every section once on its tab, and nothing lost.
     for view in ["develop", "effects"] {

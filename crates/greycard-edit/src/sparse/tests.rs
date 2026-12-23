@@ -664,7 +664,9 @@ fn a_state_written_again_is_made_again_only_when_it_changed() {
 /// shape of: each list or option of a struct, and each tagged or
 /// converted enum, in the files the edit is made from. Each is ruled in
 /// `sparse.rs` by its path ([`Defaults::element`], [`read_at`]) or is
-/// not an object written in a state.
+/// not an object written in a state. Levels converts through a struct
+/// with the same defaults, so the ordinary default comparison strips it.
+/// CurveLut's baked Levels are not written in a state.
 pub(super) const SHAPES: &str = "\
 brush.rs: done: Vec<Stroke>,
 brush.rs: pub points: Vec<Pos>,
@@ -675,6 +677,7 @@ curve.rs: curve: Option<Channel>,
 curve.rs: pub blue: Vec<Point>,
 curve.rs: pub blue_yellow: Vec<Point>,
 curve.rs: pub green: Vec<Point>,
+curve.rs: pub levels: Option<crate::tonal_levels::BakedChannels>,
 curve.rs: pub red: Vec<Point>,
 curve.rs: pub red_green: Vec<Point>,
 curve.rs: pub rgb: Vec<Point>,
@@ -718,6 +721,7 @@ sections.rs: #[serde(try_from = \"WhiteWire\", into = \"WhiteWire\")] pub enum W
 sections.rs: enum WhiteBalance: struct variant Custom
 sections.rs: enum WhiteBalance: struct variant Offset
 sections.rs: pub(crate) offset: Option<WhiteOffset>,
+tonal_levels.rs: #[serde(try_from = \"Points\", into = \"Points\")] pub struct Levels(pub(crate) Points);
 white.rs: #[serde(from = \"Wire\", into = \"Wire\")] pub enum LocalWhite
 white.rs: enum Base: struct variant Camera
 white.rs: enum LocalWhite: struct variant Absolute

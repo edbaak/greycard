@@ -391,6 +391,9 @@ pub struct Settings {
     /// a switch and the minutes, but a zero stays on disk for off, which
     /// a build before the switch reads as it always has.
     pub network_poll_minutes: u64,
+    /// Auto Levels tail thresholds, in hundredths of a percent.
+    pub auto_levels_shadows: u16,
+    pub auto_levels_highlights: u16,
     /// The import sheet as it was last started: written when an
     /// import begins, not gathered when the window closes.
     pub import: ImportChoices,
@@ -1144,6 +1147,8 @@ impl Default for Settings {
             thumb_cache_mb: greycard_library::thumbs::DEFAULT_CAP / (1024 * 1024),
             preview_cache_mb: greycard_library::thumbs::DEFAULT_PREVIEW_CAP / (1024 * 1024),
             network_poll_minutes: 10,
+            auto_levels_shadows: 10,
+            auto_levels_highlights: 10,
             import: ImportChoices::default(),
             filter: crate::filter::Saved::default(),
             sort: crate::sort::Kept::default(),
@@ -1993,6 +1998,8 @@ mod tests {
             thumb_cache_mb: 1024,
             preview_cache_mb: 20000,
             network_poll_minutes: 30,
+            auto_levels_shadows: 25,
+            auto_levels_highlights: 75,
             import: ImportChoices {
                 destination: "/home/x/Pictures".into(),
                 subfolder: "{yyyy}/{date}".into(),

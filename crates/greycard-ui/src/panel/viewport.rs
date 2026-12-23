@@ -1067,6 +1067,85 @@ pub(crate) fn auto_light(st: &mut State, app: &App, worker: &Worker) {
     crate::panel::history::take_current(st, app, worker);
 }
 
+pub(crate) fn start_auto_levels(st: &mut State, app: &App) {
+    if crate::panel::queue_view::refused(st, "auto levels") {
+        return;
+    }
+    let Some(c) = st.current else {
+        app.set_status(tr!("auto levels: no frame selected").into());
+        return;
+    };
+    if let Some(why) = crate::rows::not_kept(st, c) {
+        app.set_status(why.into());
+        return;
+    }
+    if st.culling.cull.is_some()
+        || own_develop(st).is_none()
+        || st.develop.drawn_generation != st.develop.generation
+        || st.develop.debounce.running()
+        || crate::panel::original::shown(st).is_some()
+    {
+        app.set_status(tr!("auto levels: wait for the develop").into());
+        return;
+    }
+    let edit = read_edit(app, &st.develop.edit, st.develop.target);
+    if !edit.tonal_levels.enabled() {
+        app.set_status(tr!("auto levels: turn the section on first").into());
+        return;
+    }
+    let Some(renderer) = st.develop.renderer.as_mut() else {
+        app.set_status(tr!("auto levels: wait for the develop").into());
+        return;
+    };
+    let (Ok(shadows), Ok(highlights)) = (
+        u16::try_from(app.get_auto_levels_shadows()),
+        u16::try_from(app.get_auto_levels_highlights()),
+    ) else {
+        app.set_status(tr!("auto levels: enter percentages from 0 to 10").into());
+        return;
+    };
+    if shadows > 1000 || highlights > 1000 {
+        app.set_status(tr!("auto levels: enter percentages from 0 to 10").into());
+        return;
+    }
+    renderer.let_auto_levels_histogram_go();
+    st.develop.auto_levels_pending = Some((c, edit, shadows, highlights));
+    app.window().request_redraw();
+}
+
+pub(crate) fn finish_auto_levels(st: &mut State, app: &App, worker: &Worker, bins: &[u32]) {
+    use greycard_edit::tonal_levels::{Channel, Levels};
+    let Some((c, before, shadows, highlights)) = st.develop.auto_levels_pending.take() else {
+        return;
+    };
+    let now = read_edit(app, &st.develop.edit, st.develop.target);
+    if st.current != Some(c) || now != before {
+        app.set_status(tr!("auto levels: edit changed; try again").into());
+        return;
+    }
+    let Some(points) = Levels::auto_rgb(bins, shadows, highlights) else {
+        app.set_status(tr!("auto levels: not enough tonal range").into());
+        return;
+    };
+    let mut after = before.clone();
+    after.tonal_levels = before
+        .tonal_levels
+        .with_channel(Channel::Rgb, points)
+        .expect("Auto Levels endpoints have a valid gap");
+    if after.tonal_levels == before.tonal_levels {
+        return;
+    }
+    if let Some(edit) = crate::panel::edit::panel_state(st, before)
+        && let Some(mut line) = st.line_mut(c)
+    {
+        line.record(edit);
+    }
+    if let Some(mut line) = st.line_mut(c) {
+        line.record_as(after, Some(greycard_edit::history::AUTO_LIGHT.to_string()));
+    }
+    crate::panel::history::take_current(st, app, worker);
+}
+
 /// `source_size` brought to the size the open frame is drawn at, for
 /// everything that measures the edit by it (the crop, the masks, the
 /// droppers): after a turn, a select in culling, culling left, and a
@@ -2099,6 +2178,8 @@ fn pick_through(
     let key = (app.get_as_shot(), app.get_temperature(), app.get_tint());
     let m = preview_white(st, key);
     let px: [f32; 3] = std::array::from_fn(|r| m[r][0] * px[0] + m[r][1] * px[1] + m[r][2] * px[2]);
+    let mut curves = edit.curves.bake_with(&edit.grading);
+    curves.levels = edit.tonal_levels.bake();
     finish::pick(
         px,
         &edit.light.effective(),
@@ -2106,7 +2187,7 @@ fn pick_through(
         &edit.color,
         &edit.bw,
         &edit.tint,
-        &edit.curves.bake_with(&edit.grading),
+        &curves,
         drawn_kind(st).lifted(edit),
         edit.display_curve,
         crate::panel::startup::profile_tone(st, edit).as_ref(),
@@ -2569,6 +2650,33 @@ pub(crate) fn proof_settings(app: &App) -> Option<display::Proof> {
 }
 
 pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
+    {
+        let (state, app_weak) = (state.clone(), app.as_weak());
+        app.on_levels_auto(move || {
+            if let Some(app) = app_weak.upgrade() {
+                start_auto_levels(&mut state.borrow_mut(), &app);
+            }
+        });
+    }
+    {
+        let (state, app_weak) = (state.clone(), app.as_weak());
+        app.on_levels_channel_selected(move |channel| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            greycard_edit::tonal_levels::Channel::from_name(channel.as_str())
+                .expect("the Levels channel selector has a known channel");
+            let levels = crate::panel::edit::read_levels(&app);
+            app.set_levels_channel(channel);
+            crate::panel::edit::show_levels(&app, levels);
+            if let Some(bins) = &state.borrow().develop.levels_histogram_bins {
+                app.set_levels_histogram(crate::scope::draw_levels(
+                    app.get_levels_channel().as_str(),
+                    bins,
+                ));
+            }
+        });
+    }
     // A develop slider let go: the rest that records its drag starts
     // over from the release.
     {

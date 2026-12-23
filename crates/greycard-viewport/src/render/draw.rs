@@ -52,6 +52,10 @@ struct Params {
     /// source the view is in (`View::source_turn`). Also keeps `m0`
     /// 16-byte aligned.
     source_turn: f32,
+    /// Levels spline and its explicit enable flag.
+    levels0: [[f32; 4]; 4],
+    levels1: [[f32; 4]; 4],
+    levels_enabled: [f32; 4],
     m0: [f32; 4],
     m1: [f32; 4],
     m2: [f32; 4],
@@ -556,6 +560,25 @@ impl Renderer {
             saturation: v.color.saturation,
             vibrance: v.color.vibrance,
             source_turn: f32::from(v.source_turn % 4),
+            levels0: std::array::from_fn(|i| {
+                v.curves
+                    .levels
+                    .and_then(|l| l.channels[i])
+                    .map_or([0.0; 4], |l| l.parameters[0])
+            }),
+            levels1: std::array::from_fn(|i| {
+                v.curves
+                    .levels
+                    .and_then(|l| l.channels[i])
+                    .map_or([0.0; 4], |l| l.parameters[1])
+            }),
+            levels_enabled: std::array::from_fn(|i| {
+                if v.curves.levels.is_some_and(|l| l.channels[i].is_some()) {
+                    1.0
+                } else {
+                    0.0
+                }
+            }),
             // The fourth lane carries the AgX output rail's luminance
             // weights for this output space (`agx::rail_weights_for`).
             m0: [m[0][0], m[0][1], m[0][2], rail[0]],

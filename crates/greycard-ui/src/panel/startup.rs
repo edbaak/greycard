@@ -688,6 +688,7 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
     app.set_info_expanded(remembered.info_expanded);
     app.set_lightbox_across(crate::lightbox::held(remembered.lightbox_across));
     app.set_range_sample(crate::panel::viewport::sample_size(remembered.range_sample));
+    crate::panel::prefs::show_auto_levels(&app, &remembered);
     // Library's grid at the start when the last run left it there, or
     // `--grid` asks; never over a file named, or a run its flags own.
     let flags_own = scripted_start(&cli)
@@ -1842,6 +1843,61 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
                             app.set_curve_image(draw_curve(&app, None));
                         }
                     }
+                    let mut levels_fresh = None;
+                    let mut auto_levels_fresh = None;
+                    if app.get_shown_tab() == "Develop"
+                        && !app.get_collapsed_levels()
+                        && !app.get_right_hidden()
+                        && own
+                    {
+                        let renderer = st.develop.renderer.as_mut().expect("drawn above");
+                        let (bins, out) = renderer.levels_histogram(&view);
+                        levels_fresh = bins.map(|b| b.to_vec());
+                        in_flight |= out;
+                    } else {
+                        st.develop
+                            .renderer
+                            .as_mut()
+                            .expect("drawn above")
+                            .let_levels_histogram_go();
+                        if st.develop.levels_histogram_bins.take().is_some() {
+                            app.set_levels_histogram(slint::Image::default());
+                        }
+                    }
+                    if let Some((frame, requested, _, _)) = &st.develop.auto_levels_pending {
+                        if st.current != Some(*frame)
+                            || requested != &panel
+                            || edit != panel
+                            || !own
+                            || st.develop.drawn_generation != st.develop.generation
+                            || st.develop.debounce.running()
+                            || crate::panel::original::shown(st).is_some()
+                        {
+                            st.develop.auto_levels_pending = None;
+                            st.develop
+                                .renderer
+                                .as_mut()
+                                .expect("drawn above")
+                                .let_auto_levels_histogram_go();
+                            app.set_status(tr!("auto levels: edit changed; try again").into());
+                        } else {
+                            let mut auto_view = view.clone();
+                            auto_view.curves.levels = requested
+                                .tonal_levels
+                                .with_channel(
+                                    greycard_edit::tonal_levels::Channel::Rgb,
+                                    greycard_edit::tonal_levels::Levels::default().points(),
+                                )
+                                .expect("neutral Levels points are valid")
+                                .bake();
+                            let renderer = st.develop.renderer.as_mut().expect("drawn above");
+                            let (bins, out) = renderer.auto_levels_histogram(&auto_view);
+                            if !out {
+                                auto_levels_fresh = bins.map(|b| b.to_vec());
+                            }
+                            in_flight |= out;
+                        }
+                    }
                     // The Original beside the edit, through this view:
                     // asked for once the edit's develop is all in.
                     WORKER.with(|w| {
@@ -1954,6 +2010,22 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
                     }
                     if let Some((tap, weigh_by, b)) = fresh {
                         bins_read(st, &app, tap, weigh_by, b);
+                    }
+                    if let Some(bins) = levels_fresh
+                        && crate::panel::original::shown(st).is_none()
+                    {
+                        app.set_levels_histogram(scope::draw_levels(
+                            app.get_levels_channel().as_str(),
+                            &bins,
+                        ));
+                        st.develop.levels_histogram_bins = Some(bins);
+                    }
+                    if let Some(bins) = auto_levels_fresh {
+                        WORKER.with(|w| {
+                            if let Some(worker) = &*w.borrow() {
+                                crate::panel::viewport::finish_auto_levels(st, &app, worker, &bins);
+                            }
+                        });
                     }
                     // A new analysis picture under a resting pointer:
                     // the color there has changed, or the scope has.
@@ -2864,6 +2936,8 @@ fn merged(
         thumb_cache_mb,
         preview_cache_mb,
         network_poll_minutes,
+        auto_levels_shadows,
+        auto_levels_highlights,
         import,
         update,
         match_unchecked,
@@ -2965,6 +3039,8 @@ fn merged(
     settings.thumb_cache_mb = thumb_cache_mb;
     settings.preview_cache_mb = preview_cache_mb;
     settings.network_poll_minutes = network_poll_minutes;
+    settings.auto_levels_shadows = auto_levels_shadows;
+    settings.auto_levels_highlights = auto_levels_highlights;
     settings.import = import;
     settings.update = update;
     settings.match_unchecked = match_unchecked;
@@ -3356,6 +3432,8 @@ pub(crate) fn remember(app: &App) -> settings::Settings {
         thumb_cache_mb: 0,
         preview_cache_mb: 0,
         network_poll_minutes: 0,
+        auto_levels_shadows: 10,
+        auto_levels_highlights: 10,
         // Written as an import starts.
         import: settings::ImportChoices::default(),
         // The state's, filled in by the caller.

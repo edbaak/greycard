@@ -57,6 +57,12 @@ pub struct Edit {
     /// The parametric and point curves on the encoded picture, after
     /// the tone curve.
     pub curves: Curves,
+    /// Global Levels, before the user curves.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::tonal_levels::Levels::is_default"
+    )]
+    pub tonal_levels: crate::tonal_levels::Levels,
     /// The color mixer, by hue band, on the scene after exposure.
     pub mixer: Mixer,
     /// Global vibrance and saturation, in the same pass as the mixer.
@@ -742,6 +748,7 @@ impl Default for Edit {
             sharpen: Sharpen::default(),
             output_sharpen: OutputSharpen::default(),
             curves: Curves::default(),
+            tonal_levels: crate::tonal_levels::Levels::default(),
             mixer: Mixer::default(),
             color: Color::default(),
             bw: BlackWhite::default(),

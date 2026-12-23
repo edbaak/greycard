@@ -109,6 +109,23 @@ pub fn draw(scope: Scope, bins: &[u32]) -> slint::Image {
     draw_with_zoom(scope, bins, 1.0)
 }
 
+pub fn draw_levels(channel: &str, bins: &[u32]) -> slint::Image {
+    let selected = match channel {
+        "RGB" => return draw(Scope::Rgb, bins),
+        "Red" => 0,
+        "Green" => 1,
+        "Blue" => 2,
+        _ => panic!("unknown Levels channel: {channel}"),
+    };
+    let mut filtered = bins.to_vec();
+    for c in 0..3 {
+        if c != selected {
+            filtered[c * LEVELS..(c + 1) * LEVELS].fill(0);
+        }
+    }
+    draw(Scope::Rgb, &filtered)
+}
+
 /// [`draw`], with a radial `zoom` (`1.0` or `2.0`) for the vectorscope.
 pub fn draw_with_zoom(scope: Scope, bins: &[u32], zoom: f32) -> slint::Image {
     let (w, h) = scope.size();
@@ -334,6 +351,18 @@ mod tests {
         assert!(at(200, 79).b > 0xc0 && at(200, 79).r < 0x40);
         assert!(at(200, 10).b < 0x20, "blue does not reach the top");
         assert!(at(100, 79).r < 0x20 && at(100, 79).g < 0x20);
+    }
+
+    #[test]
+    fn levels_histogram_shows_only_the_selected_channel() {
+        let mut bins = vec![0u32; HIST];
+        bins[20] = 1000;
+        bins[2 * LEVELS + 200] = 500;
+        let (px, w, h) = pixels(&draw_levels("Blue", &bins));
+        let red_column = px[(h - 1) * w + 20];
+        let blue_column = px[(h - 1) * w + 200];
+        assert_eq!(red_column.r, GROUND);
+        assert!(blue_column.b > 0xc0 && blue_column.r < 0x40);
     }
 
     #[test]

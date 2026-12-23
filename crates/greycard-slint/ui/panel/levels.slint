@@ -1,0 +1,364 @@
+import { Section, Segmented, ValueField } from "../controls.slint";
+import { Theme } from "../theme.slint";
+import { SliderHold, Typing } from "../kit/globals.slint";
+
+component LevelNumber inherits ValueField {
+    in property <float> number;
+    in property <float> minimum;
+    in property <float> maximum: 1;
+    in property <float> scale: 255;
+    callback adjusted(float);
+    width: 52px;
+    height: Theme.control-height - 4px;
+    boxed: true;
+    shown: round(root.number * root.scale) + (root.scale == 100 ? "%" : "");
+    nudges: true;
+    nudged(way, big) => {
+        root.adjusted(clamp(root.number + way * (big ? 10 : 1) / root.scale, root.minimum, root.maximum));
+    }
+    committed(typed) => {
+        let entered = Typing.parse(typed, root.scale, root.minimum, root.maximum);
+        if (entered.ok) { root.adjusted(entered.value); }
+    }
+}
+
+component LevelMarker inherits Path {
+    in property <brush> color;
+    in property <bool> points-down;
+    width: 14px;
+    height: 12px;
+    viewbox-width: 14;
+    viewbox-height: 12;
+    commands: root.points-down ? "M 1 1 L 13 1 L 7 11 Z" : "M 1 11 L 13 11 L 7 1 Z";
+    fill: root.color;
+    stroke: #b8b8b8;
+    stroke-width: 1px;
+}
+
+component LevelLine inherits Path {
+    in property <float> input;
+    in property <float> output;
+    in property <bool> selected;
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    viewbox-width: self.width / 1px;
+    viewbox-height: self.height / 1px;
+    stroke: root.selected ? #fb7e14 : #b8b8b8;
+    stroke-width: root.selected ? 1.5px : 1px;
+    MoveTo { x: root.output * root.width / 1px; y: 0; }
+    LineTo { x: root.input * root.width / 1px; y: root.height / 1px; }
+}
+
+component LevelsGraph inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <image> histogram;
+    in property <float> input-black;
+    in property <float> input-white;
+    in property <float> midpoint;
+    in property <float> output-black;
+    in property <float> output-white;
+    callback input-dragged(int, float);
+    callback output-dragged(int, float);
+    callback input-reset(int);
+    callback output-reset(int);
+    property <int> selected: -1;
+    property <bool> holding: false;
+    function release-hold() {
+        if (root.holding) {
+            root.holding = false;
+            if (SliderHold.held) {
+                SliderHold.held = false;
+                SliderHold.released();
+            }
+        }
+    }
+    height: 142px;
+    vertical-stretch: 0;
+    background: transparent;
+
+    graph := Rectangle {
+        x: 7px;
+        width: max(1px, root.width - 14px);
+        y: 18px;
+        height: 106px;
+        background: #141414;
+        Image {
+            width: 100%;
+            height: 100%;
+            source: root.histogram;
+            image-fit: fill;
+        }
+        LevelLine { input: root.input-black; output: root.output-black; selected: root.selected == 0; }
+        LevelLine {
+            input: root.input-black + root.midpoint * (root.input-white - root.input-black);
+            output: (root.output-black + root.output-white) / 2;
+            selected: root.selected == 1;
+        }
+        LevelLine { input: root.input-white; output: root.output-white; selected: root.selected == 2; }
+    }
+    output-row := Rectangle {
+        x: graph.x;
+        y: 0;
+        width: graph.width;
+        height: 18px;
+        background: transparent;
+        LevelMarker { x: root.output-black * parent.width - 7px; y: 3px; points-down: true; color: #242424; }
+        LevelMarker { x: root.output-white * parent.width - 7px; y: 3px; points-down: true; color: #eeeeee; }
+    }
+    input-row := Rectangle {
+        x: graph.x;
+        y: graph.y + graph.height;
+        width: graph.width;
+        height: 18px;
+        background: transparent;
+        LevelMarker { x: root.input-black * parent.width - 7px; y: 2px; color: #242424; }
+        LevelMarker { x: (root.input-black + root.midpoint * (root.input-white - root.input-black)) * parent.width - 7px; y: 2px; color: #888888; }
+        LevelMarker { x: root.input-white * parent.width - 7px; y: 2px; color: #eeeeee; }
+    }
+    output-touch := TouchArea {
+        enabled: root.enabled;
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: output-row.height;
+        mouse-cursor: MouseCursor.ew-resize;
+        property <int> active: -1;
+        property <int> picked: -1;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.cancel) {
+                root.release-hold();
+                self.active = -1;
+            } else if (e.button == PointerEventButton.left) {
+                if (e.kind == PointerEventKind.down) {
+                    root.holding = true;
+                    SliderHold.held = true;
+                    Typing.close-all();
+                    let v = clamp((self.mouse-x - graph.x) / graph.width, 0, 1);
+                    if (root.output-black == root.output-white) {
+                        self.active = 2;
+                        let delta = self.mouse-x - graph.x - root.output-black * graph.width;
+                        self.picked = delta < -2px ? 0 : delta > 2px ? 1
+                            : root.selected == 2 ? 1 : 0;
+                        root.selected = self.picked == 0 ? 0 : 2;
+                    } else {
+                        self.active = abs(v - root.output-black) <= abs(v - root.output-white) ? 0 : 1;
+                        self.picked = self.active;
+                        root.selected = self.active == 0 ? 0 : 2;
+                        root.output-dragged(self.active, v);
+                    }
+                } else if (e.kind == PointerEventKind.up) {
+                    root.release-hold();
+                    self.active = -1;
+                }
+            }
+        }
+        moved => {
+            if (self.pressed && self.active >= 0) {
+                let v = clamp((self.mouse-x - graph.x) / graph.width, 0, 1);
+                if (self.active == 2 && v != root.output-black) {
+                    self.active = v < root.output-black ? 0 : 1;
+                    self.picked = self.active;
+                    root.selected = self.active == 0 ? 0 : 2;
+                }
+                if (self.active != 2) { root.output-dragged(self.active, v); }
+            }
+        }
+        double-clicked => {
+            if (self.picked >= 0) { root.output-reset(self.picked); }
+        }
+    }
+    input-touch := TouchArea {
+        enabled: root.enabled;
+        x: 0;
+        y: input-row.y;
+        width: root.width;
+        height: input-row.height;
+        mouse-cursor: MouseCursor.ew-resize;
+        property <int> active: -1;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.cancel) {
+                root.release-hold();
+                self.active = -1;
+            } else if (e.button == PointerEventButton.left) {
+                if (e.kind == PointerEventKind.down) {
+                    root.holding = true;
+                    SliderHold.held = true;
+                    Typing.close-all();
+                    let v = clamp((self.mouse-x - graph.x) / graph.width, 0, 1);
+                    let middle = root.input-black + root.midpoint * (root.input-white - root.input-black);
+                    self.active = abs(v - root.input-black) <= abs(v - middle) && abs(v - root.input-black) <= abs(v - root.input-white) ? 0
+                        : abs(v - middle) <= abs(v - root.input-white) ? 1 : 2;
+                    root.selected = self.active;
+                    root.input-dragged(self.active, v);
+                } else if (e.kind == PointerEventKind.up) {
+                    root.release-hold();
+                    self.active = -1;
+                }
+            }
+        }
+        moved => {
+            if (self.pressed && self.active >= 0) {
+                root.input-dragged(self.active, clamp((self.mouse-x - graph.x) / graph.width, 0, 1));
+            }
+        }
+        double-clicked => {
+            if (root.selected >= 0) { root.input-reset(root.selected); }
+        }
+    }
+}
+
+export component LevelsSection inherits Section {
+    in property <image> histogram;
+    in-out property <bool> levels-enabled: true;
+    in property <string> channel: "RGB";
+    callback channel-selected(string);
+    in-out property <float> input-black;
+    in-out property <float> input-white;
+    in-out property <float> midpoint;
+    in-out property <float> output-black;
+    in-out property <float> output-white;
+    in-out property <bool> collapsed-levels;
+    callback view-changed();
+    callback auto-levels();
+    // Just above the curve spline's minimum gap, for floating-point rounding.
+    property <float> input-gap: 0.0101;
+
+    title: @tr("LEVELS");
+    collapsed <=> root.collapsed-levels;
+    switchable: true;
+    on <=> root.levels-enabled;
+    switched => { root.view-changed(); }
+    action: @tr("Auto");
+    action-button: true;
+    action-enabled: root.levels-enabled;
+    action-clicked => { root.auto-levels(); }
+
+    HorizontalLayout {
+        alignment: space-between;
+        spacing: 3px;
+        output-black-field := LevelNumber {
+            width: 48px;
+            enabled: root.levels-enabled;
+            label: @tr("Output black");
+            number: root.output-black;
+            maximum: root.output-white;
+            adjusted(v) => { root.output-black = v; root.view-changed(); }
+            tabbed(way) => {
+                self.finish();
+                if (way > 0) { output-white-field.edit(); }
+            }
+        }
+        channels := Segmented {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            preferred-width: 144px;
+            tab-stop: false;
+            name: @tr("Channel");
+            options: ["RGB", "Red", "Green", "Blue"];
+            labels: ["RGB", @tr("Red"), @tr("Green"), @tr("Blue")];
+            padded: false;
+            bordered: false;
+            background: transparent;
+            option-height: Theme.control-height-sm;
+            picks: false;
+            current: root.channel;
+            selected(value) => { root.channel-selected(value); }
+        }
+        output-white-field := LevelNumber {
+            width: 48px;
+            enabled: root.levels-enabled;
+            label: @tr("Output white");
+            number: root.output-white;
+            minimum: root.output-black;
+            adjusted(v) => { root.output-white = v; root.view-changed(); }
+            tabbed(way) => {
+                self.finish();
+                if (way < 0) { output-black-field.edit(); } else { input-black-field.edit(); }
+            }
+        }
+    }
+    levels-graph := LevelsGraph {
+        enabled: root.levels-enabled;
+        histogram: root.histogram;
+        input-black: root.input-black;
+        input-white: root.input-white;
+        midpoint: root.midpoint;
+        output-black: root.output-black;
+        output-white: root.output-white;
+        input-dragged(handle, v) => {
+            root.clear-action-focus();
+            if (handle == 0) {
+                root.input-black = min(v, max(0, root.input-white - root.input-gap));
+            } else if (handle == 1) {
+                root.midpoint = clamp((v - root.input-black) / (root.input-white - root.input-black), 0.1, 0.9);
+            } else {
+                root.input-white = max(v, min(1, root.input-black + root.input-gap));
+            }
+            root.view-changed();
+        }
+        output-dragged(handle, v) => {
+            root.clear-action-focus();
+            if (handle == 0) {
+                root.output-black = min(v, root.output-white);
+            } else {
+                root.output-white = max(v, root.output-black);
+            }
+            root.view-changed();
+        }
+        input-reset(handle) => {
+            root.clear-action-focus();
+            if (handle == 0) { root.input-black = 0; }
+            else if (handle == 1) { root.midpoint = 0.5; }
+            else { root.input-white = 1; }
+            root.view-changed();
+        }
+        output-reset(handle) => {
+            root.clear-action-focus();
+            if (handle == 0) { root.output-black = 0; }
+            else { root.output-white = 1; }
+            root.view-changed();
+        }
+    }
+    HorizontalLayout {
+        alignment: space-between;
+        input-black-field := LevelNumber {
+            enabled: root.levels-enabled;
+            label: @tr("Input black");
+            number: root.input-black;
+            maximum: max(0, root.input-white - root.input-gap);
+            adjusted(v) => { root.input-black = v; root.view-changed(); }
+            tabbed(way) => {
+                self.finish();
+                if (way < 0) { output-white-field.edit(); } else { midpoint-field.edit(); }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        midpoint-field := LevelNumber {
+            enabled: root.levels-enabled;
+            label: @tr("Midpoint");
+            number: root.midpoint;
+            minimum: 0.1;
+            maximum: 0.9;
+            scale: 100;
+            adjusted(v) => { root.midpoint = v; root.view-changed(); }
+            tabbed(way) => {
+                self.finish();
+                if (way < 0) { input-black-field.edit(); } else { input-white-field.edit(); }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        input-white-field := LevelNumber {
+            enabled: root.levels-enabled;
+            label: @tr("Input white");
+            number: root.input-white;
+            minimum: min(1, root.input-black + root.input-gap);
+            adjusted(v) => { root.input-white = v; root.view-changed(); }
+            tabbed(way) => {
+                self.finish();
+                if (way < 0) { midpoint-field.edit(); }
+            }
+        }
+    }
+}

@@ -211,6 +211,10 @@ pub(crate) struct Develop {
     /// taken, and the mask it was weighed by: drawn only behind a curve
     /// that reads there under that weighing (`curve::backdrop`).
     pub(crate) bins: Option<(greycard_viewport::render::Tap, Option<usize>, Vec<u32>)>,
+    /// Whether a Levels histogram is currently displayed.
+    pub(crate) levels_histogram_bins: Option<Vec<u32>>,
+    /// The frame and edit awaiting the one-shot Auto Levels histogram.
+    pub(crate) auto_levels_pending: Option<(usize, Edit, u16, u16)>,
     /// Which scope the panel shows.
     pub(crate) scope: scope::Scope,
     /// The pointer on the view, logical pixels, while it is there:

@@ -1096,6 +1096,8 @@ impl State {
                 gpu: None,
                 start_note: None,
                 bins: None,
+                levels_histogram_bins: None,
+                auto_levels_pending: None,
                 scope: scope::Scope::default(),
                 curve_drag: None,
                 hover: None,
