@@ -167,6 +167,51 @@ export component Viewport inherits Rectangle {
     /// at its edges, and still where it fits the view.
     callback wheel-pan(length, length);
     callback toggle-zoom(length, length);
+    /// Whether Alt and the wheel step the frames here: the Loupe,
+    /// Compare, and Develop (`frame-steps-here`).
+    in property <bool> alt-steps: false;
+    // A part of a click left from another view steps nothing here,
+    // nor does one left from the Loupe in Develop.
+    changed alt-steps => { root.step-acc = 0; }
+    changed culling => { root.step-acc = 0; }
+    /// Alt and a wheel's click over the picture: the previous frame
+    /// (true) or the next, with Shift added to the selection.
+    callback alt-step(bool, bool);
+    // The wheel's delta toward Alt's next frame, in px, and when the
+    // last of it came.
+    property <float> step-acc: 0;
+    property <duration> step-at: -1s;
+    // Alt and the wheel over the picture, or over the Original beside
+    // it, `held` with a button down there: true when it was ours.
+    // A frame a click: up the previous, down the next, as a list
+    // scrolls, so natural scrolling is not turned back as a value's is.
+    // A touchpad's small deltas add up to a click, and a turn starts
+    // over. One event steps one frame at most, so Shift adds each frame
+    // it passes, and the clicks past the first are dropped. A Mac sends
+    // Shift and the wheel sideways, so with Shift the larger delta
+    // counts. What is left of a click is forgotten after a pause, so a
+    // nudge long after a touchpad's swipe does not step. While the
+    // picture is dragged, with either button, the wheel steps nothing.
+    public function alt-wheel(e: PointerScrollEvent, held: bool) -> bool {
+        if (!e.modifiers.alt || !root.alt-steps) { return false; }
+        if (held || root.mid-down) {
+            root.step-acc = 0;
+            return true;
+        }
+        let d = e.modifiers.shift && abs(e.delta-x) > abs(e.delta-y) ? e.delta-x : e.delta-y;
+        let dy = d / 1px;
+        if (root.step-acc * dy < 0 || animation-tick() - root.step-at > 300ms) {
+            root.step-acc = 0;
+        }
+        root.step-at = animation-tick();
+        root.step-acc += dy;
+        if (abs(root.step-acc) >= 60) {
+            let back = root.step-acc > 0;
+            root.step-acc -= (back ? 60 : -60) * floor(abs(root.step-acc) / 60);
+            root.alt-step(back, e.modifiers.shift);
+        }
+        return true;
+    }
     /// A middle click on the picture: 200% there, or back to the zoom
     /// it came from.
     callback toggle-zoom-200(length, length);
@@ -327,6 +372,8 @@ export component Viewport inherits Rectangle {
     // each side on the picture, its start and end as fractions of the
     // side: top, bottom (left to right), left, right (top to bottom).
     in property <bool> crop-past-edge;
+    // What is past it is filled on the view, and has no mark.
+    in property <bool> corners-filled;
     in property <[bool]> crop-handles-out;
     in property <[float]> crop-sides-on;
     in property <length> crop-top;
@@ -422,6 +469,18 @@ export component Viewport inherits Rectangle {
     /// Set when such a drag panned, for Space's release: a tap still
     /// zooms, a hold that panned does not.
     in-out property <bool> hand-panned;
+    /// Space alone, the hand over the crop, the level, and a guide:
+    /// Shift there is the finer turn's.
+    in property <bool> hand-space;
+    /// A press of the crop's, the level's, or a guide's under way.
+    out property <bool> crop-dragging: root.crop-handle-down || (root.crop-mode && ta.held)
+        || (root.line-dragging && !root.bare && (root.level-mode || root.guide-mode != ""));
+    // The level's or a guide's stroke being drawn.
+    property <bool> line-dragging;
+    // The hand's area over those tools (`crop-hand`) has a left press,
+    // or a middle one: it stays up for the release, Space let go or not.
+    property <bool> crop-hand-down;
+    property <bool> crop-hand-mid;
     // A tool that acts on a press on the picture.
     property <bool> tool-held: root.placing != "" || root.picking != "" || root.retouch-mode != ""
         || root.crop-mode || root.level-mode || root.guide-mode != "" || root.crop-draw-armed;
@@ -923,6 +982,9 @@ export component Viewport inherits Rectangle {
                 }
                 return accept;
             }
+            // Alt and the wheel step the frames. Ctrl and a tool in
+            // hand keep the wheel.
+            if (root.alt-wheel(e, self.pressed)) { return accept; }
             // A mouse wheel's click is a single vertical delta of whole
             // clicks (Slint makes a line 60 px) and zooms a step.
             // Anything else, or with a sideways part, is a touchpad's,
@@ -1408,6 +1470,11 @@ export component Viewport inherits Rectangle {
             dropped => { root.crop-dropped(); }
             middle(e, x, y) => { root.middle-at(e, x, y); }
             double-clicked => { root.crop-done(); }
+            // The keys are the picture's here as outside the crop, so
+            // Space is heard with the crop filling the view.
+            changed has-hover => {
+                if (self.has-hover && !root.typing) { root.focus-keys(); }
+            }
         }
         if !root.crop-past-edge: Rectangle { x: cl; y: ct; width: cw; height: ch; border-width: 1px; border-color: #ffffffcc; }
         // Let past the edge, each side is solid where it lies on the
@@ -1574,7 +1641,7 @@ export component Viewport inherits Rectangle {
     // Out of crop mode, a frame let past the picture's edge: the
     // stretches of its edge the picture does not reach, in the
     // warning's red, just inside the frame.
-    if !root.crop-mode && root.crop-past-edge && !root.bare && root.crop-sides-on.length == 8: Rectangle {
+    if !root.crop-mode && root.crop-past-edge && !root.corners-filled && !root.bare && root.crop-sides-on.length == 8: Rectangle {
         property <length> cl: root.crop-left;
         property <length> ct: root.crop-top;
         property <length> cw: root.crop-width;
@@ -1878,9 +1945,13 @@ export component Viewport inherits Rectangle {
         property <length> y0;
         property <length> x1;
         property <length> y1;
-        property <bool> dragging: false;
+        property <bool> dragging <=> root.line-dragging;
+        init => { root.line-dragging = false; }
         level := TouchArea {
             mouse-cursor: root.mid-down ? MouseCursor.grabbing : MouseCursor.crosshair;
+            changed has-hover => {
+                if (self.has-hover && !root.typing) { root.focus-keys(); }
+            }
             pointer-event(e) => {
                 // The middle button's pan, as on the picture.
                 if ((e.button == PointerEventButton.middle && !self.pressed) || root.mid-down) {
@@ -1941,7 +2012,8 @@ export component Viewport inherits Rectangle {
         property <length> y0;
         property <length> x1;
         property <length> y1;
-        property <bool> dragging: false;
+        property <bool> dragging <=> root.line-dragging;
+        init => { root.line-dragging = false; }
         guide := TouchArea {
             mouse-cursor: root.mid-down ? MouseCursor.grabbing : MouseCursor.crosshair;
             changed has-hover => {
@@ -2029,6 +2101,42 @@ export component Viewport inherits Rectangle {
                 font-size: Theme.font-xs;
                 vertical-alignment: center;
             }
+        }
+    }
+    // The hand over the crop, its handles, Draw, the level, and a
+    // guide: over them all while Space is held, so a left drag pans
+    // from anywhere and none of them hears it. A drag of theirs under
+    // way keeps the pointer until its release.
+    if root.crop-hand-down || root.crop-hand-mid || (root.hand-space && !root.placeholder
+            && (root.crop-mode || root.level-mode || root.guide-mode != "")): crop-hand := CropHandle {
+        property <length> last-x;
+        property <length> last-y;
+        property <bool> moved-off;
+        property <bool> on-canvas;
+        width: 100%;
+        height: 100%;
+        cursor: root.crop-hand-down ? MouseCursor.grabbing : MouseCursor.grab;
+        // The keys stay where they are, a slider's of the tab too.
+        grabbed(_) => {
+            root.crop-hand-down = true;
+            self.last-x = 0;
+            self.last-y = 0;
+            self.moved-off = false;
+            self.on-canvas = !root.picture-at(self.mouse-x, self.mouse-y);
+        }
+        dragged(_, dx, dy) => {
+            if (abs(dx) > 4px || abs(dy) > 4px) { self.moved-off = true; }
+            if (self.moved-off && !self.on-canvas) {
+                root.pan(dx - self.last-x, dy - self.last-y);
+                root.hand-panned = true;
+            }
+            self.last-x = dx;
+            self.last-y = dy;
+        }
+        dropped => { root.crop-hand-down = false; }
+        middle(e, x, y) => {
+            root.middle-at(e, x, y);
+            root.crop-hand-mid = root.mid-down;
         }
     }
     // Status, bottom left, on a soft plate; a bar runs while

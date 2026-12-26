@@ -1263,7 +1263,7 @@ pub(crate) fn heard_over(st: &mut State, app: &App, offline: &HashSet<PathBuf>) 
 /// show the old look until the first save joined them. The copy's (the
 /// window's) is brought home through the frame's queue, once a return
 /// (`Followed::homed`); the frame goes on following.
-fn bring_home_followed(st: &mut State, offline: &HashSet<PathBuf>) {
+pub(crate) fn bring_home_followed(st: &mut State, offline: &HashSet<PathBuf>) {
     if !st.window.write_sidecars {
         return;
     }
@@ -1613,6 +1613,8 @@ fn settle_held(
                     tracing::warn!("{}: sidecar not taken here: {e}", file_name(frame));
                 }
             }
+            // The XMP here is as it was, whatever theirs is.
+            theirs.xmp_met_as(&st.sidecars[c]);
             crate::rows::held_start(&st, c, &mut theirs);
             st.sidecars[c] = theirs;
             if moved_here {
@@ -1659,11 +1661,12 @@ fn settle_held(
                 "{}: a join of a copy changed since its save",
                 file_name(frame)
             );
-            // The join knows the local file as the window did, so its
-            // save below still asks whether another writer saved that
-            // file since.
+            // The join knows the local file and the XMP as the window
+            // did, so its save below still asks whether another writer
+            // saved either since.
             let mut joined = join(&st.sidecars[c], &theirs);
             joined.on_disk = st.sidecars[c].on_disk.clone();
+            joined.xmp_met_as(&st.sidecars[c]);
             crate::rows::held_start(&st, c, &mut joined);
             st.sidecars[c] = joined;
             // A version the join took out (deleted on the other copy

@@ -1064,7 +1064,8 @@ export component GridSheet inherits Rectangle {
                         }
                     }
                     cell-flag := CellFlag {
-                        visible: !root.lightbox && (cell.flags-fit || !cell.live);
+                        visible: !root.lightbox;
+                        shown: cell.flags-fit || !cell.live;
                         x: cell-stack.x - self.width - (t.stack > 1 ? CellFit.stack-gap : 0px);
                         y: cell.bot-y + (cell.bot-rail - self.height) / 2;
                         flag: t.flag;

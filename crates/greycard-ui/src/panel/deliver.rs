@@ -220,12 +220,12 @@ pub(crate) fn read_sheet(app: &App) -> Sheet {
 }
 
 /// Whether Embed profile stands down: the file the sheet writes is not
-/// sRGB, so its profile goes in whatever the switch says. Read from
+/// sRGB, or is a JPEG XL, so its color goes in whatever the switch says. Read from
 /// the sheet's own settings, as the export reads them, so a space this
 /// build does not know (taken as sRGB) leaves the switch free.
 pub(crate) fn show_embed(app: &App) {
     let settings = read_sheet(app).settings();
-    app.set_export_embed_forced(settings.file_space() != greycard_render::export::Space::Srgb);
+    app.set_export_embed_forced(settings.forces_profile());
 }
 
 /// Put a sheet's choices on the panel.
@@ -832,6 +832,7 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             show_looks_again(&st, app);
             app.set_shot_camera(shot.camera.as_str().into());
             app.set_shot_exposure(shot.exposure.as_str().into());
+            crate::panel::cull::show_style(&st, app);
             // The camera's time from the decode, for a frame the index
             // does not hold (a folder outside the roots).
             if let (Some(taken), Some(c)) = (taken, st.current) {
@@ -1042,6 +1043,12 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             // What the edit went without: the only words a develop's
             // landing has of its own for the status line.
             let mut without: Vec<String> = Vec::new();
+            // The learned denoiser answered the develop: ran, read back
+            // from the disk cache, or kept from the develop before.
+            let denoised = matches!(
+                learned,
+                LearnedReport::Ran { .. } | LearnedReport::Cached { .. } | LearnedReport::Kept
+            );
             // The learned denoiser or a fill failed where the AI
             // features are off until the CPU-only runtime is fetched
             // (their models are not even asked for there): the runtime
@@ -1374,6 +1381,14 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             if !original && !settles {
                 crate::panel::mask::failed_ask_again(&mut st);
             }
+            // The learned denoiser answered where this machine's NPU
+            // would run it but Intel's provider for it is not here:
+            // offered, its license first, once the develop is at rest
+            // and no other offer has the screen; one another sheet held
+            // off comes at the next such develop. Never fetched unasked.
+            if denoised && !original && !settles {
+                crate::panel::assets::offer_npu_once(&mut st, app);
+            }
             st.develop.pending = Some(Landed {
                 image,
                 kind,
@@ -1584,9 +1599,6 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             // A Part asking which person it is of here: the picking,
             // with the people outlined; settled, it asks no more. An
             // ask made on a picture no longer open is that picture's.
-            // A part made, though with a word on the status line (a
-            // Whole person that kept SAM's edge): shown as any other.
-            let settled = matches!(shape, Shape::Part { .. }) && part.is_none();
             match part {
                 Some(crate::ai::Unresolved::Ask(ask))
                     if file
@@ -1601,33 +1613,9 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 }
             }
             let name = shape.name().to_lowercase();
-            // A subject found is shown, so the find can be judged —
-            // unless its shape was switched off while the model ran,
-            // when showing a mask it is no longer part of would be a
-            // surprise.
-            let live = st
-                .develop
-                .edit
-                .adjustments
-                .iter()
-                .find(|a| a.id == key.0)
-                .and_then(|a| a.mask.components.get(key.1))
-                .is_some_and(|c| c.enabled);
-            if live
-                && asked
-                && matches!(
-                    shape,
-                    Shape::Subject {}
-                        | Shape::Background {}
-                        | Shape::Sky { .. }
-                        | Shape::Landscape { .. }
-                        | Shape::Part { .. }
-                )
-                && provider.is_some()
-                && (note.is_none() || settled)
-            {
-                app.set_show_mask(true);
-            }
+            // The find's red is up already where its mask has no edit
+            // (`mask::shape_landed`, at the ask). Show mask turned off
+            // since, by a slider or by hand, stays off as it lands.
             st.develop.learned.insert(key, (shape, raster));
             // A sky the gate did not find is said every time, cached or
             // not: the empty mask is the answer, not a failure.
@@ -1683,6 +1671,13 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             }
         }
         Outcome::MaskPicture { picture: None, .. } => {}
+        Outcome::Edges {
+            generation,
+            reach,
+            edges,
+        } => {
+            crate::panel::corners::landed(&mut state.borrow_mut(), app, generation, reach, edges);
+        }
         Outcome::People { file, people } => {
             let changed =
                 crate::panel::parts::people_found(&mut state.borrow_mut(), app, file, people);
@@ -1878,6 +1873,9 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             // A denoiser the edit is waiting for, or the fill model
             // with a fill to make: develop again with it.
             develop_for(&mut st, app, |m| m.id == model.id);
+            if model.id == greycard_ai::FILL.id {
+                crate::panel::corners::model_landed(&mut st, app);
+            }
             // A fetch of every model goes on to the next.
             crate::panel::models::landed(&mut st, app, model.id, None);
             app.window().request_redraw();
@@ -1887,14 +1885,21 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             st.sheets.fetching = false;
             st.sheets.fetch_failed.retain(|id| *id != runtime.id);
             let short = runtime.name.split(',').next().unwrap_or(runtime.name);
-            app.set_status(
-                tr!(
-                    "{name} is ready: the AI features run on the CPU, slower",
-                    name = short
-                )
-                .into(),
-            );
-            runtime_arrived(&mut st, app);
+            if greycard_ai::registry::runtime(runtime.id).is_some() {
+                app.set_status(
+                    tr!(
+                        "{name} is ready: the AI features run on the CPU, slower",
+                        name = short
+                    )
+                    .into(),
+                );
+                runtime_arrived(&mut st, app);
+            } else {
+                // Intel's provider for the NPU: the learned denoiser is
+                // loaded on it at its next develop, and nothing waited.
+                // Said as a model's arrival is, a finished action's word.
+                crate::panel::plate::say_done(&mut st, app, tr!("{name} is ready", name = short));
+            }
             // What runs here is asked again; a fetch of every model goes on.
             crate::panel::models::runtime_landed(&mut st, app, runtime.id, None);
             app.window().request_redraw();
@@ -1916,8 +1921,11 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 crate::panel::landscape::resume(&mut st, app);
             }
             // A fetch of every model says it on the line and goes on,
-            // or, the runtime it waited on failing, lets its models go.
-            if greycard_ai::registry::runtime(id).is_some() {
+            // or, the runtime it waited on failing, lets its models go;
+            // Intel's provider for the NPU failing lets none go.
+            if greycard_ai::registry::runtime(id).is_some()
+                || st.sheets.models.runtime_coming.is_some_and(|r| r.id == id)
+            {
                 crate::panel::models::runtime_landed(&mut st, app, id, Some(&message));
             } else {
                 crate::panel::models::landed(&mut st, app, id, Some(&message));
@@ -1957,6 +1965,9 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             if let Some(worker) = WORKER.with(|w| w.borrow().clone()) {
                 crate::edited::kept(&mut st, &worker, &frame);
             }
+        }
+        Outcome::MasksWaiting { frames, held } => {
+            crate::jobs::masks_waiting(&mut state.borrow_mut(), app, frames, held);
         }
         Outcome::Making(making) => {
             let mut st = state.borrow_mut();
@@ -2494,13 +2505,14 @@ fn sidecar_beside(st: &State, source: &Path) -> greycard_edit::Sidecar {
         );
     }
     match st.window.sidecars() {
-        Some(_) if offline.is_none() => read_words(source, fresh, inside),
+        Some(_) if offline.is_none() => read_words(source, &fresh, inside),
         _ => {
             let knows = greycard_library::held::Knows {
                 lift: Lift::Left,
                 stars: CameraStars::Given(Box::new(inside)),
+                owed: false,
             };
-            greycard_library::held::from_disk_knowing(source, None, fresh, |_, _| None, knows)
+            greycard_library::held::from_disk_knowing(source, None, &fresh, |_, _| None, knows)
                 .sidecar
         }
     }
@@ -2659,14 +2671,16 @@ fn shot_of(
 }
 
 /// What the Name `pattern` needs of each of `sources`, in order: its
-/// shot when the pattern [`export_name::wants_shot`], and its capture
-/// time's shift when it [`export_name::wants_date`]. Nothing is looked
-/// up for a pattern without a date token or `{camera}`.
+/// shot when the pattern [`export_name::wants_shot`], its capture
+/// time's shift when it [`export_name::wants_date`], and its title when
+/// it [`export_name::wants_title`]. Nothing is looked up for a pattern
+/// without a date token, `{camera}`, or `{title}`.
 fn name_frames(st: &State, sources: &[&Path], pattern: &str) -> Vec<export_name::Frame> {
     let (shots, date) = (
         export_name::wants_shot(pattern),
         export_name::wants_date(pattern),
     );
+    let titles = export_name::wants_title(pattern);
     let files: HashMap<&Path, usize> = if shots {
         st.files
             .iter()
@@ -2686,7 +2700,12 @@ fn name_frames(st: &State, sources: &[&Path], pattern: &str) -> Vec<export_name:
                 _ if date => time_shift_of(st, source),
                 _ => 0,
             };
-            (source.to_path_buf(), shot, shift)
+            let title = if titles {
+                frame_sidecar(st, source).meta.title.clone()
+            } else {
+                String::new()
+            };
+            (source.to_path_buf(), shot, shift, title)
         })
         .collect()
 }
@@ -2714,7 +2733,7 @@ pub(crate) fn start_set(
     set: Pending,
     on_exists: export::OnExists,
 ) -> Option<Arc<queue::Set>> {
-    start_set_beside(st, app, set, on_exists, Vec::new())
+    start_set_answered(st, app, set, on_exists, Vec::new(), Vec::new())
 }
 
 /// [`queue::ours`] of the frame of `source` and `version` for `out`.
@@ -2728,14 +2747,29 @@ fn frame_ours(
     queue::ours(&frame_sidecar(st, source), version, out)
 }
 
+/// What [`queue::named_as`] asks of the frame of `source` and `version`.
+fn known<'a>(
+    st: &'a State,
+    source: &Path,
+    version: Option<&queue::Version>,
+) -> Option<queue::Known<'a>> {
+    Some(queue::Known {
+        sidecar: frame_sidecar(st, source),
+        version: version.map(|v| v.id.clone()),
+        read: reads_position(st, source),
+    })
+}
+
 /// [`start_set`], the files `beside` names written beside what is
-/// there ([`queue::Set::beside`]).
-fn start_set_beside(
+/// there ([`queue::Set::beside`]) and those `over` names over it
+/// ([`queue::Set::over`]).
+fn start_set_answered(
     st: &mut State,
     app: &App,
     set: Pending,
     on_exists: export::OnExists,
     beside: Vec<PathBuf>,
+    over: Vec<PathBuf>,
 ) -> Option<Arc<queue::Set>> {
     let Pending {
         frames,
@@ -2767,8 +2801,9 @@ fn start_set_beside(
         &stems,
         folder.as_deref(),
         sub.as_deref(),
-        settings.format,
+        &settings,
         on_exists,
+        &|i| known(st, &frames[i].0, frames[i].4.as_ref()),
     );
     let frames: Vec<queue::Frame> = frames
         .into_iter()
@@ -2778,12 +2813,13 @@ fn start_set_beside(
                 // Read once: a frame the window never read is read
                 // from disk here.
                 let sidecar = frame_sidecar(st, &source);
-                let ours = (on_exists == export::OnExists::OverwriteIfChanged)
-                    .then(|| {
-                        let version = version.as_ref().map(|v| v.id.as_str());
-                        queue::ours(&sidecar, version, &out)
-                    })
-                    .flatten();
+                let (ours, ours_beside) = queue::claims(
+                    &sidecar,
+                    version.as_ref().map(|v| v.id.as_str()),
+                    &out,
+                    moved_from.as_deref(),
+                    on_exists,
+                );
                 queue::Frame {
                     time_shift: match st.file_by_path(&source) {
                         Some(f) => st.sidecars[f].meta.time_shift,
@@ -2797,6 +2833,7 @@ fn start_set_beside(
                     turn,
                     seed_blend,
                     ours,
+                    ours_beside,
                     out,
                     moved_from,
                 }
@@ -2807,7 +2844,8 @@ fn start_set_beside(
         queue::Set::new(frames.len(), folder, settings, on_exists)
             .with_preset(preset)
             .with_sub(sub)
-            .with_beside(beside),
+            .with_beside(beside)
+            .with_over(over),
     );
     tracing::info!(
         "exporting {} {}: {}",
@@ -2864,8 +2902,8 @@ pub(crate) struct Pending {
 
 /// `start_set`, unless the policy is Overwrite and some of the files
 /// the set would write are there, or the policy is OverwriteIfChanged
-/// and some of those are not the frame's own, as its newest record for
-/// the file says it wrote it ([`queue::ours`]): then the overwrite
+/// and some of those are not the frame's own, as its records of the
+/// file's name say it wrote it ([`queue::ours`]): then the overwrite
 /// sheet names every one of them and the set waits for its answer. A
 /// file the record says is ours is hashed on the worker before it is
 /// passed over or written over, and one that hashes otherwise is
@@ -2884,8 +2922,9 @@ fn start_or_ask(st: &mut State, app: &App, set: Pending, on_exists: export::OnEx
             &set.stems,
             set.folder.as_deref(),
             set.sub.as_deref(),
-            set.settings.format,
+            &set.settings,
             on_exists,
+            &|i| known(st, &set.frames[i].0, set.frames[i].4.as_ref()),
         );
         let there: Vec<PathBuf> = set
             .frames
@@ -2933,6 +2972,8 @@ fn start_or_ask(st: &mut State, app: &App, set: Pending, on_exists: export::OnEx
 /// since goes beside too. Under Overwrite if changed only the files the
 /// sheet named go beside; the rest are the frames' own, and keep the
 /// policy, so one stranger among a set does not double the set.
+/// Overwrite likewise goes over only the files the sheet named: one put
+/// there since is written beside.
 fn overwrite_answered(st: &mut State, app: &App, answer: i32) {
     app.set_overwrite_open(false);
     let there = std::mem::take(&mut st.work.export_pending_there);
@@ -2940,10 +2981,10 @@ fn overwrite_answered(st: &mut State, app: &App, answer: i32) {
         return;
     };
     let policy = st.work.export_pending_policy;
-    let (on_exists, beside) = match answer {
-        1 if policy == export::OnExists::OverwriteIfChanged => (policy, there),
-        1 => (export::OnExists::Increment, Vec::new()),
-        2 => (policy, Vec::new()),
+    let (on_exists, beside, over) = match answer {
+        1 if policy == export::OnExists::OverwriteIfChanged => (policy, there, Vec::new()),
+        1 => (export::OnExists::Increment, Vec::new(), Vec::new()),
+        2 => (policy, Vec::new(), there),
         _ => {
             st.work.export_choosing = false;
             crate::panel::plate::say_done(st, app, tr!("export canceled"));
@@ -2953,7 +2994,7 @@ fn overwrite_answered(st: &mut State, app: &App, answer: i32) {
     if let Some(name) = &p.preset {
         remember_recent_preset(st, name);
     }
-    start_set_beside(st, app, p, on_exists, beside);
+    start_set_answered(st, app, p, on_exists, beside, over);
 }
 
 /// The Subfolder field as the export reads it: the line under the
@@ -2987,9 +3028,17 @@ pub(crate) fn folder_line(st: &State, typed: &str, room: usize) -> String {
 
 /// The sheet's line under Name: the file the set's first frame is
 /// written as under `pattern`, in the subfolder `typed` or the folder
-/// the Folder row shows, in the format `format` names. The name asked
-/// for, before the policy looks at what is there. Empty with no frame.
-pub(crate) fn name_example(st: &State, pattern: &str, typed: &str, format: &str) -> String {
+/// the Folder row shows, in the format `format` names and under the
+/// Metadata `metadata` names. The name asked for, before the policy looks
+/// at what is there, but for a camera's file in the frame's own folder,
+/// which moves it on whatever the policy. Empty with no frame.
+pub(crate) fn name_example(
+    st: &State,
+    pattern: &str,
+    typed: &str,
+    format: &str,
+    metadata: &str,
+) -> String {
     let chosen = chosen_frames(st);
     let Some(c) = chosen.first().copied().or(st.current) else {
         return String::new();
@@ -2997,13 +3046,14 @@ pub(crate) fn name_example(st: &State, pattern: &str, typed: &str, format: &str)
     let Some(source) = st.path_at(c) else {
         return String::new();
     };
-    let (_, shot, shift) = name_frames(st, &[source.as_path()], pattern).remove(0);
+    let (_, shot, shift, title) = name_frames(st, &[source.as_path()], pattern).remove(0);
     // A pattern that names no file: the frame's own name.
     let stems: Vec<String> = export_name::stem(
         pattern,
         source,
         shot.as_ref(),
         shift,
+        &title,
         1,
         chosen.len().max(1),
     )
@@ -3011,6 +3061,7 @@ pub(crate) fn name_example(st: &State, pattern: &str, typed: &str, format: &str)
     .collect();
     let sheet = Sheet {
         format: format.into(),
+        metadata: metadata.into(),
         subfolder: typed.into(),
         ..Sheet::default()
     };
@@ -3021,14 +3072,15 @@ pub(crate) fn name_example(st: &State, pattern: &str, typed: &str, format: &str)
         (None, Some(s)) => source.parent().unwrap_or(Path::new("")).join(s),
         (None, None) => source.parent().unwrap_or(Path::new("")).to_path_buf(),
     };
-    let version = frame_version(st, c).map(|v| v.name);
+    let version = frame_version(st, c);
     queue::named_as(
-        &[(source.clone(), version)],
+        &[(source.clone(), version.as_ref().map(|v| v.name.clone()))],
         &stems,
         folder.as_deref(),
         sub.as_deref(),
-        sheet.settings().format,
+        &sheet.settings(),
         export::OnExists::Overwrite,
+        &|_| known(st, source, version.as_ref()),
     )
     .first()
     .map(|(path, _)| {
@@ -3335,12 +3387,12 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
     {
         let state = state.clone();
         app.on_export_name_example(
-            move |pattern, typed, format, _name, _index, _count, _turn| {
+            move |pattern, typed, format, metadata, _name, _index, _count, _turn| {
                 // As the Folder row: nothing while the state is lent out.
                 let Ok(st) = state.try_borrow() else {
                     return slint::SharedString::default();
                 };
-                name_example(&st, &pattern, &typed, &format).into()
+                name_example(&st, &pattern, &typed, &format, &metadata).into()
             },
         );
         app.on_export_name_refused(|pattern| export_name::refused(&pattern));

@@ -68,15 +68,21 @@ const GROUP: u32 = 16;
 /// halvings.
 const MAX_AXIS_POINTS: usize = 1 << 16;
 
-/// The bytes a pixel a print holds on the card at its peak, its input
-/// and output pictures with the planes it makes: 24 for the two
-/// pictures, nine full-frame planes (36), and the coarse grids' planes
-/// beside them, whose share of the frame changes with how the cells
-/// round against it. Measured over frames of 900 to 6000 wide: 60 to
-/// 79.4 in all (the most at 3500 by 2333), so 96 leaves a fifth over
-/// the worst seen. Held by `a_print_holds_no_more_than_it_asks_room_for`
-/// and by `print_timing` at 24 MP.
-const PEAK_BYTES_A_PIXEL: u64 = 96;
+/// The full-frame planes a print's busiest stage has in use at once,
+/// the couplers' spread: the log exposure, the correction, and a
+/// blur's sum, answer, and scratch. Planes given back are kept for the
+/// next to ask while all of a run's stay within so many
+/// ([`Run::plane`]).
+const PLANES: u64 = 9;
+
+/// The bytes a pixel a print holds on the card at its peak: nine
+/// full-frame planes ([`PLANES`], 36). Its input picture (12) goes once
+/// it is exposed, with three planes made, and its output (12) is made
+/// with three left, so neither is there beside the nine. Asked with a
+/// third over, for a driver that is slow to take back what is let go.
+/// Held by `a_print_holds_no_more_than_it_asks_room_for` and by
+/// `print_timing` at 24 MP.
+const PEAK_BYTES_A_PIXEL: u64 = 48;
 
 /// The uniform slots a submission holds before it is sent early.
 const SLOTS: u64 = 512;
@@ -310,6 +316,8 @@ struct Halation {
 struct Layer {
     q: [f32; 4],
     key: u32,
+    /// A draw's swing from its mean, one the film's own.
+    swing: f32,
 }
 
 struct Grain {
@@ -327,6 +335,8 @@ struct Grain {
     micro: Option<([u32; 3], f32, f32, Kernel)>,
     density_min: [f32; 3],
     last: Kernel,
+    /// The grained density's share of the film's.
+    share: f32,
 }
 
 struct Glare {
@@ -391,6 +401,23 @@ pub enum FilmStage {
     Grain,
     /// `Film::scan` on `Path::Folded`, on its density.
     Scan,
+}
+
+/// The seconds a megapixel a device's last whole print took, its bits;
+/// zero while none is known ([`Context::film_seconds_per_megapixel`]).
+/// Its clones are one rate.
+#[doc(hidden)]
+#[derive(Clone, Default)]
+pub struct FilmRate(std::sync::Arc<std::sync::atomic::AtomicU64>);
+
+impl FilmRate {
+    /// [`Context::note_film_seconds_per_megapixel`].
+    pub fn note(&self, seconds: f64) {
+        if seconds.is_finite() && seconds > 0.0 {
+            self.0
+                .store(seconds.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
 }
 
 impl Context {
@@ -479,6 +506,7 @@ impl Context {
                                 plans.seed,
                                 stream::GRAIN + 3 * g.stream_channel(c) + sl as u32,
                             ),
+                            swing: l.swing as f32,
                         }
                     })
                 });
@@ -507,6 +535,7 @@ impl Context {
                     micro,
                     density_min: g.density_min.map(|v| v as f32),
                     last: Kernel::of(&g.last, &mut data),
+                    share: g.share,
                 })
             }
         };
@@ -557,30 +586,37 @@ impl Context {
     }
 
     /// The bytes a print of a `width` by `height` picture holds on the
-    /// card at its peak: its input and output pictures (twelve bytes a
-    /// pixel each) and the planes its run makes, which its pool keeps to
-    /// the end ([`PEAK_BYTES_A_PIXEL`]). What a caller asks the card's
-    /// free memory for before it prints.
+    /// card at its peak, its pictures and its planes, with room over
+    /// ([`PEAK_BYTES_A_PIXEL`]). What a caller asks the card's free
+    /// memory for before it prints.
     pub fn film_print_bytes(width: usize, height: usize) -> u64 {
         PEAK_BYTES_A_PIXEL * width as u64 * height as u64
     }
 
     /// The film's whole print of a picture already on the GPU, linear in
     /// the model's input space: [`Film::render`] on the folded path, the
-    /// output a new [`Image`] in full floats.
-    pub fn film_print(&self, image: &Image, passes: &FilmPasses) -> Result<Image> {
+    /// output a new [`Image`] in full floats. The picture is taken, and
+    /// let go once the film is exposed to it.
+    pub fn film_print(&self, image: Image, passes: &FilmPasses) -> Result<Image> {
         self.film_print_until(image, passes, &|| false)
     }
 
     /// [`Context::film_print`] asking `give_way` before each dispatch:
-    /// a yes ends it there with [`Error::GaveWay`], nothing more sent.
+    /// a yes ends it there with [`Error::GaveWay`], nothing more sent but
+    /// what a plane let go before that dispatch had to wait for.
     pub fn film_print_until(
         &self,
-        image: &Image,
+        image: Image,
         passes: &FilmPasses,
         give_way: &dyn Fn() -> bool,
     ) -> Result<Image> {
-        self.film_frame_run(image, passes, None, give_way)
+        self.film_frame_run(passes, (image.width, image.height), give_way, |run| {
+            let raw = run.expose(image)?;
+            let raw = run.halation(raw)?;
+            let log = run.log_e(raw)?;
+            let density = run.develop(log)?;
+            run.scan(density)
+        })
     }
 
     /// One stage of the print alone, on a picture of its three planes,
@@ -592,7 +628,16 @@ impl Context {
         passes: &FilmPasses,
         stage: FilmStage,
     ) -> Result<Image> {
-        self.film_frame_run(image, passes, Some(stage), &|| false)
+        let size = (image.width, image.height);
+        self.film_frame_run(passes, size, &|| false, |run| {
+            let planes = run.unpack(image)?;
+            match stage {
+                FilmStage::Halation => run.halation(planes),
+                FilmStage::Develop => run.develop(planes),
+                FilmStage::Grain => run.grain(planes),
+                FilmStage::Scan => run.scan(planes),
+            }
+        })
     }
 
     /// The print on a working image in place: uploads, runs, and reads
@@ -600,7 +645,7 @@ impl Context {
     pub fn film_print_image(&self, image: &mut WorkingImage, film: &Film) -> Result<()> {
         let passes = self.film_passes(film)?;
         let uploaded = self.upload(image)?;
-        let out = self.film_print(&uploaded, &passes)?;
+        let out = self.film_print(uploaded, &passes)?;
         *image = self.download(&out)?;
         Ok(())
     }
@@ -628,63 +673,42 @@ impl Context {
                 out.push(m);
             }
             let out: [Plane; 3] = out.try_into().ok().expect("three planes");
-            let image = run.pack(&out)?;
+            let image = run.pack(out)?;
             run.paced.submit();
             Ok(image)
         })
     }
 
+    /// A run of `stages` over a frame of `size`, its three planes put
+    /// together as a picture.
     fn film_frame_run(
         &self,
-        image: &Image,
         passes: &FilmPasses,
-        stage: Option<FilmStage>,
+        (w, h): (u32, u32),
         give_way: &dyn Fn() -> bool,
+        stages: impl FnOnce(&mut Run<'_>) -> Result<[Plane; 3]>,
     ) -> Result<Image> {
         let pipes = self.film_frame_pipelines()?;
-        let (w, h) = self.fits(image.width as usize, image.height as usize)?;
+        let (w, h) = self.fits(w as usize, h as usize)?;
         self.scoped("the film's print", || {
             let mut run = Run::new(self, pipes, &passes.data, Some(passes), w, h);
             run.give_way = Some(give_way);
-            let out = match stage {
-                None => {
-                    let raw = run.expose(image)?;
-                    let raw = run.halation(raw)?;
-                    let log = run.log_e(raw)?;
-                    let density = run.develop(log)?;
-                    run.scan(density)?
-                }
-                Some(FilmStage::Halation) => {
-                    let raw = run.unpack(image)?;
-                    run.halation(raw)?
-                }
-                Some(FilmStage::Develop) => {
-                    let log = run.unpack(image)?;
-                    run.develop(log)?
-                }
-                Some(FilmStage::Grain) => {
-                    let density = run.unpack(image)?;
-                    run.grain(density)?
-                }
-                Some(FilmStage::Scan) => {
-                    let density = run.unpack(image)?;
-                    run.scan(density)?
-                }
-            };
-            let image = run.pack(&out)?;
+            let out = stages(&mut run)?;
+            let image = run.pack(out)?;
+            let peak = run.peak;
             run.paced.submit();
-            self.film_print_made
-                .store(run.made, std::sync::atomic::Ordering::Relaxed);
+            self.film_print_held
+                .store(peak, std::sync::atomic::Ordering::Relaxed);
             Ok(image)
         })
     }
 
-    /// The bytes of planes the last print (or stage) made on the card
-    /// beside its input and its output: what [`Context::film_print_bytes`]
+    /// The most bytes the last print (or stage) held on the card at
+    /// once, its pictures and its planes: what [`Context::film_print_bytes`]
     /// is held to, for the tests.
     #[doc(hidden)]
-    pub fn film_print_made(&self) -> u64 {
-        self.film_print_made
+    pub fn film_print_held(&self) -> u64 {
+        self.film_print_held
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -694,7 +718,7 @@ impl Context {
     /// first. Held by the context, so a new device, or one made again
     /// after a loss, starts with none.
     pub fn film_seconds_per_megapixel(&self) -> Option<f64> {
-        let bits = self.film_rate.load(std::sync::atomic::Ordering::Relaxed);
+        let bits = self.film_rate.0.load(std::sync::atomic::Ordering::Relaxed);
         (bits != 0).then(|| f64::from_bits(bits))
     }
 
@@ -702,10 +726,14 @@ impl Context {
     /// the latest stands, slower or quicker than the last. A figure not
     /// finite or not above zero is not noted.
     pub fn note_film_seconds_per_megapixel(&self, seconds: f64) {
-        if seconds.is_finite() && seconds > 0.0 {
-            self.film_rate
-                .store(seconds.to_bits(), std::sync::atomic::Ordering::Relaxed);
-        }
+        self.film_rate.note(seconds);
+    }
+
+    /// A hold of that rate, to note one without the context in hand, for
+    /// a test whose context is a worker's.
+    #[doc(hidden)]
+    pub fn film_rate(&self) -> FilmRate {
+        self.film_rate.clone()
     }
 
     /// The pixels of the print this device's free memory was last too
@@ -753,9 +781,10 @@ struct Run<'a> {
     h: u32,
     /// Planes given back, for the next to ask one of their size.
     pool: Vec<Plane>,
-    /// The bytes of every plane made: the pool never lets one go, so
-    /// this is the run's peak on the card beside its input and output.
-    made: u64,
+    /// The bytes of the pictures and planes there now, in use or in the
+    /// pool, and the most there have been at once.
+    held: u64,
+    peak: u64,
     /// Stand-ins for what a layout holds and a kernel does not read or
     /// write: a plane read, three written, a picture read and written.
     spare_in: Plane,
@@ -774,6 +803,11 @@ fn tex(binding: u32, v: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {
         binding,
         resource: wgpu::BindingResource::TextureView(v),
     }
+}
+
+/// The bytes of a plane this size.
+fn plane_bytes(w: u32, h: u32) -> u64 {
+    4 * u64::from(w.max(1)) * u64::from(h.max(1))
 }
 
 fn new_plane(device: &wgpu::Device, w: u32, h: u32) -> Plane {
@@ -827,7 +861,8 @@ impl<'a> Run<'a> {
             w,
             h,
             pool: Vec::new(),
-            made: 0,
+            held: 0,
+            peak: 0,
             spare_in: new_plane(device, 1, 1),
             spare_out: std::array::from_fn(|_| new_plane(device, 1, 1)),
             spare_pic: pic("film frame spare", wgpu::TextureUsages::TEXTURE_BINDING),
@@ -848,14 +883,44 @@ impl<'a> Run<'a> {
         }
     }
 
-    fn plane(&mut self, w: u32, h: u32) -> Plane {
-        match self.pool.iter().position(|p| p.w == w && p.h == h) {
-            Some(i) => self.pool.swap_remove(i),
-            None => {
-                self.made += 4 * u64::from(w.max(1)) * u64::from(h.max(1));
-                new_plane(&self.ctx.device, w, h)
-            }
+    /// A plane of this size: one given back, or a new one. Where a new
+    /// one would take the run past [`PLANES`] full-frame planes, those
+    /// given back go first, the coarse grids' before the frame's, as
+    /// many as keep it within them or all there are.
+    fn plane(&mut self, w: u32, h: u32) -> Result<Plane> {
+        if let Some(i) = self.pool.iter().position(|p| p.w == w && p.h == h) {
+            return Ok(self.pool.swap_remove(i));
         }
+        let new = plane_bytes(w, h);
+        self.let_go_to((PLANES * plane_bytes(self.w, self.h)).saturating_sub(new))?;
+        self.holds(new);
+        Ok(new_plane(&self.ctx.device, w, h))
+    }
+
+    /// So many bytes more there.
+    fn holds(&mut self, bytes: u64) {
+        self.held += bytes;
+        self.peak = self.peak.max(self.held);
+    }
+
+    /// Planes of the pool let go until the run holds `most` bytes or
+    /// none is left. What was recorded with them is sent and waited for
+    /// first: the card takes a texture back only once nothing in flight
+    /// reads it, and what is made next would otherwise be made beside
+    /// it.
+    fn let_go_to(&mut self, most: u64) -> Result<()> {
+        if self.held <= most || self.pool.is_empty() {
+            return Ok(());
+        }
+        self.paced.flush()?;
+        let frame = self.size();
+        self.pool.sort_by_key(|p| (p.w, p.h) != frame);
+        while self.held > most
+            && let Some(p) = self.pool.pop()
+        {
+            self.held -= plane_bytes(p.w, p.h);
+        }
+        Ok(())
     }
 
     fn give(&mut self, p: Plane) {
@@ -868,8 +933,12 @@ impl<'a> Run<'a> {
         }
     }
 
-    fn frame(&mut self) -> Plane {
+    fn frame(&mut self) -> Result<Plane> {
         self.plane(self.w, self.h)
+    }
+
+    fn frames(&mut self) -> Result<[Plane; 3]> {
+        Ok([self.frame()?, self.frame()?, self.frame()?])
     }
 
     /// A dispatch of `k` over a grid `w` by `h`, `cost` units of work
@@ -979,7 +1048,9 @@ impl Run<'_> {
 
     /// A picture's three planes split out.
     fn unpack(&mut self, image: &Image) -> Result<[Plane; 3]> {
-        let o = [self.frame(), self.frame(), self.frame()];
+        // The caller's, there to the end.
+        self.holds(3 * plane_bytes(self.w, self.h));
+        let o = self.frames()?;
         let view = picture_view(&image.texture);
         let binds = Binds {
             o: [Some(&o[0]), Some(&o[1]), Some(&o[2])],
@@ -990,8 +1061,11 @@ impl Run<'_> {
         Ok(o)
     }
 
-    /// Three planes put together as a picture, and given back.
-    fn pack(&mut self, planes: &[Plane; 3]) -> Result<Image> {
+    /// Three planes put together as a picture, made once every other
+    /// plane has gone.
+    fn pack(&mut self, planes: [Plane; 3]) -> Result<Image> {
+        self.let_go_to(0)?;
+        self.holds(3 * plane_bytes(self.w, self.h));
         let texture = picture_texture(
             &self.ctx.device,
             "after the film's print, full floats",
@@ -1048,7 +1122,7 @@ impl Run<'_> {
                 self.go(K::FirH, size, 1.0, q, binds)
             }
             Kernel::Fir { at, r } => {
-                let tmp = self.frame();
+                let tmp = self.frame()?;
                 let taps = f64::from(2 * r + 1);
                 let qv = Q {
                     offs: [at, r, 0, 0],
@@ -1087,7 +1161,7 @@ impl Run<'_> {
                 };
                 let taps = f64::from(2 * r + 1);
                 let gather = f64::from(3 * d);
-                let rows = self.plane(gw, self.h);
+                let rows = self.plane(gw, self.h)?;
                 self.go(
                     K::CoarseRows,
                     (gw, self.h),
@@ -1099,7 +1173,7 @@ impl Run<'_> {
                         ..Default::default()
                     },
                 )?;
-                let cells = self.plane(gw, gh);
+                let cells = self.plane(gw, gh)?;
                 self.go(
                     K::CoarseCols,
                     (gw, gh),
@@ -1112,7 +1186,7 @@ impl Run<'_> {
                     },
                 )?;
                 self.give(rows);
-                let down = self.plane(gw, nh);
+                let down = self.plane(gw, nh)?;
                 self.go(
                     K::CoarseDown,
                     (gw, nh),
@@ -1125,7 +1199,7 @@ impl Run<'_> {
                     },
                 )?;
                 self.give(cells);
-                let blurred = self.plane(nw, nh);
+                let blurred = self.plane(nw, nh)?;
                 self.go(
                     K::CoarseAcross,
                     (nw, nh),
@@ -1163,7 +1237,7 @@ impl Run<'_> {
 
     /// A blur alone, into a new plane.
     fn blurred(&mut self, src: &Plane, kernel: Kernel) -> Result<Plane> {
-        let dst = self.frame();
+        let dst = self.frame()?;
         self.blur(src, kernel, None, None, &dst)?;
         Ok(dst)
     }
@@ -1174,7 +1248,7 @@ impl Run<'_> {
     fn mix(&mut self, src: &Plane, mix: &Mix) -> Result<Plane> {
         let mut acc: Option<Plane> = None;
         for &(w, kernel) in &mix.0 {
-            let dst = self.frame();
+            let dst = self.frame()?;
             self.blur(src, kernel, Some(w), acc.as_ref(), &dst)?;
             if let Some(old) = acc.replace(dst) {
                 self.give(old);
@@ -1183,7 +1257,7 @@ impl Run<'_> {
         match acc {
             Some(a) => Ok(a),
             None => {
-                let dst = self.frame();
+                let dst = self.frame()?;
                 let binds = Binds {
                     o: [Some(&dst), None, None],
                     ..Default::default()
@@ -1196,7 +1270,7 @@ impl Run<'_> {
 
     /// A per-pixel kernel of one plane (and a second) into a new plane.
     fn one(&mut self, k: K, a: &Plane, b: Option<&Plane>, q: Q, cost: f64) -> Result<Plane> {
-        let dst = self.frame();
+        let dst = self.frame()?;
         let binds = Binds {
             a: [Some(a), None, None],
             b: [b, None, None],
@@ -1217,7 +1291,7 @@ impl Run<'_> {
         q: Q,
         cost: f64,
     ) -> Result<[Plane; 3]> {
-        let o = [self.frame(), self.frame(), self.frame()];
+        let o = self.frames()?;
         let binds = Binds {
             a: [Some(&a[0]), Some(&a[1]), Some(&a[2])],
             b: match b {
@@ -1231,9 +1305,12 @@ impl Run<'_> {
         Ok(o)
     }
 
-    /// Filming: the film's linear exposure, held.
-    fn expose(&mut self, image: &Image) -> Result<[Plane; 3]> {
-        let o = [self.frame(), self.frame(), self.frame()];
+    /// Filming: the film's linear exposure, held. The picture is let go
+    /// once it is read.
+    fn expose(&mut self, image: Image) -> Result<[Plane; 3]> {
+        let picture = 3 * plane_bytes(self.w, self.h);
+        self.holds(picture);
+        let o = self.frames()?;
         let view = picture_view(&image.texture);
         let q = Q {
             f: [self.passes().gain, 0.0, 0.0, 0.0],
@@ -1245,6 +1322,9 @@ impl Run<'_> {
             ..Default::default()
         };
         self.go(K::Expose, self.size(), 30.0, q, binds)?;
+        self.paced.flush()?;
+        drop((view, image));
+        self.held -= picture;
         Ok(o)
     }
 
@@ -1293,7 +1373,7 @@ impl Run<'_> {
 
     /// The log exposure.
     fn log_e(&mut self, raw: [Plane; 3]) -> Result<[Plane; 3]> {
-        let o = [self.frame(), self.frame(), self.frame()];
+        let o = self.frames()?;
         let binds = Binds {
             a: [Some(&raw[0]), Some(&raw[1]), Some(&raw[2])],
             o: [Some(&o[0]), Some(&o[1]), Some(&o[2])],
@@ -1333,7 +1413,9 @@ impl Run<'_> {
 
     /// The grain on the density, per dye: each sublayer's grains drawn
     /// and their clouds blurred, summed, times the micro-structure where
-    /// it acts, less the fog, and the last blur (`frame::grainy`).
+    /// it acts, less the fog, and the last blur, then blended with the
+    /// density before it where its share is under one
+    /// (`frame::grainy`).
     fn grain(&mut self, density: [Plane; 3]) -> Result<[Plane; 3]> {
         let passes = self.passes.expect("passes");
         let Some(g) = &passes.grain else {
@@ -1347,18 +1429,24 @@ impl Run<'_> {
                 let q = Q {
                     offs: [g.axis[c], g.points[c], g.sub[sl][c], layer.key],
                     f: layer.q,
-                    g: [g.sign, 0.0, 0.0, 0.0],
+                    g: [g.sign, layer.swing, 0.0, 0.0],
                     ..Q::default()
                 };
                 let grains = self.one(K::Particles, &d, None, q, 40.0)?;
-                let next = self.frame();
+                let next = self.frame()?;
                 self.blur(&grains, g.clouds[sl][c], None, sum.as_ref(), &next)?;
                 self.give(grains);
                 if let Some(old) = sum.replace(next) {
                     self.give(old);
                 }
             }
-            self.give(d);
+            // The density before the grain, kept only for a blend.
+            let before = if g.share < 1.0 {
+                Some(d)
+            } else {
+                self.give(d);
+                None
+            };
             let sum = sum.expect("three sublayers");
             let mut q = Q {
                 f: [g.density_min[c], 0.0, 0.0, 0.0],
@@ -1384,14 +1472,27 @@ impl Run<'_> {
             self.give(sum);
             let last = self.blurred(&fogless, g.last)?;
             self.give(fogless);
-            out.push(last);
+            // The scatter's kernel: `(1 - s) a + s b`, as here.
+            out.push(match before {
+                Some(d) => {
+                    let q = Q {
+                        f: [g.share, 0.0, 0.0, 0.0],
+                        ..Q::default()
+                    };
+                    let mixed = self.one(K::ScatterMix, &d, Some(&last), q, 1.0)?;
+                    self.give(d);
+                    self.give(last);
+                    mixed
+                }
+                None => last,
+            });
         }
         Ok(out.try_into().ok().expect("three planes"))
     }
 
     /// A field of lognormals.
     fn field(&mut self, q: Q) -> Result<Plane> {
-        let dst = self.frame();
+        let dst = self.frame()?;
         let binds = Binds {
             o: [Some(&dst), None, None],
             ..Default::default()
@@ -1423,7 +1524,7 @@ impl Run<'_> {
             Some((field, white)) => {
                 q.band[1] = WITH_B;
                 q.g = [white[0], white[1], white[2], 0.0];
-                let o = [self.frame(), self.frame(), self.frame()];
+                let o = self.frames()?;
                 let binds = Binds {
                     a: [Some(&density[0]), Some(&density[1]), Some(&density[2])],
                     b: [Some(field), None, None],

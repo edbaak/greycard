@@ -151,7 +151,8 @@ const fn shown(
 
 /// The pointer's own, which the sheet lists among the keys since a
 /// Lightroom hand looks for them there: not chords, and bound by the
-/// strip's and the grid's cells rather than the key handler.
+/// strip's and the grid's cells, the viewport's wheel, and the
+/// window's own events rather than the key handler.
 const POINTER: &[Binding] = &[
     shown(
         &[],
@@ -162,6 +163,23 @@ const POINTER: &[Binding] = &[
         &[],
         "Shift+click",
         marked::tr!("Select every frame from the open one to this one (with Ctrl, added)"),
+    ),
+    // Alt with the wheel over the picture, and Alt with the side
+    // buttons anywhere (`panel::side_buttons`), step as the arrows do.
+    shown(
+        &[],
+        "Alt+wheel",
+        // Keys sheet: Alt and the wheel, or Alt and the side buttons
+        marked::tr!(
+            "In the Loupe, Compare, and Develop, previous or next frame (with Shift, added)"
+        ),
+    ),
+    shown(
+        &[],
+        "Alt+side buttons",
+        marked::tr!(
+            "In the Loupe, Compare, and Develop, previous or next frame (with Shift, added)"
+        ),
     ),
 ];
 
@@ -767,7 +785,8 @@ const LOUPE: View = View {
 
 /// A line's own keys in the window's words: two chords either of
 /// which does it joined by "or", the chords as they are; a click's
-/// chord with the word after it; the rest translated as one.
+/// chord, the wheel's, or the side buttons' with the word after it;
+/// the rest translated as one.
 fn shown_words(s: &str) -> String {
     if let Some((a, b)) = s.split_once(" or ") {
         // Keys sheet: two keys that do the same
@@ -776,6 +795,10 @@ fn shown_words(s: &str) -> String {
     match s.rsplit_once('+') {
         // The pointer's word, after its chord: "Ctrl+click".
         Some((mods, "click")) => format!("{mods}+{}", tr!("click")),
+        // The mouse wheel's word, after its chord: "Alt+wheel".
+        Some((mods, "wheel")) => format!("{mods}+{}", tr!("wheel")),
+        // A mouse's back and forward buttons, after a chord.
+        Some((mods, "side buttons")) => format!("{mods}+{}", tr!("side buttons")),
         _ => text(s),
     }
 }
@@ -1083,6 +1106,18 @@ thread_local! {
     static KEYMAP: RefCell<Keymap> = RefCell::new(Keymap::default());
 }
 
+/// One action moved to `chord`, for another module's tests.
+#[cfg(test)]
+pub(crate) fn set_for_tests(id: &str, chord: &str) {
+    assert!(KEYMAP.with(|m| m.borrow_mut().set(id, chord)));
+}
+
+/// The defaults back, after [`set_for_tests`].
+#[cfg(test)]
+pub(crate) fn reset_for_tests() {
+    KEYMAP.with(|m| m.borrow_mut().reset());
+}
+
 fn with_map<R>(f: impl FnOnce(&Keymap) -> R) -> R {
     KEYMAP.with(|m| f(&m.borrow()))
 }
@@ -1357,7 +1392,7 @@ pub(crate) fn rows(query: &str, mac: bool) -> Vec<KeyRow> {
 /// The sheet's rows for a search: each group's heading over its
 /// lines, a line kept when its keys or its words hold `query` (case
 /// aside), a group kept when a line of it is or its title holds it.
-/// The pointer's two go under the first group. An empty query keeps
+/// The pointer's lines go under the first group. An empty query keeps
 /// everything.
 fn rows_in(map: &Keymap, query: &str, mac: bool) -> Vec<KeyRow> {
     let q = query.trim().to_lowercase();
@@ -1548,8 +1583,9 @@ pub(crate) fn load(app: &App, saved: &BTreeMap<String, String>) {
 /// Only modifier chords (`Ctrl`/`Cmd`, `Alt`, `Meta`) plus bare `Tab` and
 /// function keys (`F1`–`F24`) are returned. Other bare single keys stay in
 /// the window key handler. Returns empty when `live` is false (e.g., while a
-/// text field or shortcut recorder has focus), when the action is unbound, or
-/// when another action has been rebound onto the same chord.
+/// text field or shortcut recorder has focus), when the action is unbound,
+/// when another action has been rebound onto the same chord, or when Windows'
+/// menu would refuse it on the active keyboard layout ([`layout`]).
 pub(crate) fn menu_keys(default: &str, live: bool) -> slint::Keys {
     menu_keys_on(default, live, cfg!(target_os = "macos"))
 }
@@ -1561,6 +1597,17 @@ pub(crate) fn menu_keys(default: &str, live: bool) -> slint::Keys {
 /// each repeat would run the item again. The window's key handler
 /// does it there, once.
 fn menu_keys_on(default: &str, live: bool, mac: bool) -> slint::Keys {
+    menu_keys_but(default, live, mac, layout::refuses)
+}
+
+/// [`menu_keys_on`], with `refuses` saying which shortcuts the menu does
+/// not take.
+fn menu_keys_but(
+    default: &str,
+    live: bool,
+    mac: bool,
+    refuses: impl Fn(&slint::Keys) -> bool,
+) -> slint::Keys {
     if !live {
         return slint::Keys::default();
     }
@@ -1577,6 +1624,7 @@ fn menu_keys_on(default: &str, live: bool, mac: bool) -> slint::Keys {
     });
     now.filter(|c| !(mac && (NOT_MAC.contains(&c.as_str()) || is_menu_bare_key(c))))
         .and_then(|c| menu_chord_keys(&c))
+        .filter(|k| !refuses(k))
         .unwrap_or_default()
 }
 
@@ -1652,6 +1700,13 @@ fn changed(app: &App, state: &Rc<Shared>) {
     show_bindings(app);
     crate::sidebars::show(app);
     app.set_keys_rev(app.get_keys_rev() + 1);
+}
+
+/// The menu's shortcuts asked for again if the keyboard layout changed.
+pub(crate) fn follow_layout(app: &App) {
+    if layout::changed() {
+        app.set_keys_rev(app.get_keys_rev() + 1);
+    }
 }
 
 /// Current chord bound to the action with id `action_id`, or empty if unbound or unknown.
@@ -1802,6 +1857,7 @@ pub(crate) fn install(app: &App) {
     }
 }
 
+mod layout;
 pub(crate) mod menu_repeat;
 
 #[cfg(test)]

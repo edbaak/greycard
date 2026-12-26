@@ -366,6 +366,8 @@ impl Worker {
                 "worker: still busy after {:.1} s; leaving it",
                 limit.as_secs_f64()
             );
+            // A fill left in the making is no crash.
+            crate::ai::let_go_of_fill_marks();
             *self.thread.lock().expect("worker thread") = Some(thread);
             false
         }
@@ -615,6 +617,7 @@ impl Worker {
             }
             job @ Job::ExportFrame { .. } => q.exports.push_back(job),
             Job::ExportSet { set, frames } => {
+                set.plan(&frames);
                 for (index, frame) in frames.into_iter().enumerate() {
                     q.exports.push_back(Job::ExportFrame {
                         set: set.clone(),
@@ -633,12 +636,14 @@ impl Worker {
             Job::People => q.people = true,
             Job::Landscape => q.landscape = true,
             job @ Job::MaskPicture { .. } => q.mask_picture = Some(job),
+            job @ Job::Edges { .. } => q.edges = Some(job),
             job @ Job::PersonOn(_) => q.people_on.push_back(job),
             Job::Keep {
                 frame,
                 edit,
                 turn,
                 iso,
+                start,
             } => {
                 q.keeps
                     .retain(|k| !matches!(k, Job::Keep { frame: f, .. } if *f == frame));
@@ -647,6 +652,7 @@ impl Worker {
                     edit,
                     turn,
                     iso,
+                    start,
                 });
             }
             job => {
@@ -1128,6 +1134,15 @@ impl Worker {
         cv.notify_one();
     }
 
+    /// The fills made as LaMa answering `v` everywhere would, with no
+    /// model run.
+    #[cfg(test)]
+    pub(super) fn lama_by_test(&self, v: f32) {
+        let (lock, cv) = &*self.queue;
+        lock.lock().expect("worker queue").lama_by_test = Some(v);
+        cv.notify_one();
+    }
+
     /// The next open held once its file is read, before what it read is
     /// said: the first receiver hears it held, the open goes on once the
     /// sender is used or dropped.
@@ -1455,10 +1470,13 @@ fn fetch(model: &'static greycard_ai::Model, warm: bool, deliver: &dyn Fn(Outcom
     fetched
 }
 
-/// Fetch Microsoft's CPU-only ONNX Runtime into the store, saying how
-/// it goes as a model's fetch does, then decide again and load it, so
-/// a library that will not load here is said now; whether it is
-/// loaded.
+/// Fetch a runtime into the store, saying how it goes as a model's
+/// fetch does. Microsoft's CPU-only ONNX Runtime is then decided on
+/// again and loaded, so a library that will not load here is said now.
+/// Intel's provider for the NPU is a plugin, not ONNX Runtime, and is
+/// not loaded here: the learned denoiser registers it at its next load
+/// (`greycard_ai::npu::look_again`). Whether the AI features came on
+/// with it, which only the CPU-only runtime's loading does.
 fn fetch_runtime(runtime: &'static greycard_ai::Runtime, deliver: &dyn Fn(Outcome)) -> bool {
     let failed = |message: String| {
         deliver(Outcome::FetchFailed {
@@ -1488,6 +1506,15 @@ fn fetch_runtime(runtime: &'static greycard_ai::Runtime, deliver: &dyn Fn(Outcom
     });
     if let Err(e) = fetched {
         failed(e.to_string());
+        return false;
+    }
+    if greycard_ai::registry::runtime(runtime.id).is_none() {
+        greycard_ai::npu::look_again();
+        tracing::info!(
+            "{} fetched; the denoiser is timed on the NPU at its next develop",
+            runtime.name
+        );
+        deliver(Outcome::RuntimeFetched { runtime });
         return false;
     }
     match greycard_ai::runtime::load_fetched(&store, runtime) {

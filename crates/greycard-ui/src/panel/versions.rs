@@ -100,7 +100,7 @@ pub(crate) fn new_version(
         // section the switch for new edits says.
         let default = greycard_edit_io::on_disk::fresh_sidecar_lifted(
             &path,
-            st.window.fresh(),
+            &st.window.fresh(),
             greycard_edit_io::on_disk::Lift::Read,
         )
         .line

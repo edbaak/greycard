@@ -65,9 +65,6 @@ const RAW_TRIES: u8 = 3;
 /// How long after its last save was taken a file is let go.
 const KEEP_AFTER: Duration = Duration::from_secs(60 * 60);
 
-/// What goes after the frame's name.
-pub(crate) const SUFFIX: &str = "-edit";
-
 /// Edit in as the window holds it.
 #[derive(Default)]
 pub(crate) struct EditIn {
@@ -582,19 +579,24 @@ pub(crate) fn stem_of(source: &Path) -> String {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "export".into());
-    format!("{stem}{SUFFIX}")
+    format!("{stem}{}", how::SUFFIX)
 }
 
 /// Where the export of `source` (a version named `version`) goes, as
-/// the set names it: beside the file, under [`stem_of`].
-pub(crate) fn out_of(source: &Path, version: Option<&str>) -> PathBuf {
+/// the set names it under `settings`: beside the file, under [`stem_of`].
+pub(crate) fn out_of(
+    source: &Path,
+    version: Option<&str>,
+    settings: &crate::export::Settings,
+) -> PathBuf {
     queue::named_as(
         &[(source.to_path_buf(), version.map(str::to_string))],
         &[stem_of(source)],
         None,
         None,
-        Format::Tiff,
+        settings,
         OnExists::Increment,
+        &|_| None,
     )
     .into_iter()
     .next()
@@ -930,7 +932,11 @@ fn start(
     let mut st = state.borrow_mut();
     let source = frame.0.clone();
     let version = frame.4.clone();
-    let out = out_of(&source, version.as_ref().map(|v| v.name.as_str()));
+    let out = out_of(
+        &source,
+        version.as_ref().map(|v| v.name.as_str()),
+        &settings,
+    );
     tracing::info!("edit in: {} to {}", source.display(), out.display());
     let set = crate::panel::deliver::start_set(
         &mut st,
@@ -1368,6 +1374,7 @@ fn result_started(
                     let held = crate::panel::merge::HeldEdit {
                         edit: *edit,
                         turn: Some(f.turn),
+                        at_start: false,
                     };
                     st.work.merge_edits.insert(f.file.clone(), held);
                 }

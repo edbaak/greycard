@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::VERSION;
 use crate::migration::{migrate_line, refused};
 use crate::{
-    Edit, Exported, HandedOver, Line, Measured, Meta, Result, Version, mask, meta, retouch, sync,
-    versions, xmp,
+    Edit, Exported, HandedOver, Line, Measured, Meta, Result, Start, Starting, Version, mask, meta,
+    retouch, sync, versions, xmp,
 };
 
 /// What sits beside a file: the current edit, the ones before it,
@@ -76,6 +76,14 @@ pub struct Sidecar {
     /// should set it.
     #[serde(skip)]
     pub baseline: Option<meta::Facts>,
+    /// The meta and the turn as they were when the XMP beside the frame was last looked
+    /// at ([`Self::xmp_met`]), or as the sidecar was read where nobody
+    /// has looked, whatever has been saved here since: what a
+    /// save tells its own changes by where the XMP's mark does not say
+    /// what the file said ([`Self::xmp_base`]). Not written, not part of
+    /// equality, public as [`Self::baseline`] is.
+    #[serde(skip)]
+    pub xmp_read: Option<Box<xmp::Base>>,
     /// When the file this was read from was last written, seconds
     /// since the Unix epoch, as [`Self::read`] found it: the time a
     /// copy from before revisions is taken to have been saved at
@@ -111,7 +119,7 @@ pub struct Sidecar {
     /// seed on its own ([`Self::keep_starts_of`]). Not written, not part
     /// of equality, public as [`Self::baseline`] is.
     #[serde(skip)]
-    pub start: Edit,
+    pub start: Start,
     /// Quarter turns clockwise on top of the camera's orientation
     /// tag, 0 to 3: the frames a camera got wrong (shot straight
     /// down, a body with no sensor for it, a scan).
@@ -329,6 +337,7 @@ impl PartialEq for Sidecar {
             meta,
             meta_at,
             baseline: _,
+            xmp_read: _,
             modified: _,
             on_disk: _,
             as_revised: _,
@@ -693,7 +702,7 @@ struct SavedCount {
 }
 
 fn saved_count(path: &Path) -> u64 {
-    std::fs::read(path)
+    Sidecar::bytes_at(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<SavedCount>(&bytes).ok())
         .map_or(0, |s| s.saved)
@@ -704,14 +713,25 @@ pub const SIDECAR_FOLDER: &str = ".greycard";
 
 /// Whether a look's error says the file is not there: not found, a
 /// folder on its way that is a file, or a name too long for any file
-/// to have.
+/// to have. Windows has errors of its own for a drive letter, a server,
+/// or a share that is not there, which std calls "not found" too: they
+/// say nothing of the file.
 pub fn looked_not_there(e: &std::io::Error) -> bool {
-    matches!(
-        e.kind(),
-        std::io::ErrorKind::NotFound
-            | std::io::ErrorKind::NotADirectory
-            | std::io::ErrorKind::InvalidFilename
-    )
+    not_there(e.kind(), e.raw_os_error(), cfg!(windows))
+}
+
+/// [`looked_not_there`] of an error's kind and number, on Windows or
+/// not, so a test can ask it as Windows would.
+fn not_there(kind: std::io::ErrorKind, code: Option<i32>, windows: bool) -> bool {
+    // ERROR_INVALID_DRIVE, ERROR_BAD_NETPATH, and ERROR_BAD_NET_NAME.
+    let away = windows && matches!(code, Some(15 | 53 | 67));
+    !away
+        && matches!(
+            kind,
+            std::io::ErrorKind::NotFound
+                | std::io::ErrorKind::NotADirectory
+                | std::io::ErrorKind::InvalidFilename
+        )
 }
 
 impl Sidecar {
@@ -864,7 +884,7 @@ impl Sidecar {
     /// The sidecar `raw` has, if there is one, wherever it is, a line
     /// nobody developed started at `start` (§724): the reader's, which
     /// holds the frame and the settings ([`Self::set_start`]).
-    pub fn load(raw: &Path, start: &Edit) -> Result<Option<Self>> {
+    pub fn load(raw: &Path, start: &dyn Starting) -> Result<Option<Self>> {
         let Some(path) = Self::find(raw) else {
             return Ok(None);
         };
@@ -893,6 +913,15 @@ impl Sidecar {
         Self::read(path, &Self::start_of(&frame))
     }
 
+    /// The bytes of the sidecar at `path`, a `.gcd` or a copy kept of
+    /// one: only a regular file of at most [`checked::READ_MOST`] bytes
+    /// is read, and anything else is an error at once. A pipe in the
+    /// sidecar's place would hold the reader for good, and a device
+    /// fill the memory.
+    pub fn bytes_at(path: &Path) -> std::io::Result<Vec<u8>> {
+        greycard_core::fs::read_regular(path, checked::READ_MOST)
+    }
+
     /// The sidecar at `path`, the file itself and not the frame's:
     /// for a copy found elsewhere, on an archive. Every state of every
     /// version is brought up to the current schema; a state with no id
@@ -901,7 +930,8 @@ impl Sidecar {
     /// time gets the file's ([`Self::pin_times`]); and the meta and the
     /// turn as read are kept to stamp their times against at the next
     /// save. A line nobody developed is started at `start` (§724).
-    pub fn read(path: &Path, start: &Edit) -> Result<Self> {
+    /// Read as [`Self::bytes_at`] reads it.
+    pub fn read(path: &Path, start: &dyn Starting) -> Result<Self> {
         // Before the read: a write landing between the two leaves a stat
         // older than the bytes, which the next checked save takes for a
         // change and compares, at the cost of a read.
@@ -911,12 +941,14 @@ impl Sidecar {
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs());
-        let json = std::fs::read_to_string(path)?;
+        let json = String::from_utf8(Self::bytes_at(path)?)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         let mut sidecar = Self::from_json(&json, start)?;
         sidecar.modified = modified;
         sidecar.fill_ids();
         sidecar.pin_times();
         sidecar.baseline = Some(sidecar.facts());
+        sidecar.xmp_met();
         let stat = meta.map(|m| FileStat::from_meta(path, &m));
         sidecar.remember_bytes(stat, Some(Bytes::of(json.as_bytes())), false);
         Ok(sidecar)
@@ -939,7 +971,7 @@ impl Sidecar {
     /// A line nobody developed holds no state (§724): it is started at
     /// `start`, the reader's ([`Self::set_start`]). Every reader says it,
     /// so none hands on a start it made up.
-    pub fn from_json(json: &str, start: &Edit) -> Result<Self> {
+    pub fn from_json(json: &str, start: &dyn Starting) -> Result<Self> {
         Self::from_value(serde_json::from_str(json)?, start)
     }
 
@@ -954,7 +986,7 @@ impl Sidecar {
     /// build does not know as its default ([`crate::meta::newer_loose`]),
     /// and is never written ([`Self::read_only`]). A file with no floors
     /// is refused when any state is past this schema, as before them.
-    pub fn from_value(mut value: serde_json::Value, start: &Edit) -> Result<Self> {
+    pub fn from_value(mut value: serde_json::Value, start: &dyn Starting) -> Result<Self> {
         let floors = value.get("floors").map(Floors::read).unwrap_or_default();
         if floors.read > Floors::KNOWN {
             return Err(crate::Error::Newer(floors.read));
@@ -1049,17 +1081,6 @@ impl Sidecar {
     /// [`Line::record_export`] on version 0.
     pub fn record_export(&mut self, edit: &Edit, exported: Exported) -> bool {
         self.line.record_export(edit, exported)
-    }
-
-    /// [`Line::exports_for_path`] on `version` (none for version 0).
-    pub fn exports_for<'a>(
-        &'a self,
-        version: Option<&str>,
-        path: &'a Path,
-    ) -> impl Iterator<Item = &'a Exported> + 'a {
-        self.line(version)
-            .into_iter()
-            .flat_map(move |line| line.exports_for_path(path))
     }
 
     /// [`Line::record_handed`] on version 0.
@@ -1168,17 +1189,17 @@ impl Sidecar {
     /// left as it is. What a reader does as it reads, and only then: a
     /// line read holds no start yet, and one started may have been
     /// seeded since, which a start given again would undo.
-    pub(crate) fn set_start(&mut self, start: &Edit) {
-        self.start = start.clone();
+    pub(crate) fn set_start(&mut self, start: &dyn Starting) {
+        self.start = Start::over(start.plain().clone(), start.start().clone());
         for line in self.each_line_mut() {
-            line.set_start(start);
+            line.set_start(start.start(), start.plain());
         }
     }
 
     /// A sidecar nothing has been written for, started at `start`
     /// (§724): no state recorded, and nothing of the line written until
     /// something records one.
-    pub fn starting_at(start: &Edit) -> Self {
+    pub fn starting_at(start: &dyn Starting) -> Self {
         let mut sidecar = Self::default();
         sidecar.set_start(start);
         sidecar
@@ -1240,6 +1261,46 @@ impl Sidecar {
     pub fn written_shape(&self) -> Option<Measured> {
         self.shape
             .filter(|_| self.needs_shape() || self.turn_owed.is_some())
+    }
+
+    /// The XMP beside the frame was written, and is marked by `mark`:
+    /// `took` what is written there when that took anything of another
+    /// program's, which is the frame's too. A turn of its is owed, as one
+    /// read that nothing could measure the frame for
+    /// ([`Self::turn_owed`]).
+    pub fn xmp_written(&mut self, mark: xmp::Adopted, took: Option<xmp::Taken>) {
+        self.xmp = Some(mark);
+        if let Some(xmp::Taken { meta, quarters }) = took {
+            self.meta = meta;
+            self.turn_owed = quarters.or(self.turn_owed);
+        }
+    }
+
+    /// The XMP beside the frame was just looked at, and the meta holds
+    /// what it had to say ([`Self::xmp_read`]).
+    pub fn xmp_met(&mut self) {
+        self.xmp_read = Some(Box::new(xmp::Base {
+            meta: self.meta.clone(),
+            stood: self.xmp.as_ref().and_then(|m| m.stood),
+            quarters: self.xmp_turn(),
+        }));
+    }
+
+    /// What the XMP and the frame last agreed on: what the mark says the
+    /// file said, or the frame's as the file was last looked at.
+    pub fn xmp_base(&self) -> Option<xmp::Base> {
+        xmp::Base::of(self.xmp.as_ref(), self.xmp_read.as_deref())
+    }
+
+    /// The XMP beside the frame last looked at when `held` looked, the
+    /// sidecar this one takes the place of: one come from another
+    /// machine's copy (or joined with it) was read beside the XMP there.
+    /// Its mark stays, though it is of that XMP: the mark is part of
+    /// equality, and one of our own here would make this another sidecar
+    /// than the copy it was taken from, joined and written back for
+    /// nothing.
+    pub fn xmp_met_as(&mut self, held: &Sidecar) {
+        self.xmp_read = held.xmp_base().map(Box::new);
     }
 
     /// The turn an XMP written beside the frame says: an owed one
@@ -1612,6 +1673,7 @@ impl Sidecar {
             Self::folder_made_once(shoot)?;
         }
         let text = self.to_json();
+        checked::say_long(&path, text.len());
         let mut staged = match Staged::write(&path, text.as_bytes()) {
             // The folder went since this run made it: made again, once.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && shoot.is_some() => {
@@ -1725,6 +1787,7 @@ impl Sidecar {
             Self::folder_under(shoot)?;
         }
         let text = self.to_json();
+        checked::say_long(path, text.len());
         let staged = Staged::write(path, text.as_bytes())?;
         let stat = staged.stat().ok();
         staged.commit()?;
@@ -1807,7 +1870,7 @@ pub enum Settled {
 fn by_newer_build(path: &Path) -> bool {
     use std::io::Read;
     let mut head = [0u8; 256];
-    let Ok(n) = std::fs::File::open(path).and_then(|mut f| f.read(&mut head)) else {
+    let Ok(n) = greycard_core::fs::open_regular(path).and_then(|mut f| f.read(&mut head)) else {
         return false;
     };
     let head = String::from_utf8_lossy(&head[..n]);
@@ -1858,7 +1921,7 @@ impl Sidecar {
     }
 
     fn copy_is_read(path: &Path) -> CopyIs {
-        let Ok(bytes) = std::fs::read(path) else {
+        let Ok(bytes) = Self::bytes_at(path) else {
             return CopyIs::Kept;
         };
         match Self::read_as_file(path) {
@@ -2090,12 +2153,38 @@ impl Staged {
     /// a moment's hold on it ([`greycard_core::fs::rename_into_place`]).
     /// On a failure the old file is as it was and the temporary one
     /// goes.
-    pub fn commit(mut self) -> std::io::Result<()> {
-        greycard_core::fs::rename_into_place(&self.temp, &self.path).inspect_err(|e| {
-            log::warn!("{}", failed_words(Step::Rename, &self.temp, &self.path, e))
-        })?;
-        self.done = true;
-        Ok(())
+    pub fn commit(self) -> std::io::Result<()> {
+        self.commit_while(|| true).map(drop)
+    }
+
+    /// [`Self::commit`] while `still` holds, asked before each try
+    /// ([`greycard_core::fs::rename_into_place_while`]). False once it
+    /// does not: the file there stays, and the temporary one goes.
+    pub fn commit_while(mut self, still: impl FnMut() -> bool) -> std::io::Result<bool> {
+        self.done = greycard_core::fs::rename_into_place_while(&self.temp, &self.path, still)
+            .inspect_err(|e| {
+                log::warn!("{}", failed_words(Step::Rename, &self.temp, &self.path, e))
+            })?;
+        Ok(self.done)
+    }
+
+    /// [`Self::commit`] onto a name nothing is at: an error of kind
+    /// `AlreadyExists` when a file came there first, which stays as it
+    /// is ([`crate::rename_noreplace`]), and the temporary one goes.
+    pub fn commit_new(mut self) -> std::io::Result<()> {
+        let renamed = greycard_core::fs::when_let_go(
+            || crate::rename_noreplace(&self.temp, &self.path).map(drop),
+            &self.path,
+        );
+        greycard_core::kept::forget(&self.temp);
+        greycard_core::kept::forget(&self.path);
+        if let Err(e) = &renamed
+            && e.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            log::warn!("{}", failed_words(Step::Rename, &self.temp, &self.path, e));
+        }
+        self.done = renamed.is_ok();
+        renamed
     }
 }
 
@@ -2287,6 +2376,20 @@ mod tests {
     use crate::testing::scratch;
     use crate::{Adjustment, Snapshot, geometry, preset};
 
+    /// Windows' errors for a drive or a share that went, which std calls
+    /// "not found", are not a file not there; its plain one is, and the
+    /// same numbers elsewhere are other errors.
+    #[test]
+    fn a_share_gone_is_not_a_file_not_there() {
+        use std::io::ErrorKind::NotFound;
+        for code in [15, 53, 67] {
+            assert!(!not_there(NotFound, Some(code), true), "{code}");
+        }
+        assert!(not_there(NotFound, Some(2), true));
+        assert!(not_there(NotFound, Some(2), false));
+        assert!(not_there(NotFound, None, true));
+    }
+
     /// A staged write's temporary name is hidden and never AppleDouble's
     /// `._`, a name starting with `_` included; this build's and the one
     /// before it both read as a write on its way.
@@ -2351,6 +2454,17 @@ mod tests {
         // A rename over a folder that holds a file fails at the rename.
         let target = dir.join("b.CR3.gcd");
         std::fs::create_dir_all(target.join("inside")).unwrap();
+        // Onto a name taken since: the file there stays, and only it.
+        let taken = target.with_file_name("taken");
+        let staged = Staged::write(&taken, b"ours").unwrap();
+        let temp = staged.temp().to_path_buf();
+        std::fs::write(&taken, b"theirs").unwrap();
+        let e = staged.commit_new().unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&taken).unwrap(), b"theirs");
+        assert!(!temp.exists());
+        std::fs::remove_file(&taken).unwrap();
+
         let staged = Staged::write(&target, b"{}").unwrap();
         let temp = staged.temp().to_path_buf();
         let e = staged.commit().unwrap_err();
@@ -3472,6 +3586,9 @@ mod before_versions {
             // A mark from before the location was read.
             place: false,
             paths: false,
+            unturned: None,
+            said: None,
+            stood: None,
         });
         s.absorbed = vec!["00112233445566778899aabbccddeeff".into()];
         s.advance(&sync::Stamp {

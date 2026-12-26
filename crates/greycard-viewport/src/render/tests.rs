@@ -1465,6 +1465,8 @@ fn a_texture_read_through_a_turn_is_the_turned_texture() {
             height: h / scale,
             scale,
             range: greycard_render::finish::plane_range(&data),
+            cells: data.iter().map(|v| 1.3 * v).collect(),
+            hold: data.iter().map(|v| 0.1 + 0.5 * v.abs()).collect(),
             data,
             picture: None,
         }
@@ -1824,6 +1826,20 @@ fn a_fitted_table_is_off_under_another_curve_on_both_sides() {
 /// under one mask and under two overlapping, either sign.
 #[test]
 fn midtones_on_the_gpu_is_the_cpus() {
+    midtones_parity(Source::SCENE);
+}
+
+/// The same over a film's print, which takes no baseline, no Exposure,
+/// and no curve in the finish.
+#[test]
+fn midtones_over_a_films_print_on_the_gpu_is_the_cpus() {
+    use greycard_render::finish::FilmPrint;
+    // Exposed over a stop up, its blacks lifted and its greys bright.
+    let print = FilmPrint::of(1.3, FilmPrint::GREYS.map(|g| 0.8 * g + 0.55));
+    midtones_parity(Source::Film(print));
+}
+
+fn midtones_parity(source: Source) {
     use greycard_render::finish::{finish_with, guide_plane};
     let Some((device, queue)) = device("the midtones check") else {
         return;
@@ -1840,10 +1856,14 @@ fn midtones_on_the_gpu_is_the_cpus() {
             .collect(),
     };
     let mut guide = guide_plane(&seen);
-    for v in &mut guide.data {
+    for v in guide
+        .data
+        .iter_mut()
+        .chain(&mut guide.cells)
+        .chain(&mut guide.hold)
+    {
         *v = half::f16::from_f32(*v).to_f32();
     }
-    let source = Source::SCENE;
     let mut renderer = Renderer::new(&device, &queue);
     renderer.upload(&Halves::from_image(&image, None));
     renderer.set_guide(&guide);
@@ -1895,8 +1915,14 @@ fn midtones_on_the_gpu_is_the_cpus() {
         1.0,
         vec![[0.5, -1.5, 1.5], [1.0, -1.0, 1.0]],
     ));
-    for (exposure, contrast, midtones, shadows, highlights, local) in cases {
+    let cases = cases.into_iter().map(|c| (0.0f32, c)).chain([
+        (2.0, (0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, vec![])),
+        (-2.0, (1.0, 1.3, 0.0, 0.0, 0.0, vec![])),
+        (1.0, (0.5, 0.7, 0.5, 1.0, -1.0, vec![[0.5, 0.5, 0.5]])),
+    ]);
+    for (whites, (exposure, contrast, midtones, shadows, highlights, local)) in cases {
         let mut edit = greycard_edit::Edit::default();
+        edit.light.tone.whites = whites;
         edit.light.exposure = exposure;
         edit.light.tone.contrast = contrast;
         edit.light.tone.midtones = midtones;
@@ -1972,7 +1998,7 @@ fn midtones_on_the_gpu_is_the_cpus() {
             }
         }
         eprintln!(
-            "exposure {exposure}, contrast {contrast}, midtones {midtones}, shadows {shadows}, highlights {highlights}, mask {local:?}: {worst:?}"
+            "whites {whites}, exposure {exposure}, contrast {contrast}, midtones {midtones}, shadows {shadows}, highlights {highlights}, mask {local:?}: {worst:?}"
         );
         assert!(moved > 0, "the case moves the picture");
         assert!(
@@ -4083,7 +4109,12 @@ fn a_merges_pull_on_the_gpu_is_the_cpus() {
             .collect(),
     };
     let mut guide = guide_plane(&seen);
-    for v in &mut guide.data {
+    for v in guide
+        .data
+        .iter_mut()
+        .chain(&mut guide.cells)
+        .chain(&mut guide.hold)
+    {
         *v = half::f16::from_f32(*v).to_f32();
     }
     let source = Source::Scene(Baseline::DEFAULT.with_headroom(2.5));
@@ -8338,24 +8369,30 @@ fn parity_sweep(seed: u64, ks: &[u64], skip: u32, replay: bool) {
     let coarse = {
         let s = 4;
         let (gw, gh) = (w / s, h / s);
-        let data: Vec<f32> = (0..gh)
-            .flat_map(|y| (0..gw).map(move |x| (x, y)))
-            .map(|(x, y)| {
-                let block = (0..s * s).map(|k| native.data[(y * s + k / s) * w + x * s + k % s]);
-                block.sum::<f32>() / (s * s) as f32
-            })
-            .collect();
+        let over = |plane: &[f32]| -> Vec<f32> {
+            (0..gh)
+                .flat_map(|y| (0..gw).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let block = (0..s * s).map(|k| plane[(y * s + k / s) * w + x * s + k % s]);
+                    block.sum::<f32>() / (s * s) as f32
+                })
+                .collect()
+        };
+        let (data, cells) = (over(&native.data), over(&native.cells));
+        let hold = over(&native.hold);
         greycard_render::finish::Guide {
             width: gw,
             height: gh,
             scale: s,
             range: greycard_render::finish::plane_range(&data),
             data,
+            cells,
+            hold,
             picture: None,
         }
     };
     let guides = [native, coarse].map(|mut g| {
-        for v in &mut g.data {
+        for v in g.data.iter_mut().chain(&mut g.cells).chain(&mut g.hold) {
             *v = half::f16::from_f32(*v).to_f32();
         }
         g
@@ -11844,4 +11881,55 @@ fn the_shaders_depth_masks_are_the_cpus() {
     eprintln!("depth masks, GPU against CPU: max {worst:.4}, mean {mean:.5}");
     assert!(worst <= 1.5 / 255.0, "max {worst}");
     assert!(mean <= 0.5 / 255.0, "mean {mean}");
+}
+
+/// A view larger than the device's textures, as a window past them has
+/// (issue 839), is drawn on a target held to them, both ways a view is
+/// drawn, and one within them at its own size.
+#[test]
+fn a_view_past_the_devices_textures_is_held_to_them() {
+    let Some((device, queue)) = device("the view's size check") else {
+        return;
+    };
+    let mut renderer = Renderer::new(&device, &queue);
+    let most = renderer.most_target;
+    let v = View::blank();
+    let (t, _) = renderer.render(most + 1, 8, &v);
+    assert_eq!((t.width(), t.height()), (most, 8));
+    // Culling: a tile the size of the view, one half past the target,
+    // and one wholly past it, with peaking over them.
+    let picture = renderer.encoded_texture(4, 4, &[128; 64]);
+    let over = most + 100;
+    for (view, rects) in [
+        (
+            (8, over),
+            [(0, 0, 8, over), (0, most - 8, 8, 50), (0, most + 4, 8, 50)],
+        ),
+        (
+            (over, 8),
+            [(0, 0, over, 8), (most - 8, 0, 50, 8), (most + 4, 0, 50, 8)],
+        ),
+    ] {
+        let tiles = rects.map(|rect| Tile {
+            texture: &picture,
+            full: (4, 4),
+            view: View {
+                frame_size: (4.0, 4.0),
+                ..View::blank()
+            },
+            rect,
+        });
+        let peaking = Some([1.0, 0.0, 0.0]);
+        let t = renderer.render_encoded(view.0, view.1, [0.0; 3], &tiles, peaking);
+        assert_eq!(
+            (t.width(), t.height()),
+            (view.0.min(most), view.1.min(most))
+        );
+    }
+    let cut = super::draw::cut_to;
+    assert_eq!(cut((2, 3, 10, 10), (100, 100)), Some((2, 3, 10, 10)));
+    assert_eq!(cut((95, 3, 10, 10), (100, 100)), Some((95, 3, 5, 10)));
+    assert_eq!(cut((100, 3, 10, 10), (100, 100)), None);
+    let (t, _) = renderer.render(120, 80, &v);
+    assert_eq!((t.width(), t.height()), (120, 80));
 }

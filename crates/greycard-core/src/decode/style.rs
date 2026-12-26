@@ -53,7 +53,9 @@
 //! does not list, follows `lib/Image/ExifTool/Panasonic.pm`
 //! (FilterEffect), and Olympus's Tone Level and Stacked Image tags,
 //! which exiv2 does not name, follow `lib/Image/ExifTool/Olympus.pm`
-//! (ToneLevel, StackedImage), and a Ricoh GR's maker note, which
+//! (ToneLevel, StackedImage), Fujifilm's grain size and the scale of
+//! its white balance shift follow `lib/Image/ExifTool/FujiFilm.pm`
+//! (GrainEffectSize, WhiteBalanceFineTune), and a Ricoh GR's maker note, which
 //! exiv2 does not read in a DNG, follows `lib/Image/ExifTool/Pentax.pm`
 //! (ImageTone, DynamicRangeExpansion, ShadowCorrection, LensCorr,
 //! ColorInfo) and `lib/Image/ExifTool/MakerNotes.pm`
@@ -286,6 +288,13 @@ pub struct CameraStyle {
     /// frames, frames with DR > 100% or D-Range Priority, unknown tag
     /// values, and other makers.
     pub recipe: Option<String>,
+    /// What was set on top of the style, in words to show: "DR400,
+    /// Color +2, Highlight -1, WB R+2 B-5". Unlike
+    /// [`CameraStyle::recipe`], which names a group to fit, it is there
+    /// at any dynamic range, says the white balance shift and the grain
+    /// too, and leaves out a value not known. `None` with everything
+    /// neutral, and for makers other than Fujifilm.
+    pub settings: Option<String>,
 }
 
 impl CameraStyle {
@@ -298,6 +307,7 @@ impl CameraStyle {
             adaptive: Vec::new(),
             peripheral_correction: None,
             recipe: None,
+            settings: None,
         }
     }
 
@@ -1836,6 +1846,9 @@ const FUJI_HIGHLIGHT_TONE: u16 = 0x1041;
 const FUJI_COLOR_CHROME_EFFECT: u16 = 0x1048;
 const FUJI_COLOR_CHROME_FX_BLUE: u16 = 0x104e;
 const FUJI_COLOR: u16 = 0x1003;
+const FUJI_WHITE_BALANCE_SHIFT: u16 = 0x100a;
+const FUJI_GRAIN_ROUGHNESS: u16 = 0x1047;
+const FUJI_GRAIN_SIZE: u16 = 0x104c;
 const FUJI_FILM_MODE: u16 = 0x1401;
 const FUJI_DYNAMIC_RANGE_SETTING: u16 = 0x1402;
 const FUJI_DEVELOPMENT_DYNAMIC_RANGE: u16 = 0x1403;
@@ -2361,33 +2374,83 @@ fn fujifilm_tone_label(raw: i64) -> Option<String> {
     }
 }
 
-/// Canonical Fujifilm recipe suffix for a DR100 frame with deterministic
-/// non-neutral tweaks; `None` when neutral or any nonzero value is unknown.
-fn fujifilm_recipe(
+/// The settings moved off neutral on top of a simulation, in the order
+/// a recipe names them: `None` for one whose value is not known.
+fn fujifilm_tweaks(
     is_color_sim: bool,
     color: Option<i64>,
     chrome: Option<i64>,
     chrome_blue: Option<i64>,
     highlight: Option<i64>,
     shadow: Option<i64>,
-) -> Option<String> {
-    let mut parts = Vec::new();
-    if is_color_sim && let Some(code) = color.filter(|&v| v != 0) {
-        parts.push(format!("Color {}", fujifilm_color_label(code)?));
-    }
-    if let Some(code) = chrome.filter(|&v| v != 0) {
-        parts.push(format!("Chrome {}", fujifilm_chrome_label(code)?));
-    }
-    if let Some(code) = chrome_blue.filter(|&v| v != 0) {
-        parts.push(format!("Chrome Blue {}", fujifilm_chrome_label(code)?));
-    }
-    if let Some(raw) = highlight.filter(|&v| v != 0) {
-        parts.push(format!("Highlight {}", fujifilm_tone_label(raw)?));
-    }
-    if let Some(raw) = shadow.filter(|&v| v != 0) {
-        parts.push(format!("Shadow {}", fujifilm_tone_label(raw)?));
-    }
+) -> Vec<Option<String>> {
+    let moved = |v: Option<i64>| v.filter(|&v| v != 0);
+    let named = |name: &str, label: Option<String>| label.map(|l| format!("{name} {l}"));
+    let chrome_label = |v| fujifilm_chrome_label(v).map(str::to_string);
+    [
+        moved(color)
+            .filter(|_| is_color_sim)
+            .map(|v| named("Color", fujifilm_color_label(v).map(str::to_string))),
+        moved(chrome).map(|v| named("Chrome", chrome_label(v))),
+        moved(chrome_blue).map(|v| named("Chrome Blue", chrome_label(v))),
+        moved(highlight).map(|v| named("Highlight", fujifilm_tone_label(v))),
+        moved(shadow).map(|v| named("Shadow", fujifilm_tone_label(v))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Canonical Fujifilm recipe suffix for a DR100 frame with deterministic
+/// non-neutral tweaks ([`fujifilm_tweaks`]); `None` when neutral or any
+/// nonzero value is unknown.
+fn fujifilm_recipe(tweaks: &[Option<String>]) -> Option<String> {
+    let parts: Vec<&str> = tweaks.iter().map(Option::as_deref).collect::<Option<_>>()?;
     (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// The dynamic range above 100% the camera applied, "DR400", chosen by
+/// hand or by its Auto; `None` at 100% or for a value not known.
+fn fujifilm_dr_label(get: impl Fn(u16) -> Option<i64>) -> Option<&'static str> {
+    let applied = match get(FUJI_DYNAMIC_RANGE_SETTING) {
+        Some(0) => get(FUJI_AUTO_DYNAMIC_RANGE),
+        Some(1) | None => get(FUJI_DEVELOPMENT_DYNAMIC_RANGE),
+        Some(512) => Some(230),
+        Some(513) => Some(400),
+        _ => None,
+    };
+    match applied {
+        Some(200) => Some("DR200"),
+        Some(230) => Some("DR230"),
+        Some(400) => Some("DR400"),
+        _ => None,
+    }
+}
+
+/// Fujifilm `GrainEffectRoughness` (`0x1047`) and `GrainEffectSize`
+/// (`0x104c`, absent on older bodies): "Weak Small", "Strong"; `None`
+/// for off or a roughness not known.
+fn fujifilm_grain_label(roughness: Option<i64>, size: Option<i64>) -> Option<String> {
+    let roughness = fujifilm_chrome_label(roughness?)?;
+    Some(match size {
+        Some(16) => format!("{roughness} Small"),
+        Some(32) => format!("{roughness} Large"),
+        _ => roughness.to_string(),
+    })
+}
+
+/// Fujifilm `WhiteBalanceFineTune` (`0x100a`), red then blue, in steps
+/// of the camera's own menu, which the file keeps times 20: "R+2 B-5",
+/// a side at 0 left out. `None` for no shift, and for a value that is
+/// not whole steps within the menu's 9 either way.
+fn fujifilm_shift_label(red: i64, blue: i64) -> Option<String> {
+    let step = |v: i64| (v % 20 == 0 && v.abs() <= 180).then_some(v / 20);
+    let parts: Vec<String> = [("R", step(red)?), ("B", step(blue)?)]
+        .into_iter()
+        .filter(|&(_, v)| v != 0)
+        .map(|(side, v)| format!("{side}{v:+}"))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 /// The settings in a Fujifilm maker note, `FUJIFILM` header and all.
@@ -2497,9 +2560,27 @@ fn fujifilm_from_note(note: &[u8]) -> Result<CameraStyle> {
             .push(Adaptive::known("Color Chrome FX Blue", true));
     }
 
+    let tweaks = fujifilm_tweaks(is_color_sim, color, chrome, chrome_blue, hl, sh);
     if dr_is_100 && style.group_key().is_some() {
-        style.recipe = fujifilm_recipe(is_color_sim, color, chrome, chrome_blue, hl, sh);
+        style.recipe = fujifilm_recipe(&tweaks);
     }
+
+    let dr = fujifilm_dr_priority(get)
+        .is_none()
+        .then(|| fujifilm_dr_label(get))
+        .flatten();
+    let grain = fujifilm_grain_label(get(FUJI_GRAIN_ROUGHNESS), get(FUJI_GRAIN_SIZE));
+    let shift = ifd
+        .get_entry(FUJI_WHITE_BALANCE_SHIFT)
+        .and_then(|e| fujifilm_shift_label(i32_at(&e.value, 0)?, i32_at(&e.value, 1)?));
+    let settings: Vec<String> = dr
+        .map(str::to_string)
+        .into_iter()
+        .chain(tweaks.into_iter().flatten())
+        .chain(grain.map(|g| format!("Grain {g}")))
+        .chain(shift.map(|s| format!("WB {s}")))
+        .collect();
+    style.settings = (!settings.is_empty()).then(|| settings.join(", "));
 
     Ok(style)
 }
@@ -4460,6 +4541,72 @@ pub(crate) mod tests {
             Some("Fujifilm Astia D-Range Priority Weak")
         );
         assert_eq!(drp.recipe, None);
+    }
+
+    #[test]
+    fn fujifilm_settings_say_what_was_moved() {
+        let shift = |red: i32, blue: i32| {
+            let v = [red.to_le_bytes(), blue.to_le_bytes()].concat();
+            (FUJI_WHITE_BALANCE_SHIFT, SLONG, 2, v)
+        };
+        let base = |more: Vec<(u16, u16, u32, Vec<u8>)>| {
+            let mut entries = vec![short(FUJI_FILM_MODE, 0x600)];
+            entries.extend(more);
+            entries.sort_by_key(|e| e.0);
+            fuji(&entries)
+        };
+        // An X-T5's, as the camera wrote it: DR400, so no recipe.
+        let xt5 = base(vec![
+            short(FUJI_COLOR, 0x100),
+            shift(40, -100),
+            slong(FUJI_SHADOW_TONE, 16),
+            slong(FUJI_HIGHLIGHT_TONE, 32),
+            slong(FUJI_GRAIN_ROUGHNESS, 32),
+            slong(FUJI_COLOR_CHROME_EFFECT, 64),
+            slong(FUJI_GRAIN_SIZE, 16),
+            slong(FUJI_COLOR_CHROME_FX_BLUE, 32),
+            short(FUJI_DYNAMIC_RANGE_SETTING, 1),
+            short(FUJI_DEVELOPMENT_DYNAMIC_RANGE, 400),
+        ]);
+        assert_eq!(xt5.style.as_deref(), Some("Classic Chrome"));
+        assert_eq!(xt5.recipe, None);
+        assert_eq!(
+            xt5.settings.as_deref(),
+            Some(
+                "DR400, Color +2, Chrome Strong, Chrome Blue Weak, Highlight -2, Shadow -1, \
+                 Grain Weak Small, WB R+2 B-5"
+            )
+        );
+
+        // All neutral says nothing.
+        let neutral = base(vec![
+            short(FUJI_COLOR, 0),
+            shift(0, 0),
+            slong(FUJI_GRAIN_ROUGHNESS, 0),
+            short(FUJI_DYNAMIC_RANGE_SETTING, 1),
+            short(FUJI_DEVELOPMENT_DYNAMIC_RANGE, 100),
+        ]);
+        assert_eq!(neutral.settings, None);
+
+        // Auto says the range it chose.
+        let auto = base(vec![
+            short(FUJI_DYNAMIC_RANGE_SETTING, 0),
+            short(FUJI_AUTO_DYNAMIC_RANGE, 200),
+        ]);
+        assert_eq!(auto.settings.as_deref(), Some("DR200"));
+
+        // One side shifted, one side; a value not known is left out and
+        // the rest said, where a recipe would be none.
+        let odd = base(vec![
+            short(FUJI_COLOR, 0x7777),
+            shift(0, 60),
+            slong(FUJI_SHADOW_TONE, 8),
+            short(FUJI_DYNAMIC_RANGE_SETTING, 256),
+        ]);
+        assert_eq!(odd.recipe, None);
+        assert_eq!(odd.settings.as_deref(), Some("Shadow -0.5, WB B+3"));
+        assert_eq!(base(vec![shift(7, 0)]).settings, None);
+        assert_eq!(base(vec![shift(400, 0)]).settings, None);
     }
 
     #[test]

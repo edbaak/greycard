@@ -479,6 +479,7 @@ fn export_set(
                 read_position: false,
                 seed_blend: false,
                 ours: None,
+                ours_beside: Vec::new(),
                 moved_from: None,
                 out: out.join(format!("{n}.jpg")),
             }

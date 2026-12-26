@@ -62,7 +62,10 @@ use crate::{
     camera::ProfileChoice,
     grading::Wheel,
     grain::Grain,
-    levels::{CURVATURE_LEVEL, NEGATIVE_LEVEL, PERSPECTIVE_STRENGTH_LEVEL, QUICK_BRUSH_LEVEL},
+    levels::{
+        CURVATURE_LEVEL, FILL_EDGE_LEVEL, NEGATIVE_LEVEL, PERSPECTIVE_STRENGTH_LEVEL,
+        QUICK_BRUSH_LEVEL,
+    },
     look::LutChoice,
 };
 
@@ -154,6 +157,7 @@ pub(crate) const LATER: &[(&str, u32, &str)] = &[
     ("enum Demosaic::Markesteijn3Bilinear", 33, "variant"),
     ("enum Demosaic::MimizanBilinear", 33, "variant"),
     ("geometry.strength", PERSPECTIVE_STRENGTH_LEVEL, "100.0"),
+    ("geometry.fill_edge", FILL_EDGE_LEVEL, "false"),
     ("adjustments[].masking_brush", QUICK_BRUSH_LEVEL, "null"),
 ];
 
@@ -796,6 +800,7 @@ fn geometry_tree(g: &crate::Geometry) -> Value {
         aspect => aspect_tree,
         portrait,
         past_edge,
+        fill_edge,
     } never { decided })
 }
 
@@ -871,6 +876,8 @@ fn film_tree(f: &crate::Film) -> Value {
             exposure,
             halation,
             grain,
+            halation_amount,
+            grain_amount,
             filter => en_of(lens_filter_enum),
         }
     )
@@ -1233,6 +1240,8 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
         exposure: 0.25,
         halation: false,
         grain: false,
+        halation_amount: 0.5,
+        grain_amount: 1.5,
         filter: crate::LensFilter::Red,
     };
     e.lens.chosen = LensChoice::Database("A lens".into());
@@ -1248,6 +1257,7 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
     e.geometry.shear = -3.0;
     e.geometry.strength = 70.0;
     e.geometry.past_edge = true;
+    e.geometry.fill_edge = true;
     e.negative = Negative {
         enabled: true,
         film_type: NegativeKind::ColorNegative,
@@ -2210,6 +2220,7 @@ fn an_edit_without_a_lift_keeps_its_floor_and_writes_none() {
         e.own_render = None;
         e.own_tone_curve = false;
         e.geometry.past_edge = false;
+        e.geometry.fill_edge = false;
         e.effects = Effects::default();
         e.lens_blur = Default::default();
         e.film = Default::default();

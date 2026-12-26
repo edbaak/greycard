@@ -66,7 +66,8 @@ pub(super) fn keep_open(
     let path = frame.path.clone();
     let name = frame.said();
     let said = |frame: Frame| deliver(Outcome::EditedKept { frame });
-    let is_edited = crate::edited_pictures::is_edited(&path, &keep.edit, keep.iso);
+    let is_edited =
+        crate::edited_pictures::is_edited(&path, &keep.edit, keep.start.as_deref(), keep.iso);
     if !is_edited {
         let hash = greycard_library::hash_file(&path).ok();
         if edited.reset(&frame, hash.as_deref()) {
@@ -157,12 +158,13 @@ pub(super) fn keep_open(
             && crate::stages::same_develop(edit, &keep.edit, &base.facts_at(turn), lenses)
     };
     // On the CPU the window's walk keeps its developed picture; on the
-    // device it is the texture on screen.
+    // device it is the texture on screen. Under a film, on either, it
+    // is the print sent to the window ([`developed_picture`]).
     let cpu = base
         .developed_as
         .as_ref()
         .filter(|(edit, turn)| of_keep(edit, *turn))
-        .and_then(|_| base.kept.picture(crate::stages::Keep::Developed).cloned())
+        .and_then(|_| developed_picture(base))
         .map(|image| (image, base.left_out.clone()));
     // A texture sharpened only as far as the window showed it is not
     // the edit's picture: the save waits for the settle.
@@ -200,18 +202,36 @@ pub(super) fn keep_open(
         return None;
     }
     let camera = base.facts_at(keep.turn).camera();
+    // The corners past the picture's edge are filled after the develop:
+    // the pictures wait for them, as for its fills.
+    let source = cpu.as_ref().map_or_else(
+        || gpu.map_or((0, 0), |(s, _)| (s.texture.width(), s.texture.height())),
+        |(developed, _)| developed.size(),
+    );
+    let edges = match edges_for(base, &keep.edit.geometry, source, camera) {
+        Some(Ok(edges)) => edges,
+        Some(Err(why)) => {
+            tracing::info!(
+                "the edit's pictures of {name}: not kept, {}",
+                corners_words(&why)
+            );
+            failed(why_no_corners(&why, ai.runtime_off()));
+            left(edited);
+            return None;
+        }
+        None if leaving => {
+            left(edited);
+            return None;
+        }
+        None => return Some(keep),
+    };
     let factor = |source: (u32, u32)| {
         crate::edited_pictures::factor_for(source, &keep.edit.geometry, camera)
     };
     let (developed, source, factor, read_back) = match (cpu, gpu) {
-        (Some((image, _)), _) => {
-            let source = (image.width as u32, image.height as u32);
-            (
-                crate::edited_pictures::Developed::Full(image),
-                source,
-                factor(source),
-                None,
-            )
+        (Some((developed, _)), _) => {
+            let source = developed.size();
+            (developed, source, factor(source), None)
         }
         (None, Some((s, ctx))) => {
             let source = (s.texture.width(), s.texture.height());
@@ -264,6 +284,7 @@ pub(super) fn keep_open(
             ),
             edit: keep.edit,
             camera,
+            edges,
             own_curve: base.meta.own_curve.clone(),
         },
     };
@@ -272,6 +293,66 @@ pub(super) fn keep_open(
         crate::edited_pictures::keep(&on, job, |frame| deliver(Outcome::EditedKept { frame }))
     }));
     None
+}
+
+/// What the corners of a picture of `source` pixels under `geometry` are
+/// filled with, from what the last develop's were (`Job::Edges`): nothing
+/// for a picture that leaves none empty, or whose are written black (the
+/// fill off, or its edge too far off), and why for one that was refused.
+/// None while they are still to be made.
+fn edges_for(
+    base: &FrameKept,
+    geometry: &greycard_edit::Geometry,
+    source: (u32, u32),
+    camera: Option<greycard_edit::geometry::Crop>,
+) -> Option<Result<Option<Arc<greycard_render::edges::Edges>>, crate::ai::NoFill>> {
+    let (w, h) = (source.0 as usize, source.1 as usize);
+    let Ok(Some(reach)) = greycard_render::edges::Reach::of(geometry, w, h, camera) else {
+        return Some(Ok(None));
+    };
+    match &base.edges {
+        Some((at, Ok(made))) if *at == reach => Some(Ok(Some(made.clone()))),
+        Some((at, Err(why))) if *at == reach => Some(Err(why.clone())),
+        _ => None,
+    }
+}
+
+/// The picture of the last develop in memory that a save's pictures
+/// are made of: the film's print where the develop ended at one
+/// ([`FrameKept::printed`]), and none where it printed and that is not
+/// held (a drag's quick print); else the developed picture a walk on
+/// the CPU keeps. Under a film that keep is the scene before the
+/// print, there so a move of the film walks again from it, and never
+/// the edit's picture.
+pub(super) fn developed_picture(base: &FrameKept) -> Option<crate::edited_pictures::Developed> {
+    if base.meta.source.is_film() {
+        return base
+            .printed
+            .clone()
+            .map(crate::edited_pictures::Developed::Halves);
+    }
+    base.kept
+        .picture(crate::stages::Keep::Developed)
+        .cloned()
+        .map(crate::edited_pictures::Developed::Full)
+}
+
+/// What a refusal of the corners is said as.
+fn corners_words(why: &crate::ai::NoFill) -> String {
+    format!("the corners: {}", crate::ai::no_edges_words(why))
+}
+
+/// What the tile of a frame whose corners were refused says, as
+/// [`why_left`] has it: LaMa not downloaded, or no ONNX Runtime to run
+/// it (`runtime_off`), leaves it unmarked.
+pub(super) fn why_no_corners(why: &crate::ai::NoFill, runtime_off: bool) -> crate::reduced::Why {
+    use crate::reduced::Why;
+    let words = vec![corners_words(why)];
+    if runtime_off || matches!(why, crate::ai::NoFill::Missing(_)) {
+        Why::NoModel(words)
+    } else {
+        Why::Without(words)
+    }
 }
 
 /// What the tile of a frame whose keep left `left_out` out says: a

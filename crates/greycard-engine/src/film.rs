@@ -35,7 +35,10 @@ use greycard_film::{
     COUPLERS, EXTRA_PROFILES, Film, Image, LensFilter, Model, ModelCache, Params, Path,
     SPEKTRAFILM, SpatialParams, Store,
 };
+use greycard_render::finish::FilmPrint;
 
+/// Mid grey, linear.
+const MID_GREY: f64 = 0.18;
 /// The format the passes' microns are laid on: a 35 mm frame's long
 /// edge, millimeters.
 pub const FORMAT_MM: f64 = 35.0;
@@ -170,8 +173,9 @@ fn read_pack() -> Option<Arc<Pack>> {
         return None;
     }
     // `COUPLERS` is required with `SPEKTRAFILM` so every machine with
-    // film renders the base stocks identically; optional profile packs
-    // join when present whole (`Store::load_with_couplers`).
+    // film renders the slides added beside it identically; optional
+    // profile packs join when present whole
+    // (`Store::load_with_couplers`).
     match store.load_with_couplers(&SPEKTRAFILM, &COUPLERS, EXTRA_PROFILES) {
         Ok(p) => {
             tracing::info!(
@@ -659,12 +663,19 @@ pub struct FilmStage {
     pub scan: bool,
     /// The filter in front of the lens.
     pub filter: LensFilter,
-    pub halation: bool,
-    pub grain: bool,
+    /// The film's halation and grain as shares of its own, 0 to 2:
+    /// at 0 the pass is not run.
+    pub halation: f32,
+    pub grain: f32,
     /// The size the print is made at, laid back on the frame's after:
     /// a window's quick round's, about the size it is shown at ([`quick`]);
     /// none for the frame's own.
     pub size: Option<(usize, usize)>,
+    /// The picture handed to the stage is the frame's reduced by this
+    /// ([`crate::stages::Stage::ReduceHeld`], a held slider's): its
+    /// passes are the whole frame's, seen as small ([`film_for`]). One
+    /// for the frame's own.
+    pub reduced_by: u32,
 }
 
 /// The stage for `film` with the scene at `scene_stops`, or why there
@@ -732,9 +743,10 @@ pub fn stage_with(
         },
         scan,
         filter: lens_filter(film.filter),
-        halation: film.halation,
-        grain: film.grain,
+        halation: film.halation_held(),
+        grain: film.grain_held(),
         size: None,
+        reduced_by: 1,
     })
 }
 
@@ -747,6 +759,22 @@ fn printed_on(stage: &FilmStage) -> String {
     }
 }
 
+/// What the finish reads of `stage`'s film ([`FilmPrint`]): the stops it
+/// was exposed at, and where its print has each neutral grey, on the
+/// `model` it is printed by, its spatial passes, which leave a flat
+/// field as it is, left out.
+fn read_print(model: &Model, stage: &FilmStage) -> FilmPrint {
+    let luma = stage_params(stage).output.to_xyz()[1];
+    let greys = FilmPrint::GREYS.map(|stops| {
+        // As the scene has it before the film's exposure.
+        let grey = MID_GREY * 2f64.powf(f64::from(stops - stage.scene_stops));
+        let o = model.render([grey; 3], PATH);
+        let y = luma[0] * o[0] + luma[1] * o[1] + luma[2] * o[2];
+        (y.max(1e-6) / MID_GREY).log2() as f32
+    });
+    FilmPrint::of(stage.scene_stops, greys)
+}
+
 /// The film with its passes for a frame `w` by `h` under `stage`.
 fn film_for(pack: &Arc<Pack>, stage: &FilmStage, w: usize, h: usize) -> Result<Film, String> {
     let p = stage_params(stage);
@@ -754,13 +782,14 @@ fn film_for(pack: &Arc<Pack>, stage: &FilmStage, w: usize, h: usize) -> Result<F
     let profile = pack
         .profile(&stage.negative)
         .ok_or_else(|| format!("no stock {}", stage.negative))?;
-    let mut sp = SpatialParams::for_film(profile, pixel_um(FORMAT_MM, w, h), SEED);
-    if !stage.halation {
-        sp.halation = None;
-    }
-    if !stage.grain {
-        sp.grain = None;
-    }
+    let mut sp = SpatialParams::for_film(profile, pixel_um(FORMAT_MM, w, h), SEED)
+        .reduced_by(stage.reduced_by);
+    // At its own amount each is its default to the bit.
+    let at = |amount: f32| (amount > 0.0).then_some(f64::from(amount));
+    sp.halation = sp
+        .halation
+        .and_then(|h| at(stage.halation).map(|a| h.at(a)));
+    sp.grain = sp.grain.and_then(|g| at(stage.grain).map(|a| g.at(a)));
     Film::with_model(model, profile, &p, &sp).map_err(|e| e.to_string())
 }
 
@@ -812,7 +841,8 @@ pub fn quick(w: usize, h: usize, zoom: f32) -> Option<(usize, usize)> {
 
 /// What [`apply`] hands back: the print, or the walk's give-way.
 pub enum Applied {
-    Printed(WorkingImage),
+    /// The print, and what the finish reads of its film.
+    Printed(WorkingImage, FilmPrint),
     GaveWay,
 }
 
@@ -932,7 +962,7 @@ pub fn apply_with(
         },
         started.elapsed().as_secs_f64()
     );
-    Ok(Applied::Printed(out))
+    Ok(Applied::Printed(out, read_print(film.model(), stage)))
 }
 
 /// The decline of a print of `pixels` for the card's room: said as it
@@ -1018,13 +1048,26 @@ fn megapixels(w: usize, h: usize) -> f64 {
     (w * h) as f64 / 1e6
 }
 
+/// The size [`apply_on_device`] prints a `w` by `h` picture at under
+/// `stage`: a quick print's where it names one smaller than the picture,
+/// else the picture's own.
+pub(crate) fn device_size(stage: &FilmStage, (w, h): (usize, usize)) -> (usize, usize) {
+    stage
+        .size
+        .filter(|&(qw, qh)| qw > 0 && qh > 0 && qw < w && qh < h)
+        .unwrap_or((w, h))
+}
+
 /// [`apply`] on a device: the same print of the same picture under
 /// the same stage, greycard-gpu's twin of the CPU's render (within its
 /// tests' tolerance: the per-pixel model's f32 against f64, and a
 /// grain's count tipped by one at a few pixels in a thousand), the
 /// quick print taken down and laid back up on the CPU as there. It
 /// asks `give_way` before it starts and before each dispatch; a yes
-/// ends it with nothing kept. What the device cannot print
+/// ends it with nothing kept. Short of the card, `let_go`, told the
+/// print's bytes and what is free, may let go of idle model sessions
+/// ([`crate::walk::Models::let_go_for_op`]) before it is given up. What
+/// the device cannot print
 /// ([`greycard_gpu::Error::Unsupported`]: no pack or no such stock, or
 /// a card whose free memory is short of the print's peak,
 /// [`greycard_gpu::Context::film_print_bytes`]) is the CPU's to print,
@@ -1034,6 +1077,7 @@ pub fn apply_on_device(
     image: &WorkingImage,
     stage: &FilmStage,
     give_way: &dyn Fn() -> bool,
+    let_go: &mut dyn FnMut(u64, u64) -> bool,
 ) -> greycard_gpu::Result<Applied> {
     use greycard_gpu::Error;
     let (w, h) = (image.width, image.height);
@@ -1042,10 +1086,8 @@ pub fn apply_on_device(
     // as the whole frame's print is, before anything is made for it.
     ctx.film_fits(w, h)?;
     let pack = pack().ok_or_else(|| Error::Unsupported("no film data".into()))?;
-    let at = stage
-        .size
-        .filter(|&(qw, qh)| qw > 0 && qh > 0 && qw < w && qh < h);
-    let (pw, ph) = at.unwrap_or((w, h));
+    let (pw, ph) = device_size(stage, (w, h));
+    let at = ((pw, ph) != (w, h)).then_some((pw, ph));
     #[cfg(test)]
     tests::note_print(tests::Print::AskedOfDevice, (pw, ph));
     let film = film_for(&pack, stage, pw, ph).map_err(Error::Unsupported)?;
@@ -1053,17 +1095,17 @@ pub fn apply_on_device(
         return Ok(Applied::GaveWay);
     }
     // Its working set asked of the card first, as the denoise's is:
-    // short, the CPU's print for this frame, and nothing noted against
-    // the card.
+    // short with the idle models' sessions gone too, the CPU's print
+    // for this frame, and nothing noted against the card.
     let need = greycard_gpu::Context::film_print_bytes(pw, ph);
-    if let Some(why) = crate::ai::op_room(need, "the film", || ctx.release()) {
+    if let Some(why) = crate::ai::op_room(need, "the film", || ctx.release(), let_go) {
         return Err(Error::Unsupported(room_declined(ctx, pw * ph, why)));
     }
     let started = Instant::now();
     let small = at.map(|size| shrink(image, size));
     let passes = ctx.film_passes(&film)?;
     let uploaded = ctx.upload(small.as_ref().unwrap_or(image))?;
-    let printed = match ctx.film_print_until(&uploaded, &passes, give_way) {
+    let printed = match ctx.film_print_until(uploaded, &passes, give_way) {
         Ok(p) => p,
         Err(Error::GaveWay) => {
             tracing::debug!(
@@ -1079,8 +1121,9 @@ pub fn apply_on_device(
     // by ([`prints_on_device`]): the latest stands, so a card that has
     // slowed (a larger frame, another load) is seen to. Never a quick
     // print's, whose size says nothing of the whole frame's time, and
-    // never one that gave way or failed, which return above.
-    if at.is_none() {
+    // never one that gave way or failed, which return above. Nor a held
+    // slider's, of the picture reduced.
+    if at.is_none() && stage.reduced_by == 1 {
         ctx.note_film_seconds_per_megapixel(started.elapsed().as_secs_f64() / megapixels(w, h));
     }
     #[cfg(test)]
@@ -1102,7 +1145,7 @@ pub fn apply_on_device(
         },
         started.elapsed().as_secs_f64()
     );
-    Ok(Applied::Printed(out))
+    Ok(Applied::Printed(out, read_print(film.model(), stage)))
 }
 
 /// `image` taken down to `(w, h)`: each pixel the mean of the source's

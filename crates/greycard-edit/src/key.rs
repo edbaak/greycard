@@ -111,8 +111,12 @@ pub const DEVELOP_RECIPE: u32 = 9;
 /// own points, and its specks taken out, by `negative-convert-1`.
 /// 17: Clarity's and Structure's shadow fade and luminance floor at a
 /// merge's exposed scale, by the engine's recipes (0x8019 and 0x801a),
-/// as at 8: the Detail section is past the masks' tap.
-pub const PROCESS_KEYED: u32 = 17;
+/// as at 8: the Detail section is past the masks' tap. 18: the Bayer
+/// CA fitted as a lens, and the finish's guide at an edge, by the
+/// engine's recipes (0x801d and 0x801e; 0x801b and 0x801c with the CA
+/// alone), as at 7: the CA is before the masks' tap, and the finish is
+/// past it.
+pub const PROCESS_KEYED: u32 = 18;
 
 /// The processes re-keyed by [`greycard_core::decode::DNG_DECODE`]
 /// rather than a recipe, each with the version raised for it: the
@@ -305,7 +309,13 @@ pub const LENS_BLUR: &str = "lens-blur-1";
 ///
 /// 2: per-stock DIR-coupler presets (`presets/couplers.toml`) and
 /// Langmuir saturation, 2026-12-21.
-pub const FILM: &str = "film-2";
+///
+/// 3: those for the color slides added beside the base pack alone;
+/// every other stock back on `film-1`'s gammas, 2026-12-21.
+///
+/// 4: Shadows and Whites over the print act where the scene has its
+/// shadows and its middle (`FilmPrint` in `finish.rs`), 2026-12-21.
+pub const FILM: &str = "film-4";
 /// What an acting lens blur's key takes in, in order.
 pub const LENS_BLUR_STAGES: &[&str] = &[LENS_BLUR, DEPTH_VERSION];
 
