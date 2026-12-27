@@ -1,0 +1,3 @@
+# Image pipeline regression
+
+Add an optional Python tool for systematic, file-based CPU export regression. The render gate remains the fast internal guard for existing edits and migrations; this tool adds full-resolution RGB16 comparisons through the CLI, using controlled DNG and TIFF fixtures. Approved images live outside Git and are never updated by regression execution. Normal runs retain reports, with selective reruns and explicit evidence retention for investigation. See tools/image-pipeline-regression/DESIGN-RATIONALE.md for the comparison and future fixture-generation reuse opportunities. No build or CI changes are required.

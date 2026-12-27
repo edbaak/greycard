@@ -1,0 +1,6 @@
+__pycache__/
+.venv/
+/fixtures/
+/runs/
+/reports/
+/evidence/

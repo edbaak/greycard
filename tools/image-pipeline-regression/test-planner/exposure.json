@@ -1,0 +1,27 @@
+{
+  "control": "exposure",
+  "automated": {
+    "min": "-5",
+    "max": "5",
+    "default": "0",
+    "unit": "EV",
+    "step": null
+  },
+  "automated_fixtures": [
+    "dng/tonal_ramp",
+    "dng/tonal_zones",
+    "tiff/tonal_ramp",
+    "tiff/tonal_zones"
+  ],
+  "profiles": {
+    "regression": 5,
+    "exhaustive": 1
+  },
+  "export": {
+    "format": "TIFF",
+    "bits": 16,
+    "color_space": "sRGB",
+    "resize": false,
+    "output_sharpening": false
+  }
+}
