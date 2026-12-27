@@ -27,10 +27,7 @@ use crate::worker::Worker;
 use crate::{
     App, CompareTile, FilterChip, FilterState, STATE, Shared, State, cull, filter, placeholder,
 };
-
-// The status line's words for a picture and its zoom, in the library
-// beside the placeholder's line that says them too.
-pub(crate) use crate::placeholder::{picture_words, zoom_words};
+use greycard_engine::reduced::Standing;
 
 /// The panel's tab while culling, which the tab bar does not list:
 /// the develop sections go away by their own condition and the
@@ -148,8 +145,9 @@ pub(crate) struct Cull {
     /// turned: a redraw of the preview already on the GPU, since the
     /// turn rides in the same matrix the edit's quarter turns do.
     pub(crate) turned: Option<std::time::Instant>,
-    /// The status line as last set, so it is set only on a change.
-    pub(crate) status: String,
+    /// Last view state the status line was updated for, so redraws do not
+    /// clear messages.
+    pub(crate) line_for: Option<LineFor>,
     /// A line said before the status line's own once the frame is drawn
     /// again: a merge made again under the loupe, which a develop's
     /// stash does not reach in culling.
@@ -193,8 +191,8 @@ pub(crate) struct Cull {
     /// held, by cell: each one's zoom and its center as a fraction of
     /// its frame. The others follow the open one.
     pub(crate) held_views: HashMap<usize, (HeldZoom, (f32, f32))>,
-    /// Compare on Developed's tiles as last told to the worker
-    /// (`ask_tile_edits`).
+    /// Compare tiles waiting on a reduced develop ([`edit_tiles`]), as
+    /// last sent to the worker (`ask_tile_edits`).
     pub(crate) edit_tiles: Vec<usize>,
     /// Compare tiles zoomed in: past their fit, or at a named level that
     /// asks for the full picture (`magnified_tiles`). Only these request
@@ -276,12 +274,8 @@ impl Cull {
         }
     }
 
-    /// The pair kept, or none, with the window's pin lit to match. The
-    /// status line's word for a kept frame goes with it.
+    /// The pair kept, or none, with the window's pin lit to match.
     pub(crate) fn keep_pair(&mut self, app: &App, pair: Option<Pair>) {
-        if self.pair.is_some() {
-            self.note = None;
-        }
         if pair.is_none() {
             self.others.clear();
         }
@@ -428,6 +422,46 @@ impl Cull {
         }
     }
 
+    /// True when tile `cell` expects a developed picture (Compare on
+    /// Developed, or an edited tile in Compare versions).
+    pub(crate) fn tile_wants_edit(&self, cell: usize, edited: bool) -> bool {
+        (self.edits && self.compare > 1)
+            || (edited
+                && self.versions_of.is_some()
+                && self.set.as_ref().is_some_and(|s| s.contains(&cell)))
+    }
+
+    /// Returns `(developing, camera_jpeg)` for tile `cell`, where `coming`
+    /// means a develop is in progress or queued. Checks the view-size copy
+    /// (`cache.get`) so zooming onto the full camera JPEG does not hide an
+    /// in-progress develop. Once developed, zooming onto `cache.full`
+    /// shows the camera picture pill.
+    pub(crate) fn tile_stand_in(&self, cell: usize, edited: bool, coming: bool) -> (bool, bool) {
+        if !self.tile_wants_edit(cell, edited) {
+            (false, false)
+        } else if self.cache.get(cell).is_some_and(|p| !p.edited) {
+            (coming, !coming)
+        } else if self.cache.best(cell).is_none() {
+            // No picture yet. With no camera picture to read, the develop
+            // is the only one coming.
+            let unread = self.failed.contains_key(&cell);
+            (coming && unread, !unread)
+        } else {
+            // Developed preview is ready, but zoomed onto the full camera JPEG.
+            (false, self.cache.full(cell).is_some_and(|p| !p.edited))
+        }
+    }
+
+    /// True when tile `cell` is zoomed in past its fit and still drawn
+    /// from its edit picture, because its full camera JPEG is not one of
+    /// those loaded (`whole`). In Compare versions only the chosen tile's
+    /// is.
+    pub(crate) fn zoomed_on_edit(&self, cell: usize, whole: &[usize]) -> bool {
+        self.magnified.as_ref().is_some_and(|m| m.contains(&cell))
+            && !whole.contains(&cell)
+            && self.cache.best(cell).is_some_and(|p| p.edited)
+    }
+
     /// Whether `file`'s own picture is still worth asking its file for.
     fn wants_file(&self, cell: usize) -> bool {
         !self.failed.contains_key(&cell) && !self.file_failed.contains(&cell)
@@ -450,7 +484,7 @@ impl Cull {
             reach: cull::reach_for(size),
             switched: None,
             turned: None,
-            status: String::new(),
+            line_for: None,
             said: None,
             note: None,
             versions_of: None,
@@ -719,7 +753,14 @@ pub(crate) fn leave_cull(st: &mut State, app: &App, worker: &Worker, with: Optio
         let (small, local, own) = (preview.small(), preview.origin(), preview.own_size());
         st.culling.placeholder = Some(placeholder::Wait::held(c, st.develop.generation));
         show_overlays(st, app, true);
-        say_placeholder(app, shown, small, local, (st.develop.zoom, own));
+        say_placeholder(
+            app,
+            st.path_of(c),
+            shown,
+            small,
+            local,
+            (st.develop.zoom, own),
+        );
     }
     // A frame standing in under an unreadable sidecar keeps its
     // warning up while it develops, as an open keeps it.
@@ -856,6 +897,7 @@ pub(crate) fn leave_developed(st: &mut State, app: &App) -> bool {
         return false;
     };
     app.set_cull_developed(false);
+    app.set_edit_unmade(false);
     app.set_panel_tab(tab);
     set_loupe_cull(st, false);
     tracing::info!("culling: off, developed");
@@ -1669,9 +1711,36 @@ pub(crate) fn cull_refresh(st: &mut State) {
     st.culling.prefetch.want(wants);
 }
 
+/// Per-tile edit state read before drawing Compare tiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TileEdit {
+    edited: bool,
+    coming: bool,
+    failed: bool,
+}
+
+/// Read [`TileEdit`] for cell `c`. Offline roots, failed file reads, and
+/// a disabled thumbnail cache clear `coming`.
+fn tile_edit(st: &State, worker: Option<&Worker>, c: usize) -> TileEdit {
+    let standing = worker
+        .zip(st.key_of(c))
+        .and_then(|(w, frame)| w.edit_standing(&frame));
+    let unread = crate::rows::is_offline(st, c)
+        || st
+            .culling
+            .cull
+            .as_ref()
+            .is_some_and(|cull| cull.file_failed.contains(&c));
+    TileEdit {
+        edited: crate::edited::held_edited(st, c),
+        coming: !unread && standing == Some(Standing::Coming),
+        failed: standing == Some(Standing::Failed),
+    }
+}
+
 /// The tiles of Compare on Developed, by cell: the frames whose edit's
-/// pictures the reducer makes wherever they stand in the list
-/// (`browser::near_cells`). None elsewhere.
+/// pictures the reducer makes wherever they stand in the list.
+/// None elsewhere.
 pub(crate) fn developed_tiles(st: &State) -> Vec<usize> {
     match st.culling.cull.as_ref() {
         Some(cull) if cull.edits && cull.compare > 1 => cull
@@ -1680,6 +1749,56 @@ pub(crate) fn developed_tiles(st: &State) -> Vec<usize> {
             .map(|&r| st.views.shown[r])
             .collect(),
         _ => Vec::new(),
+    }
+}
+
+/// Tiles whose reduced develop Compare waits on: all tiles on
+/// Developed, and edited tiles in Compare versions.
+pub(crate) fn edit_tiles(st: &State) -> Vec<usize> {
+    match st.culling.cull.as_ref() {
+        Some(cull) if cull.compare > 1 => cull
+            .rows(&st.views.shown)
+            .iter()
+            .map(|&r| st.views.shown[r])
+            .filter(|&c| cull.tile_wants_edit(c, crate::edited::held_edited(st, c)))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Forget the failed reads of the frames under `back`, roots online
+/// again, and read them again.
+pub(crate) fn read_again_under(st: &mut State, back: &[&PathBuf]) {
+    let Some(cull) = st.culling.cull.as_ref() else {
+        return;
+    };
+    let failed: Vec<usize> = cull
+        .failed
+        .keys()
+        .chain(&cull.file_failed)
+        .copied()
+        .filter(|&c| back.iter().any(|r| st.path_of(c).starts_with(r)))
+        .collect();
+    if failed.is_empty() {
+        return;
+    }
+    if let Some(cull) = st.culling.cull.as_mut() {
+        for c in failed {
+            cull.failed.remove(&c);
+            cull.file_failed.remove(&c);
+        }
+    }
+    cull_refresh(st);
+}
+
+/// Re-request Compare tile develops after an offline root returns or
+/// the thumbnail cache is re-enabled.
+pub(crate) fn tiles_ask_again(st: &mut State, worker: &Worker) {
+    for c in edit_tiles(st) {
+        crate::rows::ask_shown(st, worker, c);
+    }
+    if let Some(app) = st.window.app.upgrade() {
+        app.window().request_redraw();
     }
 }
 
@@ -1692,14 +1811,15 @@ pub(crate) fn developed_tiles(st: &State) -> Vec<usize> {
 /// at the edit the one-frame view opens it with (`Edited::shows_tile`),
 /// its thumbnail the camera's all the same.
 fn ask_tile_edits(st: &mut State) {
-    let tiles = developed_tiles(st);
+    let tiles = edit_tiles(st);
     let Some(cull) = st.culling.cull.as_mut() else {
         return;
     };
     if cull.edit_tiles == tiles {
         // The list rebuilt under the tiles told the worker of others
         // (`rebuild_browser`), before they stood where they do now.
-        if let Some(worker) = crate::WORKER.with(|w| w.borrow().clone())
+        if cull.edits
+            && let Some(worker) = crate::WORKER.with(|w| w.borrow().clone())
             && tiles
                 .iter()
                 .filter_map(|&c| st.key_of(c))
@@ -1936,7 +2056,7 @@ pub(crate) fn start_placeholder(st: &mut State, app: &App, cell: usize) {
     // and the developed picture is what shows, or on a share nothing.
     // The line said over a picture of another frame goes with it.
     if standing_in(st).is_none() {
-        app.set_placeholder_status("".into());
+        clear_placeholder_words(app);
     }
     show_overlays(st, app, standing_in(st).is_some() || waits_bare(st));
 }
@@ -1945,7 +2065,7 @@ pub(crate) fn start_placeholder(st: &mut State, app: &App, cell: usize) {
 /// another frame carried, and none of its own on its way here.
 fn wait_bare(st: &mut State, app: &App, cell: usize) {
     st.culling.placeholder = Some(placeholder::Wait::asked(cell, st.develop.generation, None));
-    app.set_placeholder_status("".into());
+    clear_placeholder_words(app);
     show_overlays(st, app, standing_in(st).is_some() || waits_bare(st));
 }
 
@@ -2259,6 +2379,7 @@ fn say_standing(st: &State, app: &App, cell: usize) {
     let shown = (shown.0.round() as u32, shown.1.round() as u32);
     say_placeholder(
         app,
+        st.path_of(cell),
         shown,
         preview.small(),
         preview.origin(),
@@ -3365,7 +3486,7 @@ fn resize_standing(st: &mut State, app: &App, cell: usize) {
     app.window().request_redraw();
 }
 
-/// What the camera's picture is, in the culling loupe's words.
+/// Set the stand-in pill and status line for the camera picture.
 ///
 /// The line goes on its own property rather than into the status
 /// line, and the window shows it in the status line's place for as
@@ -3377,6 +3498,7 @@ fn resize_standing(st: &mut State, app: &App, cell: usize) {
 /// One property, set where the picture is, and they cannot.
 pub(crate) fn say_placeholder(
     app: &App,
+    path: &Path,
     shown: (u32, u32),
     small: bool,
     local: cull::Origin,
@@ -3385,6 +3507,23 @@ pub(crate) fn say_placeholder(
     let line = placeholder::status(shown, small, local, at);
     if app.get_placeholder_status() != line.as_str() {
         app.set_placeholder_status(line.into());
+    }
+    // Non-raw files still show a stand-in pill while developing.
+    set_picture_pill(
+        app,
+        placeholder::pill(path, small, local).unwrap_or_else(|| tr!("Camera JPEG")),
+    );
+}
+
+/// Clear the stand-in's pill and status line.
+pub(crate) fn clear_placeholder_words(app: &App) {
+    app.set_placeholder_status("".into());
+    app.set_picture_pill("".into());
+}
+
+fn set_picture_pill(app: &App, pill: String) {
+    if app.get_picture_pill() != pill.as_str() {
+        app.set_picture_pill(pill.into());
     }
 }
 
@@ -3437,7 +3576,7 @@ pub(crate) fn drop_placeholder(st: &mut State, app: &App) -> bool {
     let was = st.culling.placeholder.take().is_some();
     if was {
         show_overlays(st, app, false);
-        app.set_placeholder_status("".into());
+        clear_placeholder_words(app);
         if let Some(hold) = st.culling.hold.as_mut() {
             hold.textures.clear();
         }
@@ -3652,7 +3791,7 @@ pub(crate) fn deliver_preview(app: &App, loaded: cull::Loaded) {
                 w.local = false;
                 w.showing = None;
             }
-            app.set_placeholder_status("".into());
+            clear_placeholder_words(app);
             show_overlays(st, app, true);
         } else {
             drop_placeholder(st, app);
@@ -3728,7 +3867,9 @@ pub(crate) fn loupe_draws(st: &State) -> bool {
 /// through the frame's quarter turns and flip. Never the edit's crop or
 /// straightening, which the camera's picture is not drawn by. None for
 /// a frame whose point is not known (yet), for the edit's picture
-/// standing in, and for a point the camera's cut leaves out.
+/// standing in, and for a point the camera's cut leaves out. In Compare
+/// on Developed, the tile shows the edit and the focus point applies
+/// when the edit keeps the camera's framing (`edit_keeps_frame`).
 pub(crate) fn loupe_focus_center(st: &State, app: &App) -> Option<(f32, f32)> {
     let holding = st.culling.cull.is_none();
     let selected = st.current?;
@@ -3741,7 +3882,7 @@ pub(crate) fn loupe_focus_center(st: &State, app: &App) -> Option<(f32, f32)> {
     }
     let cull = st.culling.cull.as_ref().or(st.culling.hold.as_ref())?;
     let preview = cull.cache.best(c)?;
-    if preview.edited {
+    if preview.edited && !(st.culling.cull.is_some() && edit_keeps_frame(st, c)) {
         return None;
     }
     let path = st.path_of(c);
@@ -3752,7 +3893,7 @@ pub(crate) fn loupe_focus_center(st: &State, app: &App) -> Option<(f32, f32)> {
     // The camera's picture of a frame the camera framed comes cut to
     // that frame (`cull::cut_to_camera`), and the camera's JPEG beside
     // the raw is that cut already.
-    if (preview.cut || preview.companion)
+    if (preview.cut || preview.companion || preview.edited)
         && let Some(frame) = crate::edited_pictures::camera_known(path)
     {
         let [x, y, w, h] = frame.shown();
@@ -3768,9 +3909,11 @@ pub(crate) fn loupe_focus_center(st: &State, app: &App) -> Option<(f32, f32)> {
     // decode's crop to the maker's picture.
     // In the develop's pixels where the picture is drawn as the
     // develop's size (`camera_stands_for`).
+    let from_panel = holding && Some(c) == st.current;
+    let (turns, flip) = thumb_turns_of(&st.sidecars, &st.from_row, &st.cells, c, app, from_panel);
     let source = camera_stands_for(st, c)
         .filter(|_| holding)
-        .unwrap_or(preview.source);
+        .unwrap_or_else(|| tile_drawn(st, app, c, preview, turns));
     let (sw, sh) = (source.0 as f32, source.1 as f32);
     let seen = sw / sh;
     let same =
@@ -3778,8 +3921,6 @@ pub(crate) fn loupe_focus_center(st: &State, app: &App) -> Option<(f32, f32)> {
     if !same {
         return None;
     }
-    let from_panel = holding && Some(c) == st.current;
-    let (turns, flip) = thumb_turns_of(&st.sidecars, &st.from_row, &st.cells, c, app, from_panel);
     let geometry = Geometry {
         turns,
         flip,
@@ -3788,6 +3929,24 @@ pub(crate) fn loupe_focus_center(st: &State, app: &App) -> Option<(f32, f32)> {
     let r = geometry.to_plane((u * sw, v * sh), sw, sh);
     let origin = geometry.frame(sw, sh, None).origin;
     Some((r.0 - origin.0, r.1 - origin.1))
+}
+
+/// True when `cell`'s edit keeps the camera's framing (no crop, aspect
+/// cut, straightening, perspective, or source rotation) so the camera
+/// focus point maps onto the developed picture. False if the sidecar is
+/// not read yet.
+fn edit_keeps_frame(st: &State, cell: usize) -> bool {
+    let at = &st.cells[cell];
+    if st.from_row.get(at.file).is_some_and(|f| !f.read) {
+        return false;
+    }
+    let sidecar = st.sidecar(cell);
+    let line = sidecar.line(at.version.as_deref()).unwrap_or(&sidecar.line);
+    let geometry = &line.current().geometry;
+    sidecar.turn.is_multiple_of(4)
+        && geometry.crop.is_none()
+        && !geometry.resamples()
+        && !geometry.frames_by_aspect()
 }
 
 /// Whether the frame the loupe draws has said where its camera focused,
@@ -3939,6 +4098,19 @@ fn draw_cull(st: &mut State, app: &App, state: &Rc<Shared>) {
         thumb_turns_of(&st.sidecars, &st.from_row, &st.cells, c, app, from_panel)
     });
     let zoomed = any_zoomed(st);
+    // Whether any tile can be drawn from its edit.
+    let wants_edits = !holding
+        && st
+            .culling
+            .cull
+            .as_ref()
+            .is_some_and(|c| (c.edits && c.compare > 1) || c.versions_of.is_some());
+    let worker = crate::WORKER.with(|w| w.borrow().clone());
+    let worker = worker.as_deref().filter(|_| wants_edits);
+    let tile_edits: Vec<TileEdit> = rows
+        .iter()
+        .map(|&row| tile_edit(st, worker, st.views.shown[row]))
+        .collect();
     let Some(cull) = st.culling.cull.as_mut().or(st.culling.hold.as_mut()) else {
         return;
     };
@@ -3966,6 +4138,8 @@ fn draw_cull(st: &mut State, app: &App, state: &Rc<Shared>) {
         let rect = rects[k];
         let meta = &st.sidecars[st.cells[file].file].meta;
         let version = version_name_of(&st.sidecars, &st.cells, file);
+        let (developing, camera_preview) =
+            cull.tile_stand_in(file, tile_edits[k].edited, tile_edits[k].coming);
         overlay.push(CompareTile {
             x: rect.0 as f32 / scale_factor,
             y: rect.1 as f32 / scale_factor,
@@ -3982,6 +4156,16 @@ fn draw_cull(st: &mut State, app: &App, state: &Rc<Shared>) {
             rating: meta.rating.min(meta::STARS) as i32,
             flag: meta.flag.code(),
             label: meta.label.code(),
+            developing,
+            picture: tile_pill(
+                cull,
+                file,
+                &st.files[st.cells[file].file],
+                camera_preview || !cull.tile_wants_edit(file, tile_edits[k].edited),
+                &whole,
+            )
+            .into(),
+            unmade: tile_edits[k].failed && cull.tile_wants_edit(file, tile_edits[k].edited),
         });
         let Some(preview) = cull.cache.best(file) else {
             // A frame whose decode failed is as ready as it will be.
@@ -4035,9 +4219,11 @@ fn draw_cull(st: &mut State, app: &App, state: &Rc<Shared>) {
         &drawn,
         crate::panel::startup::peaking_of(app),
     );
-    // The rule and the names are for telling compared frames apart;
-    // one frame alone needs neither.
-    if holding || rows.len() < 2 {
+    // The rule and the names are for telling compared frames apart. One
+    // frame alone needs neither, unless it is developed as a tile and has
+    // its develop to report.
+    let tiled = rows.len() > 1 || (wants_edits && !rows.is_empty());
+    if holding || !tiled {
         sync_rows(&st.culling.compare_tiles, Vec::new());
     } else {
         sync_rows(&st.culling.compare_tiles, overlay);
@@ -4080,7 +4266,14 @@ fn draw_cull(st: &mut State, app: &App, state: &Rc<Shared>) {
     // turned since, and then the size in the line is the other way
     // round.
     if holding && let Some(n) = names.iter().find(|n| n.file == c) {
-        say_placeholder(app, n.size, n.small, n.local, (st.develop.zoom, n.own));
+        say_placeholder(
+            app,
+            &st.files[st.cells[c].file],
+            n.size,
+            n.small,
+            n.local,
+            (st.develop.zoom, n.own),
+        );
     }
     // The frame that shows it is the one a timing hook measures to.
     if holding
@@ -4098,25 +4291,33 @@ fn draw_cull(st: &mut State, app: &App, state: &Rc<Shared>) {
             to_picture.push(ms);
         }
     }
-    // The status: what is on screen and how, or why not yet.
-    if !holding {
-        // The kept frame is named after the open one's words.
-        let kept = cull.pair.map(|p| {
-            let cell = &st.cells[p.kept];
-            let name = version_name_of(&st.sidecars, &st.cells, p.kept);
-            tile_name(&st.files[cell.file], cell.version.as_ref(), name.as_deref())
-        });
-        if let Some(name) = kept {
-            cull.note = Some(tr!("{name} pinned on the left", name = name));
-        }
-        let status = cull_status(cull, c, st.develop.zoom, shown_now, &names);
+    if !holding && rows.is_empty() {
+        // The filter hides every frame, which the status line says.
+        cull.line_for = None;
+        set_picture_pill(app, String::new());
+    }
+    // Update the status line only when the view state changes.
+    if !holding && !rows.is_empty() {
+        let line = LineFor::new(cull, c, st.develop.zoom, shown_now, &names);
         if shown_now && let Some(said) = cull.said.take() {
-            app.set_status(tr!("{said}; {status}", said = said, status = status).into());
-            cull.status = status;
-        } else if cull.status != status {
-            cull.status = status.clone();
-            app.set_status(status.into());
+            let words = if line.message.is_empty() {
+                said
+            } else {
+                tr!("{said}; {status}", said = said, status = &line.message)
+            };
+            app.set_status(words.into());
+            cull.line_for = Some(line);
+        } else if cull.line_for.as_ref() != Some(&line) {
+            app.set_status(line.message.as_str().into());
+            cull.line_for = Some(line);
         }
+        // Compare tiles draw their own pills.
+        let pill = if tiled {
+            String::new()
+        } else {
+            camera_pill(cull, c, &st.files[st.cells[c].file])
+        };
+        set_picture_pill(app, pill);
         // The frame that shows the frame the arrow landed on: the
         // switch's time, for the log and `--time-cull`.
         if shown_now && let Some(at) = cull.turned.take() {
@@ -4378,6 +4579,7 @@ pub(crate) fn thumb_turns_of(
 /// its size as shown, whether the camera's preview is a small one,
 /// whether this copy is its every pixel, and whether it is the local
 /// preview rather than the camera's JPEG.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Named {
     pub(crate) file: usize,
     pub(crate) size: (u32, u32),
@@ -4415,68 +4617,84 @@ pub(crate) fn tile_name(path: &Path, id: Option<&Arc<str>>, name: Option<&str>) 
     .said()
 }
 
-/// What a tile shows in the plate's words: the picture's
-/// ([`picture_words`]), after the version's name for a version's tile,
-/// "Warm, the edit, 2048 × 1365".
-pub(crate) fn plate_words(named: &Named) -> String {
-    let what = picture_words(named.size, named.small, named.local);
-    match named.version.as_deref() {
-        Some(v) if !v.is_empty() => tr!("{version}, {what}", version = v, what = what),
-        _ => what,
+/// View state the status line was last updated for. Changing any field
+/// resets the status line and clears transient messages.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LineFor {
+    compare: usize,
+    zoom: f32,
+    shown: bool,
+    /// Active frame's picture with `file` zeroed so stepping to a
+    /// matching frame keeps the current message.
+    picture: Option<Named>,
+    message: String,
+}
+
+impl LineFor {
+    pub(crate) fn new(
+        cull: &Cull,
+        current: usize,
+        zoom: f32,
+        shown: bool,
+        names: &[Named],
+    ) -> Self {
+        Self {
+            compare: cull.compare,
+            zoom,
+            shown,
+            picture: names.iter().find(|n| n.file == current).map(|n| Named {
+                file: 0,
+                ..n.clone()
+            }),
+            message: cull_status(cull, current),
+        }
     }
 }
 
-/// The culling loupe's status line: what mode the viewport is in,
-/// what is shown of the frame and at what, and what a small preview
-/// is.
-pub(crate) fn cull_status(
-    cull: &Cull,
-    current: usize,
-    zoom: f32,
-    shown: bool,
-    names: &[Named],
-) -> String {
-    let mode = if cull.compare > 1 {
-        tr!("culling, {n} up", n = cull.compare)
-    } else {
-        tr!("culling")
-    };
-    if let Some(why) = cull.failed.get(&current) {
-        if why == cull::NO_LOCAL_PREVIEW {
-            return tr!(
-                "{mode}: nothing to show; {why}",
-                mode = mode,
-                why = crate::i18n::text(why)
-            );
+/// Status line for the culling Loupe and Compare: decode failure or
+/// view note, or empty at rest. Picture identity is shown in the pill
+/// ([`placeholder::pill`]).
+pub(crate) fn cull_status(cull: &Cull, current: usize) -> String {
+    match cull.failed.get(&current) {
+        Some(why) if why == cull::NO_LOCAL_PREVIEW => {
+            tr!("nothing to show; {why}", why = crate::i18n::text(why))
         }
-        return tr!(
-            "{mode}: no camera preview ({why}); Enter develops",
-            mode = mode,
-            why = why
-        );
+        Some(why) => tr!("no camera preview ({why})", why = why),
+        None => cull.note.clone().unwrap_or_default(),
     }
-    let Some(named) = names.iter().find(|n| n.file == current) else {
-        return tr!("{mode}: decoding the camera JPEG...", mode = mode);
-    };
-    if !shown {
-        return tr!("{mode}: decoding the camera JPEG...", mode = mode);
+}
+
+/// Pill text for Compare tile `cell`. A tile zoomed in on its edit
+/// picture beside one on its camera JPEG says "Edit preview", whatever
+/// the tile was asked to show. A tile on a camera picture (`camera`)
+/// names it. Any other tile has no pill.
+pub(crate) fn tile_pill(
+    cull: &Cull,
+    cell: usize,
+    path: &Path,
+    camera: bool,
+    whole: &[usize],
+) -> String {
+    if cull.zoomed_on_edit(cell, whole) {
+        placeholder::pill(path, false, cull::Origin::Edit).unwrap_or_default()
+    } else if camera {
+        camera_pill(cull, cell, path)
+    } else {
+        String::new()
     }
-    let what = plate_words(named);
-    let at = zoom_words(zoom, named.own);
-    match &cull.note {
-        Some(note) => tr!(
-            "{mode}: {what}, {at}; Enter develops; {note}",
-            mode = mode,
-            what = what,
-            at = at,
-            note = note
-        ),
-        None => tr!(
-            "{mode}: {what}, {at}; Enter develops",
-            mode = mode,
-            what = what,
-            at = at
-        ),
+}
+
+/// Pill text for cell `cell` when showing a camera picture, or
+/// "Decoding..." until read. Empty on decode failure or for non-raw
+/// files shown directly.
+fn camera_pill(cull: &Cull, cell: usize, path: &Path) -> String {
+    match cull.cache.best(cell) {
+        // A developed picture needs no pill.
+        Some(p) if p.edited => String::new(),
+        Some(p) => placeholder::pill(path, p.small(), p.origin()).unwrap_or_default(),
+        None if cull.failed.contains_key(&cell) => String::new(),
+        // On the photo in Loupe and Compare, until its picture is read
+        None => tr!("Decoding..."),
     }
 }
 

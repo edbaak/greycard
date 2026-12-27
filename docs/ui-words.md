@@ -27,7 +27,7 @@ The word we use, the words we do not, and what it means.
 | sidecar | XMP (but as a format) | The .gcd beside a file. |
 | look, preset, style | | A LUT or camera-match rendering; saved settings applied at once; the camera's picture style. |
 | profile | | Always qualified: camera, color, lens, monitor, or proof profile. |
-| mask, shape | | A mask holds shapes: Linear, Radial, Brush, Subject, Background, Sky, Landscape, Object, People, Luminance, Color, Depth. |
+| mask, shape | | A mask holds shapes: Linear, Radial, Brush, Subject, Background, Sky, Landscape, Object, People, Luminance, Color, Depth, Fill frame. |
 | snapshot, history | | |
 | folder | directory | Any folder, the app's own included. |
 | library, root, archive | | Everything greycard knows; a top folder of it; a root kept as a backup. |

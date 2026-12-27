@@ -436,6 +436,9 @@ pub enum Shape {
         near_feather: f32,
         far_feather: f32,
     },
+    /// The whole frame, edge to edge: one everywhere. It has no place
+    /// and nothing to set, so it goes to another frame as it is.
+    FillFrame {},
     /// A shape this build does not know, from a sidecar written by a
     /// later one: loaded so the rest of the edit is not lost with it,
     /// counted as nothing (not even joined, as a shape switched off
@@ -697,6 +700,7 @@ impl Shape {
             | Shape::Luminance { .. }
             | Shape::Color { .. }
             | Shape::Depth { .. }
+            | Shape::FillFrame {}
             | Shape::Landscape { .. }
             | Shape::Unknown => {}
             Shape::Sky { picks } => {
@@ -1049,6 +1053,7 @@ impl Shape {
             "Luminance" => Shape::LUMINANCE,
             "Color" => Shape::skin(),
             "Depth" => Shape::DEPTH,
+            "Fill frame" => Shape::FillFrame {},
             "Sky" => Shape::Sky { picks: Vec::new() },
             "Water" | "Foliage" | "Mountain" | "Building" => Shape::Landscape {
                 group: LandscapeGroup::of_label(kind).expect("one of the four labels"),
@@ -1089,6 +1094,7 @@ impl Shape {
             | Shape::Luminance { .. }
             | Shape::Color { .. }
             | Shape::Depth { .. }
+            | Shape::FillFrame {}
             | Shape::Unknown => Vec::new(),
             Shape::Linear { from, to, .. } => {
                 let (mid, dir, len) = line_axis(from, to);
@@ -1168,6 +1174,7 @@ impl Shape {
             | Shape::Luminance { .. }
             | Shape::Color { .. }
             | Shape::Depth { .. }
+            | Shape::FillFrame {}
             | Shape::Unknown => false,
         }
     }
@@ -1185,6 +1192,7 @@ impl Shape {
             | Shape::Luminance { .. }
             | Shape::Color { .. }
             | Shape::Depth { .. }
+            | Shape::FillFrame {}
             | Shape::Unknown => self.clone(),
             Shape::Linear {
                 from,
@@ -1421,6 +1429,7 @@ impl Shape {
             Shape::Luminance { .. } => "Luminance",
             Shape::Color { .. } => "Color",
             Shape::Depth { .. } => "Depth",
+            Shape::FillFrame {} => "Fill frame",
             Shape::Unknown => "Unknown shape",
         }
     }
@@ -1499,6 +1508,7 @@ impl Shape {
             | Shape::Color { .. }
             | Shape::Depth { .. }
             | Shape::Unknown => 0.0,
+            Shape::FillFrame {} => 1.0,
             Shape::Linear {
                 from,
                 to,
@@ -2590,6 +2600,69 @@ mod tests {
         assert!(json.contains("\"kind\":\"subject\"") && json.contains("\"kind\":\"object\""));
         let back: Mask = serde_json::from_str(&json).unwrap();
         assert_eq!(back, mask);
+    }
+
+    /// The whole frame is one everywhere, the corners and the edges
+    /// too, with no handles and nothing for a model to find.
+    #[test]
+    fn a_fill_frame_is_full_edge_to_edge_and_round_trips() {
+        let frame = Shape::of_kind("Fill frame");
+        assert_eq!(frame.name(), "Fill frame");
+        assert!(!frame.is_raster() && !frame.is_learned() && !frame.is_unknown());
+        assert!(frame.handles().is_empty());
+        let aspect = 0.667;
+        for u in [0.0, 0.5, 1.0] {
+            for v in [0.0, 0.33, aspect] {
+                assert_eq!(frame.at(u, v, aspect), 1.0, "at {u}, {v}");
+            }
+        }
+        let json = serde_json::to_string(&frame).unwrap();
+        assert_eq!(json, r#"{"kind":"fill_frame"}"#);
+        assert_eq!(serde_json::from_str::<Shape>(&json).unwrap(), frame);
+    }
+
+    /// The whole frame joins as any shape does: another taken from it
+    /// leaves the rest, one intersected with it stays as it was, it
+    /// takes everything from what is before it, and switched off or
+    /// inverted it is nothing.
+    #[test]
+    fn a_fill_frame_joins_by_its_mode_as_any_shape_does() {
+        let frame = |mode| Component {
+            shape: Shape::of_kind("Fill frame"),
+            mode,
+            ..Default::default()
+        };
+        let disc = |mode| Component {
+            shape: Shape::Radial {
+                center: [0.5, 0.5],
+                radius: [0.2, 0.2],
+                angle: 0.0,
+                feather: 0.0,
+            },
+            mode,
+            ..Default::default()
+        };
+        // In the disc's middle, and in the corner.
+        let read = |components: Vec<Component>| {
+            let mask = Mask {
+                components,
+                ..Default::default()
+            };
+            [mask.at(0.5, 0.5), mask.at(0.0, 0.0)]
+        };
+        use Mode::{Add, Intersect, Subtract};
+        assert_eq!(read(vec![frame(Add)]), [1.0, 1.0]);
+        assert_eq!(read(vec![frame(Add), disc(Subtract)]), [0.0, 1.0]);
+        assert_eq!(read(vec![frame(Add), disc(Intersect)]), [1.0, 0.0]);
+        assert_eq!(read(vec![disc(Add), frame(Add)]), [1.0, 1.0]);
+        assert_eq!(read(vec![disc(Add), frame(Intersect)]), [1.0, 0.0]);
+        assert_eq!(read(vec![disc(Add), frame(Subtract)]), [0.0, 0.0]);
+        let mut off = frame(Add);
+        off.enabled = false;
+        assert_eq!(read(vec![off]), [0.0, 0.0]);
+        let mut inverted = frame(Add);
+        inverted.invert = true;
+        assert_eq!(read(vec![inverted]), [0.0, 0.0]);
     }
 
     /// A Background is a kind of its own — not a Subject with

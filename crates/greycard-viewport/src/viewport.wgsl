@@ -47,8 +47,9 @@ struct Params {
     turn1: vec2<f32>,
     persp: vec4<f32>,
     cubic: vec4<f32>,
-    // Its x: which clipping warnings to paint over the picture, 1 the
-    // shadows, 2 the highlights, 3 both. (cubic.z: the source is
+    // x: clipping warning bitmask (1 = shadows, 2 = highlights, 3 = both).
+    // y: Alt+drag clipping view (`View::clipping`, 0 = off, 1 = highlights,
+    // 2 = shadows). (cubic.z: the source is
     // encoded sRGB already, the camera's JPEG, and takes the second
     // path below, to the display table and nowhere else. cubic.w: 1 the
     // scopes' analysis draw, which stops at the export space's encoded
@@ -559,7 +560,9 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         // crate's `geometry.rs`), so the blur at the edge is the
         // export's and not one held at the picture's last texel.
         if (share <= 0.0 && !(p.osharp.w > 0.5 && p.osharp.w < 1.5)) {
-            return vec4<f32>(0.0, 0.0, 0.0, select(1.0, 0.0, p.range.w > 0.5 || p.persp.w > 0.5));
+            // Out-of-bounds pixels count as unclipped in the shadow clipping view.
+            let empty = select(0.0, 1.0, p.clip.y > 1.5);
+            return vec4<f32>(vec3<f32>(empty), select(1.0, 0.0, p.range.w > 0.5 || p.persp.w > 0.5));
         }
     } else if (at.x < 0.0 || at.y < 0.0 || at.x >= p.image.x || at.y >= p.image.y) {
         // Nothing of the source is here, so nothing of a mask either:
@@ -1137,6 +1140,8 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
     // #endif
+    // Save unblended picture levels before edge-coverage darkening for clipping checks.
+    let whole = e;
     // A pixel the edge of a frame let past the picture runs through:
     // its share of the picture, the rest black, as the export has it.
     // For the scopes (persp.w) it keeps the picture's color, and the
@@ -1221,6 +1226,16 @@ fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             d = vec3<f32>(0.2, 0.4, 1.0);
             overlaid = true;
         }
+    }
+    // Per-channel clipping view (`Clipping::view`), replacing the picture and other overlays.
+    if (p.clip.y > 0.5 && !bare) {
+        let level = floor(whole * 255.0 + 0.5);
+        if (p.clip.y < 1.5) {
+            d = select(vec3<f32>(0.0), vec3<f32>(1.0), level >= vec3<f32>(255.0));
+        } else {
+            d = select(vec3<f32>(1.0), vec3<f32>(0.0), level <= vec3<f32>(0.0));
+        }
+        overlaid = true;
     }
     if (p.tile.w > 0.5 && !overlaid) {
         discard;
@@ -1630,6 +1645,9 @@ fn shape_at(sh: Shape, uv: vec2<f32>, sample: vec3<f32>) -> f32 {
         // no layer, so it cannot sample the next shape's paint, and
         // its mode and its invert still act, as they do there.
         s = 0.0;
+    } else if (sh.kind == 8u) {
+        // The whole frame.
+        s = 1.0;
     } else if (sh.kind == 4u) {
         // High never under low; an edge at an end of the scale open.
         s = open_window(sample.x, sh.a.x, max(sh.a.y, sh.a.x), sh.a.z, sh.a.w);

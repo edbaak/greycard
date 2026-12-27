@@ -27,8 +27,6 @@ are in `docs/backlog.md`: an item moves here when we say yes to it.
 - [ ] The Highlights and Shadows guide at an edge (§1043) and the
       lens-shaped CA fit (§1039), both process 18, and the XMP kept at
       a save (§1038), tried by hand
-- [ ] A Fujifilm white balance shift counted in the camera match, but
-      for bodies measured to bake it in, the X-H2 first (issue 944)
 
 
 ## Planned
@@ -535,9 +533,6 @@ What we mean to build, in no order within a theme.
       what a pass reaches); a light look at those folders on the
       launch pass or the network poll, a gone folder's rows marked
       missing
-- [ ] "Forget missing frames" on the Settings sheet, with how many and
-      the oldest's date, so the missing rows go without the CLI's
-      `--prune` (§160)
 - [ ] A token from a sidecar's load that its save requires: says
       whether the sidecar was read from disk or is a default (§640
       and §645 were this mistake), and lets a save see that the file

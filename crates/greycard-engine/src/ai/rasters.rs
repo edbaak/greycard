@@ -769,11 +769,11 @@ impl Ai {
             self.cache
                 .insert((key, turn), (shape.clone(), self.print, raster.clone()));
             return Ok(Made {
+                note: self.empty_note(shape, &raster),
                 raster,
                 provider: Some(*provider),
                 seconds: 0.0,
                 part: None,
-                note: None,
             });
         }
         let store = self
@@ -821,15 +821,15 @@ impl Ai {
             }
             let note = match (&part, &edgeless) {
                 (Some(p), _) => Some(part_note(p, self.file.as_deref())),
-                (None, Some(e)) => {
+                (None, edgeless) => self.empty_note(shape, &raster).or_else(|| {
+                    let e = edgeless.as_ref()?;
                     tracing::info!("Whole person keeps SAM's edge: {}", e.why);
                     Some(format!(
                         "whole person found on {} in {seconds:.2} s, with a coarser edge: {}",
                         provider.label(),
                         e.why
                     ))
-                }
-                (None, None) => None,
+                }),
             };
             return Ok(Made {
                 raster,
@@ -917,11 +917,11 @@ impl Ai {
             self.cache
                 .insert((key, turn), (shape.clone(), self.print, raster.clone()));
             return Ok(Made {
+                note: self.empty_note(shape, &raster),
                 raster,
                 provider: Some(provider),
                 seconds: start.elapsed().as_secs_f64(),
                 part: None,
-                note: None,
             });
         }
         // SAM's decoder alone runs on a kept embedding.

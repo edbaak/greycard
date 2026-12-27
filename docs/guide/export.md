@@ -472,7 +472,8 @@ right-clicked, with its edit (a version as itself), as a 16-bit TIFF
 at full size in the color space the Export menu holds. The file goes
 beside the raw, named after it with `-edit`, such as
 `IMG_0001-edit.tif`, or `IMG_0001-edit-1.tif` when that is taken.
-greycard then opens it in the app.
+greycard then opens it in the app. If the app will not start, the
+status line says so; the TIFF stays, to open in the app yourself.
 
 When the app saves the file, greycard indexes it and shows it beside
 the raw as a frame of its own, in the raw's stack if it has one or in

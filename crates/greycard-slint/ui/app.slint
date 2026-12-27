@@ -12,9 +12,9 @@ import { Theme, ScrollBars, LabelColumn, MenuFit, Motion } from "theme.slint";
 // the Rust side's tests.
 export { SectionDrag, FrameDrag } from "kit/globals.slint";
 export { Theme, ScrollBars, LabelColumn, MenuFit } from "theme.slint";
-import { Tips, EdgeStrip, PanelButton, Banner, Meter, Segmented, Typing, SliderKeys, SliderHold, BrushFeather, ButtonKeys, Folds, SideHead, ScrollPane, DragEdge, HeldKeys, SectionStack, SectionSlot, SectionDrag, FrameDrag } from "controls.slint";
+import { Tips, EdgeStrip, PanelButton, Banner, Meter, Segmented, Typing, SliderKeys, SliderHold, AltView, BrushFeather, ButtonKeys, Folds, SideHead, ScrollPane, DragEdge, HeldKeys, SectionStack, SectionSlot, SectionDrag, FrameDrag } from "controls.slint";
 // The typed numbers are read on the Rust side (`entry.rs`).
-export { Typing, TypedNumber, SliderKeys, SliderHold, ButtonKeys, Names, Lists, MaskModels } from "controls.slint";
+export { Typing, TypedNumber, SliderKeys, SliderHold, AltView, ButtonKeys, Names, Lists, MaskModels } from "controls.slint";
 import { CacheLine, GridHead, GridPlace, StripPlace, StripSpan, LightroomRoot, ReportLine, Pt, ScopeMark, RgbReadout, WheelPoint, WheelGuide, Thumb, ThumbCell, MaskBox, MaskPick, PersonBox, CompareTile, FacetChip, RootChip, CollectionChip, CollectionChoice, CollectionHeld, SortMenu, RecentFolder, FolderRow, FolderTile, HistoryRow, SectionResets, LookRow, ProfileRow, MatchGroup, CarryRow, PresetRow, KeyRow, BindRow, ModelLine, KeywordChip, Fact, Renamed, PathLine, PartLine, FrameTexts, FrameMarks, QueueRow, Panes, TabPanes, WorkspaceLayout, SidebarEntry, JobRow, GeotagRow } from "structs.slint";
 export { StripLook, StripRatings, StripTiling } from "stores/strip-look.slint";
 import { StripLook, StripRatings, StripTiling } from "stores/strip-look.slint";
@@ -309,6 +309,9 @@ export component App inherits Window {
     callback frame-dropped-on-root(int, string);
     callback frame-drag-spring-root(string);
     callback frame-drag-ended();
+    /// A drag put back, by Esc or by its cell gone from under it.
+    property <int> frame-drag-cancels: FrameDrag.cancels;
+    changed frame-drag-cancels => { root.frame-drag-ended(); }
     /// The frame right-clicked, its own folder opened in the browser
     /// with it chosen; offered when that folder is not the place shown.
     in property <bool> menu-go-to-folder: false;
@@ -1001,6 +1004,8 @@ export component App inherits Window {
     // is neither that size nor that picture — and a word in the
     // corner says what it is.
     in property <bool> placeholder: false;
+    /// Label for the camera picture currently shown in the pill.
+    in property <string> picture-pill;
     /// Leave the mode and develop the frame the selection is on: the
     /// Loupe in Develop, from either Cull.
     callback cull-leave();
@@ -1009,6 +1014,8 @@ export component App inherits Window {
     /// switch on Developed, the frame developed with VIEW and METADATA
     /// in place of the edit panel (`cull-developed`, Rust's).
     in property <bool> cull-developed: false;
+    /// Library Loupe on Developed: true when the active frame's develop failed.
+    in property <bool> edit-unmade: false;
     out property <bool> cull-mode: root.culling || root.cull-developed;
     changed cull-mode => {
         if (root.cull-mode && !root.grid-open) {
@@ -1653,6 +1660,10 @@ export component App inherits Window {
         root.check-filmstrip = !root.strip-hidden;
         if (root.strip-hidden) { root.strip-hovered = ""; }
     }
+    // The pointer keeps its size whatever the UI scale, so at 50 % it
+    // hangs twice as far in our lengths.
+    property <length> pointer-hangs: 22px * 100 / max(1, root.ui-scale-by-hand ? 100 : root.ui-scale-started);
+    changed pointer-hangs => { Tips.pointer-hangs = root.pointer-hangs; }
     // What a TipArea has to say, from the controls' own global, and the
     // panel scrolled from under the pointer takes it down.
     property <int> tips-serial: Tips.serial;
@@ -3314,6 +3325,12 @@ export component App inherits Window {
     in property <bool> preparing;
     /// The status line as shown.
     out property <string> status-shown: root.preparing ? @tr("preparing...") : root.status;
+    /// Status line under the picture, hiding "decoding..." and
+    /// "developing..." in Library Loupe on Developed where the
+    /// Developing pill covers them.
+    out property <string> plate-status:
+        root.cull-developed && (root.status-shown == @tr("developing...")
+            || root.status-shown == @tr("decoding...")) ? "" : root.status-shown;
     /// What waits to go to an archive ("3 edits waiting for Archive"),
     /// beside the status while there is any; a click on it tries now.
     in property <string> sync-note;
@@ -3404,6 +3421,11 @@ export component App inherits Window {
     in property <color> clip-highlights-mark;
     in-out property <bool> warn-shadows;
     in-out property <bool> warn-highlights;
+    /// Forwarded from `SliderHold.showing` so the viewport redraws when
+    /// the Alt overlay changes.
+    out property <AltView> alt-view: SliderHold.showing;
+    callback alt-view-changed();
+    changed alt-view => { root.alt-view-changed(); }
     callback warn-changed();
     // Focus peaking over the picture in the Loupe (Shift+J).
     in-out property <bool> peaking;
@@ -3987,6 +4009,12 @@ export component App inherits Window {
     in-out property <string> thumb-cache-cap: "";
     callback thumb-cache-clear();
     callback thumb-cache-cap-changed();
+    /// The missing frames Settings offers to forget: how many, that in
+    /// words, what is said under it, and the forget, confirmed.
+    in property <int> missing-frames: 0;
+    in property <string> missing-words: "";
+    in property <string> missing-note: "";
+    callback missing-forget();
     /// The local previews' own cap, in megabytes as the field has it,
     /// and its change.
     in-out property <string> preview-cache-cap: "";
@@ -4718,7 +4746,7 @@ export component App inherits Window {
     /// any other key or modifier cancels the tap.
     function alt-tap-pressed(e: KeyEvent) {
         if (e.text == Key.Alt && !e.modifiers.control && !e.modifiers.shift && !e.modifiers.meta) {
-            if (!e.repeat && keys.has-focus && root.menu-bar-hideable
+            if (!e.repeat && keys.has-focus && !SliderHold.held && root.menu-bar-hideable
                     && !root.menu-bar-shown && root.bar-free) {
                 root.alt-armed = true;
                 alt-peek-limit.stop();
@@ -5809,14 +5837,16 @@ export component App inherits Window {
                 alt-peek-limit.stop();
             }
             // A key let go of elsewhere is never heard here.
+            if (reason == FocusReason.window-activation) {
+                HeldKeys.heard({ alt: false, control: false, shift: false, meta: false });
+            }
             root.hand-key = false;
             root.shift-held = false;
         }
         focus-gained(reason) => { root.menu-up = false; }
         key-released(e) => {
             root.shift-held = e.modifiers.shift;
-            HeldKeys.modifiers = e.modifiers;
-            HeldKeys.count += 1;
+            HeldKeys.heard(e.modifiers);
             if (root.alt-tap-released(e)) { return accept; }
             return root.hand-let-go(e.text) ? accept : reject;
         }
@@ -5824,8 +5854,7 @@ export component App inherits Window {
             // Not a key a focused slider passed on: its release stays
             // with the slider and would never let go of the hand.
             if (keys.has-focus) { root.shift-held = e.modifiers.shift; }
-            HeldKeys.modifiers = e.modifiers;
-            HeldKeys.count += 1;
+            HeldKeys.heard(e.modifiers);
             // A key takes the hover text down, as it does a tooltip: a
             // row or a panel the key removes never hears the pointer go.
             root.tip-text = "";
@@ -5884,7 +5913,6 @@ export component App inherits Window {
                 FrameDrag.target-name = "";
                 FrameDrag.source-row = -1;
                 FrameDrag.cancels += 1;
-                root.frame-drag-ended();
                 return EventResult.accept;
             }
             // Any key but its own turns the Original back to the edit,
@@ -6510,7 +6538,7 @@ export component App inherits Window {
                 return EventResult.accept;
             }
             // Held, one zoom: its repeats would go in and out.
-            if (chord == "Space" && !root.grid-open) {
+            if ((chord == "Space" || chord == "Shift+Space") && !root.grid-open) {
                 if (!repeat) { root.zoom-key(1); }
                 return EventResult.accept;
             }
@@ -6558,7 +6586,7 @@ export component App inherits Window {
                 }
                 return EventResult.accept;
             }
-            if (chord == "Z" && !root.grid-open) {
+            if ((chord == "Z" || chord == "Shift+Z") && !root.grid-open) {
                 if (!repeat) { root.zoom-key(3); }
                 return EventResult.accept;
             }
@@ -6807,6 +6835,7 @@ export component App inherits Window {
                     hand-space: root.hand-key;
                     hand-panned <=> root.hand-panned;
                     placeholder: root.placeholder;
+                    picture-pill: root.picture-pill;
                     original: root.original-on;
                     original-off => { root.original-off(); }
                     compare-tiles: root.compare-tiles;
@@ -6889,10 +6918,12 @@ export component App inherits Window {
                     level-end(a, b, c, d) => { root.level-end(a, b, c, d); }
                     guide-stroke(a, b, c, d) => { root.guide-stroke(a, b, c, d); }
                     guide-kept: root.guide-kept;
-                    status: root.status-shown;
+                    status: root.plate-status;
                     sync-note: root.sync-note;
                     sync-retry => { root.sync-retry(); }
-                    placeholder-status: root.preparing ? "" : root.placeholder-status;
+                    placeholder-status: root.preparing || root.cull-developed ? "" : root.placeholder-status;
+                    developing: root.cull-developed && root.busy;
+                    unmade: root.cull-developed && root.edit-unmade && !root.busy;
                     canvas-choice <=> root.canvas-choice;
                     canvas-colors: root.canvas-colors;
                     canvas-light: root.canvas-light;
@@ -6900,6 +6931,9 @@ export component App inherits Window {
                     // the backslash's does, and a model at work on a mask.
                     busy: root.busy || root.import-running || (root.beside-on && root.beside-busy)
                         || root.masks-finding;
+                    // Hide the status bar's busy meter when the Developing pill is shown.
+                    plate-busy: (root.busy && !root.cull-developed) || root.import-running
+                        || (root.beside-on && root.beside-busy) || root.masks-finding;
                     retouch-mode <=> root.retouch-mode;
                     patch-size <=> root.patch-size;
                     patch-feather <=> root.patch-feather;
@@ -6979,6 +7013,16 @@ export component App inherits Window {
                         warn-shadows <=> root.warn-shadows;
                         warn-highlights <=> root.warn-highlights;
                         warn-changed => { root.warn-changed(); }
+                        exposure <=> root.exposure;
+                        highlights <=> root.highlights;
+                        shadows <=> root.shadows;
+                        whites <=> root.whites;
+                        blacks <=> root.blacks;
+                        // RGB histogram dragging only applies to whole-frame LIGHT edits.
+                        light-draggable: root.develop-view && root.selected >= 0
+                            && root.shown-tab == "Develop" && root.target == 0
+                            && root.light-enabled;
+                        light-dragged => { root.view-changed(); }
                         can-undo: root.can-undo && !root.frozen;
                         can-redo: root.can-redo && !root.frozen;
                         undo => { root.undo-edit(); }
@@ -10283,6 +10327,10 @@ export component App inherits Window {
         thumb-cache-cap <=> root.thumb-cache-cap;
         thumb-cache-clear => { root.thumb-cache-clear(); }
         thumb-cache-cap-changed => { root.thumb-cache-cap-changed(); }
+        missing-frames: root.missing-frames;
+        missing-words: root.missing-words;
+        missing-note: root.missing-note;
+        missing-forget => { root.missing-forget(); }
         preview-cache-cap <=> root.preview-cache-cap;
         preview-cache-cap-changed => { root.preview-cache-cap-changed(); }
         network-poll-minutes <=> root.network-poll-minutes;

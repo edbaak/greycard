@@ -63,8 +63,9 @@ fn middle_of(raster: &Raster) -> Option<(f32, f32)> {
 }
 
 /// Return the anchor position for component `c` of mask `id` in mask
-/// coordinates, or `None` for shapes without a spatial anchor (ranges or
-/// pending learned shapes), which [`show_pins`] places along the top edge.
+/// coordinates, or `None` for shapes without a spatial anchor (ranges, the
+/// whole frame, or pending learned shapes), which [`show_pins`] places
+/// along the top edge.
 fn place_of(st: &State, id: u64, c: usize, shape: &Shape) -> Option<(f32, f32)> {
     match shape {
         Shape::Linear { from, to, .. } => Some(((from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0)),
@@ -73,9 +74,11 @@ fn place_of(st: &State, id: u64, c: usize, shape: &Shape) -> Option<(f32, f32)> 
             .iter()
             .find_map(|s| s.points.first())
             .map(|p| (p[0], p[1])),
-        Shape::Luminance { .. } | Shape::Color { .. } | Shape::Depth { .. } | Shape::Unknown => {
-            None
-        }
+        Shape::Luminance { .. }
+        | Shape::Color { .. }
+        | Shape::Depth { .. }
+        | Shape::FillFrame {}
+        | Shape::Unknown => None,
         Shape::Subject {}
         | Shape::Background {}
         | Shape::Sky { .. }
@@ -111,6 +114,7 @@ fn icon_of(shape: &Shape) -> PinIcon {
         Shape::Object { .. } => PinIcon::Object,
         Shape::Luminance { .. } => PinIcon::Luminance,
         Shape::Color { .. } => PinIcon::Color,
+        Shape::FillFrame {} => PinIcon::FillFrame,
         Shape::Part { .. } | Shape::Depth { .. } | Shape::Unknown => PinIcon::People,
     }
 }

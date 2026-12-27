@@ -2013,4 +2013,128 @@ mod tests {
             crate::testing::remove_scratch(state, &root);
         }
     }
+
+    /// The pointer over the window: moved to, pressed at, or released
+    /// at a place.
+    fn pointer(app: &App, what: &str, (x, y): (f32, f32)) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let (position, button) = (slint::LogicalPosition::new(x, y), PointerEventButton::Left);
+        app.window().dispatch_event(match what {
+            "down" => WindowEvent::PointerPressed { position, button },
+            "up" => WindowEvent::PointerReleased { position, button },
+            _ => WindowEvent::PointerMoved { position },
+        });
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// The middle of the third frame's cell, in the grid or the strip.
+    fn third(app: &App, grid: bool) -> (f32, f32) {
+        use i_slint_backend_testing::ElementHandle;
+        if !grid {
+            return crate::testing::strip_cell(app, 2);
+        }
+        let mut cells: Vec<_> = ElementHandle::find_by_element_id(app, "GridSheet::cell")
+            .filter(|e| e.size().width > 0.0)
+            .map(|e| (e.absolute_position(), e.size()))
+            .collect();
+        cells.sort_by(|a, b| (a.0.y, a.0.x).partial_cmp(&(b.0.y, b.0.x)).unwrap());
+        let (at, size) = cells[2];
+        (at.x + size.width / 2.0, at.y + size.height / 2.0)
+    }
+
+    /// A window over `count` frames, the grid or the strip, with the
+    /// third frame dragged off its place and still held; and where.
+    fn dragging(count: usize, grid: bool) -> (App, Rc<Shared>, (f32, f32)) {
+        let app = window(count);
+        app.window()
+            .set_size(slint::LogicalSize::new(1500.0, 950.0));
+        let (state, _worker) = state_for(&app, crate::testing::folder(count));
+        app.set_grid_open(grid);
+        app.invoke_select(0);
+        crate::testing::settle(&app);
+        let at = third(&app, grid);
+        pointer(&app, "move", at);
+        pointer(&app, "down", at);
+        let held = (at.0 + 30.0, at.1);
+        pointer(&app, "move", held);
+        let drag = app.global::<crate::FrameDrag>();
+        assert!(drag.get_active(), "a drag, grid {grid}");
+        assert_eq!(drag.get_source_row(), 2);
+        (app, state, held)
+    }
+
+    /// The list made afresh under a drag, as when a pass brings new
+    /// frames in, takes the cell that held it: the drag ends there, with
+    /// its badge down, Back and Forward free, and the folders as they
+    /// were before it. The release moves nothing.
+    #[test]
+    fn a_drag_ends_when_the_list_is_made_afresh() {
+        for grid in [false, true] {
+            let (app, state, held) = dragging(6, grid);
+            crate::tree::spring_root(&mut state.borrow_mut(), &app, Path::new("/elsewhere"));
+            assert!(crate::tree::shown_for(&state.borrow()).is_some());
+            crate::panel::browser::rebuild_browser(&mut state.borrow_mut(), &app);
+            crate::testing::settle(&app);
+            let drag = app.global::<crate::FrameDrag>();
+            assert!(!drag.get_active(), "ended, grid {grid}");
+            assert_eq!(drag.get_source_row(), -1);
+            assert!(crate::tree::shown_for(&state.borrow()).is_none());
+            pointer(&app, "move", (held.0 + 20.0, held.1));
+            pointer(&app, "up", held);
+            assert!(!drag.get_active());
+            assert!(SENT.with(|s| s.borrow().is_empty()));
+            // The next drag is a drag as before.
+            let at = third(&app, grid);
+            pointer(&app, "move", at);
+            pointer(&app, "down", at);
+            pointer(&app, "move", (at.0 + 30.0, at.1));
+            assert!(drag.get_active(), "the next, grid {grid}");
+            pointer(&app, "up", (at.0 + 30.0, at.1));
+            assert!(!drag.get_active());
+        }
+    }
+
+    /// Esc puts a drag back, and the folders a root opened under it.
+    #[test]
+    fn esc_puts_a_drag_and_its_folders_back() {
+        for grid in [false, true] {
+            let (app, state, held) = dragging(6, grid);
+            crate::tree::spring_root(&mut state.borrow_mut(), &app, Path::new("/elsewhere"));
+            assert!(crate::tree::shown_for(&state.borrow()).is_some());
+            crate::testing::press(&app, slint::platform::Key::Escape);
+            slint::platform::update_timers_and_animations();
+            assert!(!app.global::<crate::FrameDrag>().get_active());
+            assert!(crate::tree::shown_for(&state.borrow()).is_none());
+            pointer(&app, "up", held);
+            assert!(SENT.with(|s| s.borrow().is_empty()));
+        }
+    }
+
+    /// A view scrolled past the dragged frame gives its cell to another
+    /// row, and the drag ends; one that keeps the cell, and the other
+    /// view's scroll, leave the drag in hand.
+    #[test]
+    fn a_drag_ends_when_its_cell_is_scrolled_away() {
+        use crate::cells::View;
+        for grid in [false, true] {
+            let (app, _state, held) = dragging(300, grid);
+            let (view, other) = if grid {
+                (View::Grid, View::Strip)
+            } else {
+                (View::Strip, View::Grid)
+            };
+            let drag = app.global::<crate::FrameDrag>();
+            let (_, slots) = crate::cells::window(&app, view);
+            let (_, others) = crate::cells::window(&app, other);
+            crate::cells::show(&app, other, 150, others.max(4));
+            crate::cells::show(&app, view, 1, slots);
+            slint::platform::update_timers_and_animations();
+            assert!(drag.get_active(), "its cell is there, grid {grid}");
+            crate::cells::show(&app, view, 5, slots);
+            slint::platform::update_timers_and_animations();
+            assert!(!drag.get_active(), "its cell is gone, grid {grid}");
+            pointer(&app, "up", held);
+            assert!(!drag.get_active());
+        }
+    }
 }

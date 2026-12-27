@@ -1897,9 +1897,32 @@ fn fujifilm_mono_name(code: i64) -> Option<&'static str> {
     })
 }
 
-fn fujifilm_raf(file: impl Read + Seek) -> Result<CameraStyle> {
-    fujifilm_from_jpeg(&raf_jpeg_head(file)?)
+fn fujifilm_raf(mut file: impl Read + Seek) -> Result<CameraStyle> {
+    let mut header = [0u8; 92];
+    file.read_exact(&mut header)?;
+    let model = header[RAF_MODEL].split(|&b| b == 0).next().unwrap_or(&[]);
+    let shift_in_look = !FUJI_SHIFT_IN_RAW.iter().any(|m| m.as_bytes() == model);
+    let offset = be_u32_at(&header, 84);
+    let len = be_u32_at(&header, 88);
+    fujifilm_from_jpeg(&jpeg_head(&mut file, offset, len)?, shift_in_look)
 }
+
+/// The body's name in a RAF's header, NUL-padded.
+const RAF_MODEL: std::ops::Range<usize> = 28..60;
+
+/// The bodies measured to carry the white balance shift in the raw's
+/// as-shot gains (`WB_GRBLevels`), by the name in the RAF's header: on
+/// these the default develop has the shift already, and it is no
+/// setting of the look. On every other body the shift counts (issue
+/// 944): a GFX 50R's gains are the same at every shift, and equal
+/// `WB_GRBLevelsAuto` on a shifted Auto frame, while its JPEG has the
+/// shift (3,160 frames), and the gains users posted for an X-T1 and an
+/// X-T20 say the same (pixls 17137). A body nobody has measured so gets
+/// at most a few groups more than it needs, and never two looks in one.
+/// A body goes on the list when its gains are seen to move with the
+/// shift: the X-H2 (§879), and the GFX100RF, whose 118 shifted frames
+/// all hold gains off the unshifted ones the RAF keeps beside them.
+const FUJI_SHIFT_IN_RAW: [&str; 2] = ["X-H2", "GFX100RF"];
 
 /// The head of the JPEG a RAF embeds, as [`jpeg_head`] reads it.
 fn raf_jpeg_head(mut file: impl Read + Seek) -> Result<Vec<u8>> {
@@ -2204,9 +2227,11 @@ pub(super) fn jpeg_head(
 }
 
 /// The settings from the head of a Fujifilm camera JPEG.
-fn fujifilm_from_jpeg(jpeg: &[u8]) -> Result<CameraStyle> {
-    Ok(fujifilm_note(jpeg, fujifilm_from_note)?
-        .unwrap_or_else(|| CameraStyle::bare(Maker::Fujifilm)))
+fn fujifilm_from_jpeg(jpeg: &[u8], shift_in_look: bool) -> Result<CameraStyle> {
+    Ok(
+        fujifilm_note(jpeg, |note| fujifilm_from_note(note, shift_in_look))?
+            .unwrap_or_else(|| CameraStyle::bare(Maker::Fujifilm)),
+    )
 }
 
 /// `read` of the maker note in the head of a Fujifilm camera JPEG;
@@ -2374,6 +2399,9 @@ fn fujifilm_tone_label(raw: i64) -> Option<String> {
     }
 }
 
+/// `WhiteBalanceFineTune` counts 20 to a step of the camera's menu.
+const FUJI_WB_STEP: i64 = 20;
+
 /// The settings moved off neutral on top of a simulation, in the order
 /// a recipe names them: `None` for one whose value is not known.
 fn fujifilm_tweaks(
@@ -2402,10 +2430,16 @@ fn fujifilm_tweaks(
 }
 
 /// Canonical Fujifilm recipe suffix for a DR100 frame with deterministic
-/// non-neutral tweaks ([`fujifilm_tweaks`]); `None` when neutral or any
-/// nonzero value is unknown.
-fn fujifilm_recipe(tweaks: &[Option<String>]) -> Option<String> {
-    let parts: Vec<&str> = tweaks.iter().map(Option::as_deref).collect::<Option<_>>()?;
+/// non-neutral tweaks ([`fujifilm_tweaks`]), a white balance shift that
+/// is of the look (`wb_shift`, red then blue in steps) after them, said
+/// as Info says it ([`fujifilm_shift_label`]); `None` when neutral or
+/// any nonzero value is unknown.
+fn fujifilm_recipe(tweaks: &[Option<String>], wb_shift: (i32, i32)) -> Option<String> {
+    let mut parts: Vec<String> = tweaks.iter().cloned().collect::<Option<_>>()?;
+    let (red, blue) = (i64::from(wb_shift.0), i64::from(wb_shift.1));
+    if let Some(shift) = fujifilm_shift_label(red * FUJI_WB_STEP, blue * FUJI_WB_STEP) {
+        parts.push(format!("WB {shift}"));
+    }
     (!parts.is_empty()).then(|| parts.join(", "))
 }
 
@@ -2444,17 +2478,27 @@ fn fujifilm_grain_label(roughness: Option<i64>, size: Option<i64>) -> Option<Str
 /// a side at 0 left out. `None` for no shift, and for a value that is
 /// not whole steps within the menu's 9 either way.
 fn fujifilm_shift_label(red: i64, blue: i64) -> Option<String> {
-    let step = |v: i64| (v % 20 == 0 && v.abs() <= 180).then_some(v / 20);
-    let parts: Vec<String> = [("R", step(red)?), ("B", step(blue)?)]
-        .into_iter()
-        .filter(|&(_, v)| v != 0)
-        .map(|(side, v)| format!("{side}{v:+}"))
-        .collect();
+    let parts: Vec<String> = [
+        ("R", fujifilm_shift_step(red)?),
+        ("B", fujifilm_shift_step(blue)?),
+    ]
+    .into_iter()
+    .filter(|&(_, v)| v != 0)
+    .map(|(side, v)| format!("{side}{v:+}"))
+    .collect();
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
+/// One side of `WhiteBalanceFineTune` in steps of the camera's menu,
+/// which runs to nine either way; `None` for a value that is no step.
+fn fujifilm_shift_step(raw: i64) -> Option<i64> {
+    (raw % FUJI_WB_STEP == 0 && raw.abs() <= 9 * FUJI_WB_STEP).then_some(raw / FUJI_WB_STEP)
+}
+
 /// The settings in a Fujifilm maker note, `FUJIFILM` header and all.
-fn fujifilm_from_note(note: &[u8]) -> Result<CameraStyle> {
+/// `shift_in_look` is for every body but those of [`FUJI_SHIFT_IN_RAW`]:
+/// there the white balance shift is a setting of the look.
+fn fujifilm_from_note(note: &[u8], shift_in_look: bool) -> Result<CameraStyle> {
     let mut style = CameraStyle::bare(Maker::Fujifilm);
     let Some(ifd) = fujifilm_note_ifd(note)? else {
         return Ok(style);
@@ -2561,8 +2605,44 @@ fn fujifilm_from_note(note: &[u8]) -> Result<CameraStyle> {
     }
 
     let tweaks = fujifilm_tweaks(is_color_sim, color, chrome, chrome_blue, hl, sh);
-    if dr_is_100 && style.group_key().is_some() {
-        style.recipe = fujifilm_recipe(&tweaks);
+
+    // The white balance shift (0x100a): red then blue, 20 to a step of
+    // the camera's menu. The camera renders its JPEG with the shift.
+    // Unless the body is one measured to carry it in the raw's as-shot
+    // gains, it is a setting of the look: the frame is not fixed, and a
+    // recipe is named with it. A value that is no whole step is not
+    // known. On a measured body the raw carries the shift, and it is
+    // not read.
+    let wb_shift = match ifd.get_entry(FUJI_WHITE_BALANCE_SHIFT) {
+        Some(e) if shift_in_look => (|| {
+            let red = fujifilm_shift_step(i32_at(&e.value, 0)?)?;
+            let blue = fujifilm_shift_step(i32_at(&e.value, 1)?)?;
+            Some((red as i32, blue as i32))
+        })(),
+        _ => Some((0, 0)),
+    };
+    match wb_shift {
+        Some((r, b)) => {
+            for (name, steps) in [
+                ("White Balance Shift Red", r),
+                ("White Balance Shift Blue", b),
+            ] {
+                if steps != 0 {
+                    let step = AdaptiveValue::Step(steps);
+                    style.adaptive.push(Adaptive::set(name, step));
+                }
+            }
+        }
+        None => style
+            .adaptive
+            .push(Adaptive::unknown("White Balance Shift")),
+    }
+
+    if dr_is_100
+        && style.group_key().is_some()
+        && let Some(wb_shift) = wb_shift
+    {
+        style.recipe = fujifilm_recipe(&tweaks, wb_shift);
     }
 
     let dr = fujifilm_dr_priority(get)
@@ -4163,7 +4243,7 @@ pub(crate) mod tests {
     }
 
     fn fuji(entries: &[(u16, u16, u32, Vec<u8>)]) -> CameraStyle {
-        fujifilm_from_note(&fuji_note(entries)).unwrap()
+        fujifilm_from_note(&fuji_note(entries), false).unwrap()
     }
 
     #[test]
@@ -4543,6 +4623,59 @@ pub(crate) mod tests {
         assert_eq!(drp.recipe, None);
     }
 
+    /// A white balance shift is in the camera's JPEG and, unless the
+    /// body is one of [`FUJI_SHIFT_IN_RAW`], taken as not in the raw's
+    /// as-shot gains: the frame is not fixed, stays in its simulation's
+    /// group, and its recipe is named with the shift. On a body of the
+    /// list the shift is not read.
+    #[test]
+    fn fujifilm_white_balance_shift_is_of_the_look_unless_the_raw_is_known_to_carry_it() {
+        let entries = |r: i32, b: i32| {
+            let bytes = [r.to_le_bytes(), b.to_le_bytes()].concat();
+            vec![
+                short(FUJI_FILM_MODE, 0x120),
+                short(FUJI_COLOR, 0),
+                (FUJI_WHITE_BALANCE_SHIFT, SLONG, 2, bytes),
+                short(FUJI_DYNAMIC_RANGE_SETTING, 256),
+            ]
+        };
+        let shifted = |r, b| fujifilm_from_note(&fuji_note(&entries(r, b)), true).unwrap();
+        let none = shifted(0, 0);
+        assert!(none.is_fixed());
+        assert_eq!(none.recipe, None);
+
+        let s = shifted(100, -40);
+        assert!(!s.is_fixed());
+        assert_eq!(s.group_key().as_deref(), Some("Fujifilm Astia"));
+        assert_eq!(s.recipe.as_deref(), Some("WB R+5 B-2"));
+        assert_ne!(shifted(100, 0).recipe, shifted(60, 0).recipe);
+
+        // Not a whole step: not known, so of no group and no recipe.
+        let odd = shifted(7, 0);
+        assert_eq!(odd.group_key(), None);
+        assert_eq!(odd.recipe, None);
+
+        // The body is read from the RAF's header: an X-H2's raw carries
+        // the shift; a GFX 50R's does not, and neither is a body nobody
+        // has measured taken to (the helper's GFX100S II, and an X-H2S,
+        // which is not the X-H2).
+        let unmeasured = fuji_raf(&entries(100, -40));
+        let body = |name: &[u8]| {
+            let mut raf = unmeasured.clone();
+            raf[RAF_MODEL].fill(0);
+            raf[28..28 + name.len()].copy_from_slice(name);
+            camera_style_bytes(&raf).unwrap().unwrap()
+        };
+        for name in [&b"X-H2"[..], b"GFX100RF"] {
+            assert!(body(name).is_fixed());
+            assert_eq!(body(name).recipe, None);
+        }
+        for name in [&b"GFX 50R"[..], b"GFX100S II", b"X-H2S"] {
+            assert!(!body(name).is_fixed());
+            assert!(body(name).recipe.is_some());
+        }
+    }
+
     #[test]
     fn fujifilm_settings_say_what_was_moved() {
         let shift = |red: i32, blue: i32| {
@@ -4800,7 +4933,7 @@ pub(crate) mod tests {
     #[test]
     fn fujifilm_note_is_found_through_the_jpeg_exif() {
         let jpeg = fuji_jpeg(fuji_note(&[short(FUJI_FILM_MODE, 0xb00)]));
-        let s = fujifilm_from_jpeg(&jpeg).unwrap();
+        let s = fujifilm_from_jpeg(&jpeg, false).unwrap();
         assert_eq!(s.style.as_deref(), Some("Reala Ace"));
     }
 
@@ -4864,7 +4997,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_jpeg_without_exif_gives_no_style() {
-        let s = fujifilm_from_jpeg(&[0xff, 0xd8, 0xff, 0xda, 0x00, 0x02]).unwrap();
+        let s = fujifilm_from_jpeg(&[0xff, 0xd8, 0xff, 0xda, 0x00, 0x02], false).unwrap();
         assert_eq!(s, CameraStyle::bare(Maker::Fujifilm));
     }
 

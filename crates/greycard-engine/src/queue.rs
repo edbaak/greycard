@@ -10,7 +10,7 @@
 //! frames are written under, the tally, the cancel and the words the
 //! status line says, so it is tested without a raw or a window.
 
-use crate::naming::safe;
+use crate::naming::{LONGEST, safe};
 use greycard_core::output::{Resolved, occupied};
 use greycard_core::stop::Stop;
 use greycard_edit::{Edit, Sidecar};
@@ -909,6 +909,10 @@ pub fn named(
 /// `v<N>`, `N` the position given. Version 0 never comes here: its
 /// stem is the file's.
 ///
+/// Each half may be as long as a name goes, so together they are cut to
+/// [`LONGEST`]: the longer gives way, and neither to less than about
+/// half the room, so the version is still told by its name.
+///
 /// Virtual copies part 4: to build. The tests below say what it does.
 pub fn version_stem(stem: &str, name: &str, position: usize) -> String {
     let safe_postfix = safe(name);
@@ -919,7 +923,20 @@ pub fn version_stem(stem: &str, name: &str, position: usize) -> String {
         safe_postfix
     };
 
+    let room = LONGEST - 1;
+    let tail = up_to(&tail, room.saturating_sub(stem.len()).max(room / 2));
+    let stem = up_to(stem, room - tail.len());
     format!("{stem}-{tail}")
+}
+
+/// The start of `text`, `most` bytes of it or less, cut on a
+/// character's edge.
+fn up_to(text: &str, most: usize) -> &str {
+    let mut cut = most.min(text.len());
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &text[..cut]
 }
 
 /// A set's frames as [`named_of`] takes them: each frame's file and
@@ -1642,6 +1659,28 @@ mod tests {
         // Refused characters become `_` and stand; only a name with
         // nothing left falls back.
         assert_eq!(version_stem("IMG_0001", "::", 3), "IMG_0001-__");
+    }
+
+    /// The file's stem and the version's name each fit a file name, and
+    /// so must the two together: a short one is kept whole, and two long
+    /// ones share the room, cut between characters.
+    #[test]
+    fn a_long_version_stem_still_fits_a_file_name() {
+        let long = "x".repeat(LONGEST);
+        let stem = version_stem(&long, "Warm", 1);
+        assert_eq!(stem, format!("{}-Warm", "x".repeat(LONGEST - 5)));
+        let stem = version_stem("IMG_0001", &long, 1);
+        assert_eq!(stem, format!("IMG_0001-{}", "x".repeat(LONGEST - 9)));
+        let stem = version_stem(&long, &"y".repeat(LONGEST), 1);
+        assert_eq!(stem.len(), LONGEST);
+        assert!(stem.contains("x-y"), "{stem}");
+        for (stem, name) in [("å", "ö"), ("aå", "ö"), ("å", "oö"), ("aå", "oö")] {
+            let made = version_stem(&stem.repeat(99), &name.repeat(99), 1);
+            assert!(made.len() <= LONGEST, "{} bytes", made.len());
+        }
+        // One that fits to the byte is left alone.
+        let fits = "x".repeat(LONGEST - 5);
+        assert_eq!(version_stem(&fits, "Warm", 1), format!("{fits}-Warm"));
     }
 
     #[test]

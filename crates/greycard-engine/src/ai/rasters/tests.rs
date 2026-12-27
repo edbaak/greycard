@@ -577,10 +577,15 @@ fn an_empty_sky_says_no_sky_was_found_and_the_cache_follows_sam() {
     assert_eq!(again.note, made.note);
     let some = Raster::from_data(1.0, RASTER_WIDTH, vec![7u8; RASTER_WIDTH * RASTER_WIDTH]);
     assert_eq!(ai.empty_note(&shape, &some), None);
-    assert_eq!(
-        ai.empty_note(&Shape::Subject {}, &Raster::from_data(1.0, 4, vec![0; 16])),
-        None
-    );
+    // Empty Subject, Background, and People part mattes return a note. Object
+    // does not.
+    let none = Raster::from_data(1.0, 4, vec![0; 16]);
+    let said = |shape: &Shape| ai.empty_note(shape, &none).unwrap_or_default();
+    assert!(said(&Shape::Subject {}).starts_with("no subject found in "));
+    assert!(said(&Shape::Background {}).starts_with("no background found in "));
+    assert!(said(&Shape::of_kind("Part:teeth")).contains(" found in "));
+    assert_eq!(ai.empty_note(&Shape::of_kind("Object"), &none), None);
+    assert_eq!(ai.empty_note(&Shape::Subject {}, &some), None);
 
     // SAM arrives: another slot.
     for f in SAM.files {

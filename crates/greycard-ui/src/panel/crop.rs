@@ -1417,7 +1417,8 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             );
             let turn = Turn::new(center, (x, y), app.get_geo_angle());
             app.set_angle_moving(true);
-            app.global::<crate::SliderHold>().set_held(true);
+            app.global::<crate::SliderHold>()
+                .invoke_hold(crate::AltView::None);
             state.borrow_mut().develop.crop_turn = Some(turn);
         });
     }

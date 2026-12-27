@@ -312,6 +312,61 @@ fn edit_in_exports_beside_the_raw_and_hands_the_file_over() {
     crate::testing::remove_dir_retry(&dir);
 }
 
+/// An app that will not start for the TIFF written for it: the status
+/// line says so, by the name the app goes by, and still does once the
+/// export has ended on its own line. The file is watched all the same.
+/// An app that starts is not said.
+#[test]
+fn a_tiff_app_that_does_not_start_is_said() {
+    let dir = crate::testing::scratch_dir("edit-in-tiff-fails");
+    let app = window(1);
+    let (state, _worker) = state_for(&app, folder(1));
+    state.borrow_mut().current = Some(0);
+    choose_app(&state, &app, &dir, "gimp");
+    let source = state.borrow().files[0].clone();
+    let path = PathBuf::from("/nowhere/IMG_0000-edit.tif");
+    let export = || {
+        app.set_status("".into());
+        app.invoke_menu_edit_in(0);
+        let set = state.borrow().work.exporting.clone().expect("the set");
+        crate::panel::deliver::deliver(
+            &app,
+            Outcome::SetFrameDone {
+                set: set.clone(),
+                index: 0,
+                source: source.clone(),
+                edit: Edit::default(),
+                version: None,
+                done: queue::Done::Exported {
+                    path: path.clone(),
+                    seconds: 1.5,
+                    note: None,
+                    left_out: Vec::new(),
+                    proof: Default::default(),
+                },
+            },
+        );
+        let tally = queue::Tally {
+            exported: 1,
+            ..queue::Tally::default()
+        };
+        crate::panel::deliver::deliver(&app, Outcome::SetDone { set, tally });
+        assert_eq!(
+            app.get_export_line(),
+            "exported IMG_0000-edit.tif in 1.50 s"
+        );
+    };
+    WONT_START.with(|w| w.set(Some(0)));
+    export();
+    WONT_START.with(|w| w.set(None));
+    assert_eq!(app.get_status(), "gimp would not start");
+    assert_eq!(watches(&state), [(path.clone(), source.clone())]);
+
+    export();
+    assert_eq!(app.get_status(), "");
+    crate::testing::remove_dir_retry(&dir);
+}
+
 /// Each of the sheet's Metadata choices is the one Edit in exports
 /// with, the format staying TIFF whatever the sheet's.
 #[test]

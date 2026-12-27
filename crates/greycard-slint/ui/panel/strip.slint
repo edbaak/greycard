@@ -448,6 +448,7 @@ export component Filmstrip inherits Rectangle {
                         if (!self.dragging && abs(self.mouse-x - self.down-x) + abs(self.mouse-y - self.down-y) > 8px) {
                             self.dragging = true;
                             FrameDrag.source-row = i;
+                            FrameDrag.from-grid = false;
                             FrameDrag.count = root.drag-count(i);
                             FrameDrag.active = true;
                         }

@@ -86,6 +86,9 @@ pub(crate) struct EditIn {
     /// The arguments that app is launched with, taken with it at the
     /// press, so a list changed meanwhile never changes them.
     frame_args: Vec<String>,
+    /// The name that app goes by, taken with them, for when it will
+    /// not start.
+    frame_name: String,
     /// The files handed to the app, one a name, shared with the
     /// thread that watches them; it lets go when this does.
     pub(crate) watches: Arc<Mutex<Vec<Watch>>>,
@@ -955,11 +958,14 @@ fn start(
         .is_some()
         .then(|| (source, version.map(|v| v.id), chosen.path));
     st.work.edit_in.frame_args = chosen.args;
+    st.work.edit_in.frame_name = chosen.name;
     st.work.edit_in.set = set;
 }
 
 /// A frame of `set` done: when it is Edit in's and was written, the
-/// file is handed to the app and watched.
+/// file is handed to the app and watched. An app that will not start is
+/// said on the status line, and the file stays, watched all the same: a
+/// save over it from an app opened by hand comes back too.
 pub(crate) fn frame_done(st: &mut State, app: &App, set: &Arc<queue::Set>, done: &queue::Done) {
     if let queue::Done::Exported { path, .. } = done {
         wrote(st, path);
@@ -998,13 +1004,17 @@ pub(crate) fn frame_done(st: &mut State, app: &App, set: &Arc<queue::Set>, done:
         watch(app, Arc::downgrade(&edit_in.watches));
     }
     let args = std::mem::take(&mut edit_in.frame_args);
+    let name = std::mem::take(&mut edit_in.frame_name);
     match hand_over(&chosen, &args, path) {
         Ok(()) => tracing::info!("edit in: {} handed to {}", path.display(), chosen.display()),
-        Err(e) => tracing::warn!(
-            "edit in: {} would not start for {}: {e}",
-            chosen.display(),
-            path.display()
-        ),
+        Err(e) => {
+            tracing::warn!(
+                "edit in: {} would not start for {}: {e}",
+                chosen.display(),
+                path.display()
+            );
+            app.set_status(tr!("{app} would not start", app = name).into());
+        }
     }
 }
 
@@ -1012,8 +1022,9 @@ pub(crate) fn frame_done(st: &mut State, app: &App, set: &Arc<queue::Set>, done:
 thread_local! {
     /// The commands a test's Edit in would have started.
     pub(crate) static LAUNCHED: RefCell<Vec<how::Launch>> = const { RefCell::new(Vec::new()) };
-    /// The launch of a hand-over, counted from 0, at which a test's raw
-    /// app will not start (none: every launch starts).
+    /// The launch of a hand-over, counted from 0, at which a test's app
+    /// will not start (none: every launch starts). A TIFF's hand-over is
+    /// one launch.
     pub(crate) static WONT_START: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
@@ -1024,6 +1035,9 @@ fn hand_over(chosen: &Path, args: &[String], file: &Path) -> std::io::Result<()>
     let launch = how::launch_with(chosen, args, file, Platform::this());
     #[cfg(test)]
     {
+        if WONT_START.with(|w| w.get()) == Some(0) {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
         LAUNCHED.with(|l| l.borrow_mut().push(launch));
         Ok(())
     }

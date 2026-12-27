@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use greycard_render::halves::Halves;
 
 use crate::Rgba8;
-use crate::scope::{self, Scope};
+use crate::scope::{self, ClipEnd, Scope};
 use greycard_core::lut;
 use greycard_edit::curve::LUT_SIZE;
 use greycard_edit::mask::{LinearRamp, Shape};
@@ -217,6 +217,10 @@ pub struct View {
     pub output_sharpen: OutputSharpen,
     /// The clipping warnings to paint over the picture.
     pub warn: Warn,
+    /// Replace the rendered picture with a per-channel clipping view for this
+    /// end ([`Clipping::view`](crate::scope::Clipping::view)): clipped highlights
+    /// on black, or clipped shadows on white. Overrides all other overlays.
+    pub clipping: Option<ClipEnd>,
     /// Focus peaking: the sharpest parts of the picture as displayed
     /// painted over it in this color, encoded (`crate::peaking`).
     pub peaking: Option<[f32; 3]>,
@@ -310,6 +314,7 @@ impl View {
             film_grain: false,
             output_sharpen: OutputSharpen::default(),
             warn: Warn::default(),
+            clipping: None,
             peaking: None,
             canvas: [0.0; 3],
             source: Source::SCENE,

@@ -9759,8 +9759,8 @@ pub(crate) mod tests {
     }
 
     /// A schema 32 library gains `style_recipe` and marks unfixed RAF rows
-    /// unread so the next pass reads their recipe; fixed RAFs, non-RAFs,
-    /// and lift stay untouched.
+    /// unread so the next pass reads their recipe; non-RAFs and lift
+    /// stay untouched.
     #[test]
     fn a_schema_32_librarys_unfixed_raf_rows_learn_their_recipe() {
         let dir = scratch("migrate-32");
@@ -9804,7 +9804,9 @@ pub(crate) mod tests {
         assert_eq!(
             rows,
             [
-                ("a.RAF".to_string(), Some(2.0), 1, None),
+                // The step from 42 reads every RAF's maker note again,
+                // the fixed ones too, for a white balance shift.
+                ("a.RAF".to_string(), Some(2.0), 0, None),
                 ("b.raf".to_string(), Some(2.0), 0, None),
                 // The step from 34 reads every DNG row's start again.
                 ("c.DNG".to_string(), None, 1, None),
@@ -10178,6 +10180,58 @@ pub(crate) mod tests {
         write_frame(&named, &A7, 2);
         lib.index_folder(&shoot_dir, &mut quiet()).unwrap();
         assert_eq!(rights(&lib)[0], ("a.tif".into(), None, None));
+        drop(lib);
+        greycard_core::testing::remove_dir_retry(&dir);
+    }
+
+    /// A schema 42 library's RAF rows have their maker note marked to
+    /// read again, for a white balance shift that is of the look now:
+    /// fixed or not, since a shifted frame was read as fixed and a
+    /// recipe is named with its shift. Another format's row stays read.
+    #[test]
+    fn a_schema_42_librarys_raf_rows_read_their_white_balance_shift() {
+        let dir = scratch("migrate-42-fuji-wb-shift");
+        let db = dir.join("library.sqlite");
+        let shoot_dir = dir.join("shoot");
+        std::fs::create_dir_all(&shoot_dir).unwrap();
+        for n in ["a.tif", "b.tif", "c.tif"] {
+            image::RgbImage::new(2, 2).save(shoot_dir.join(n)).unwrap();
+        }
+        {
+            let mut lib = Library::open(&db).unwrap();
+            lib.index_folder(&shoot_dir, &mut quiet()).unwrap();
+            lib.conn
+                .execute_batch(&format!(
+                    "UPDATE files SET style_read = 1, style_fixed = 0;
+                     UPDATE files SET name = 'a.RAF' WHERE name = 'a.tif';
+                     UPDATE files SET name = 'b.raf', style_fixed = 1 WHERE name = 'b.tif';
+                     PRAGMA user_version = {};",
+                    crate::FUJI_WB_SHIFT_FROM
+                ))
+                .unwrap();
+        }
+        let lib = Library::open(&db).unwrap();
+        let version: i32 = lib
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, crate::SCHEMA_VERSION);
+        let read: Vec<(String, i64)> = lib
+            .conn
+            .prepare("SELECT name, style_read FROM files ORDER BY name")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            read,
+            [
+                ("a.RAF".to_string(), 0),
+                ("b.raf".to_string(), 0),
+                ("c.tif".to_string(), 1),
+            ]
+        );
         drop(lib);
         greycard_core::testing::remove_dir_retry(&dir);
     }

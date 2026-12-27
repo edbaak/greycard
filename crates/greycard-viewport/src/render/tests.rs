@@ -1143,6 +1143,45 @@ fn the_shaders_refined_masks_are_the_cpus() {
     assert!(mean <= 0.5 / 255.0, "mean {mean}");
 }
 
+/// The whole frame on the GPU is the CPU's: alone, inverted, with a
+/// gradient taken from it, and refined.
+#[test]
+fn a_fill_frame_is_the_cpus() {
+    let image = field();
+    let aspect = image.height as f32 / image.width as f32;
+    let frame = || Shape::of_kind("Fill frame");
+    let ramp = Shape::Linear {
+        from: [0.2, 0.0],
+        to: [0.8, 0.0],
+        curvature: 0.0,
+    };
+    let whole = local_of(vec![(frame(), Mode::Add)]);
+    let mut inverted = whole.clone();
+    inverted.mask.components[0].invert = true;
+    let cut = local_of(vec![(frame(), Mode::Add), (ramp, Mode::Subtract)]);
+    let mut refined = whole.clone();
+    refined.mask.refine = 0.5;
+    let picture = greycard_render::refine::mask_picture(&image);
+    refined.refine(&picture, aspect, 0.0, 0.0);
+    assert!(refined.refined.is_some());
+    let locals = [whole, inverted, cut, refined];
+    for (u, v) in [(0.0, 0.0), (0.0, aspect)] {
+        let weights = locals.each_ref().map(|l| l.weight_sampled(u, v, None));
+        assert_eq!(weights, [1.0, 0.0, 0.0, 1.0], "at {u}, {v}");
+    }
+    for (u, v) in [(1.0, 0.0), (1.0, aspect)] {
+        let weights = locals.each_ref().map(|l| l.weight_sampled(u, v, None));
+        assert_eq!(weights, [1.0, 0.0, 1.0, 1.0], "at {u}, {v}");
+    }
+    let Some((device, queue)) = device("the fill frame's GPU check") else {
+        return;
+    };
+    let (worst, mean) = gpu_against_cpu(&device, &queue, &image, &locals, 0.0, false);
+    eprintln!("fill frame, GPU against CPU: max {worst:.4}, mean {mean:.5}");
+    assert!(worst <= 3.0 / 255.0, "max {worst}");
+    assert!(mean <= 0.5 / 255.0, "mean {mean}");
+}
+
 /// Two Skies' wide rasters beside a brush's and a learned mask's
 /// narrow ones: the narrow ones in their array at their own size, the
 /// wide ones in an array of their own, each read inside its own size
@@ -8275,7 +8314,8 @@ fn stacked_flattenings_agree_on_both_sides() {
 /// (`View::white`), the geometry (zoom, turns, crop, perspective,
 /// the cubic reader), the export's mask sample from before its
 /// output sharpen (`sampled`), the Background, Sky and Object
-/// shapes (rasters as Subject's is, not drawn), the mask and
+/// shapes (rasters as Subject's is, not drawn), Fill frame
+/// (`a_fill_frame_is_the_cpus`), the mask and
 /// clipping overlays, the display table and the soft proof, and
 /// the encoded picture's path.
 ///
@@ -9142,6 +9182,8 @@ fn case_fields(case: &Case, seen: &mut Moved) {
                 Shape::Luminance { .. } => "luminance",
                 Shape::Color { .. } => "color",
                 Shape::Depth { .. } => "depth",
+                // Not drawn: `a_fill_frame_is_the_cpus` holds it.
+                Shape::FillFrame {} => "fill frame",
                 // Rasters read as Subject's is, not drawn.
                 Shape::Background {}
                 | Shape::Sky { .. }
@@ -9818,6 +9860,74 @@ fn the_shadows_paint_is_for_black_and_not_a_color_out_of_gamut() {
             black && nearly && past && bright,
             "{curve:?}: black {black}, nearly {nearly}, just past {past}, bright {bright}"
         );
+    }
+}
+
+/// Verify that `View::clipping` matches the CPU reference (`Clipping::view`)
+/// across all 27 channel combinations, overrides warnings and focus peaking,
+/// and treats out-of-bounds frame pixels as unclipped.
+#[test]
+fn an_ends_clipping_shows_in_the_pictures_place() {
+    let Some((device, queue)) = device("an_ends_clipping_shows_in_the_pictures_place") else {
+        return;
+    };
+    // 27 patches of 16 px covering every combination of {0, mid, clipped} per channel.
+    let (w, h) = (27 * 16usize, 32usize);
+    let step = |n: usize| [0.0, 0.2, 40.0][n % 3];
+    let mut data = Vec::with_capacity(w * h * 3);
+    for _ in 0..h {
+        for x in 0..w {
+            let i = x / 16;
+            data.extend_from_slice(&[step(i), step(i / 3), step(i / 9)]);
+        }
+    }
+    let mut renderer = Renderer::new(&device, &queue);
+    renderer.upload(&Halves::from_image(
+        &WorkingImage::from_data(w, h, data).unwrap(),
+        None,
+    ));
+    let mut shot = |v: &View| {
+        let t = renderer.render(w as u32, h as u32, v).0;
+        renderer.read_back(&t).unwrap()
+    };
+    let mut view = View::blank();
+    view.center = (w as f32 / 2.0, h as f32 / 2.0);
+    view.plane = (w as f32, h as f32);
+    view.frame_size = (w as f32, h as f32);
+    let bare = shot(&view);
+    for end in [ClipEnd::Highlights, ClipEnd::Shadows] {
+        let mut seen = std::collections::HashSet::new();
+        view.clipping = Some(end);
+        for busy in [false, true] {
+            view.warn = Warn {
+                shadows: busy,
+                highlights: busy,
+            };
+            view.peaking = busy.then_some([1.0, 0.0, 1.0]);
+            let shown = shot(&view);
+            for (at, (p, b)) in shown.pixels().zip(bare.pixels()).enumerate() {
+                let c = [b[0], b[1], b[2]].map(|v| f32::from(v) / 255.0);
+                let want = scope::Clipping::view(c, end);
+                assert_eq!([p[0], p[1], p[2]], want, "{end:?} at {at} of {:?}", b.0);
+                seen.insert(want);
+            }
+        }
+        assert!(
+            seen.contains(&[0; 3]) && seen.contains(&[0xff; 3]),
+            "{end:?}"
+        );
+        assert!(
+            seen.len() > 2,
+            "{end:?}: expected single-channel colors too, got {seen:?}"
+        );
+        // Out-of-bounds pixels past the picture's left edge must read as unclipped.
+        let mut past = view.clone();
+        past.empty_black = true;
+        past.frame_origin = (-64.0, 0.0);
+        let shown = shot(&past);
+        let nothing = scope::Clipping::view([0.5; 3], end);
+        let p = shown.get_pixel(8, 8);
+        assert_eq!([p[0], p[1], p[2]], nothing, "{end:?} past the edge");
     }
 }
 

@@ -62,6 +62,11 @@ fn a_raw_is_never_written_over_by_its_own_develop() {
         std::os::unix::fs::symlink(&raw, &link).expect("a link");
         refused(&raw, "--dng", &link);
         refused(&link, "--dng", &raw);
+        // A hard link is the same file under a path of its own.
+        let hard = dir.join("hard.dng");
+        std::fs::hard_link(&raw, &hard).expect("a hard link");
+        refused(&raw, "--dng", &hard);
+        refused(&hard, "--dng", &raw);
     }
 
     // The other choices still do as they say, and leave the raw alone.

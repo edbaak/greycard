@@ -13,7 +13,7 @@ on the [roadmap](docs/roadmap.md). I'm not going to stop until it's a
 complete, battle-tested editor.
 
 **[Download](https://github.com/jessolmstead/greycard/releases/latest)** ·
-[User guide](docs/user-guide.md) ·
+[User guide](https://greycard.org/guide.html) ·
 [greycard.org](https://greycard.org)
 
 ## Highlights
@@ -159,7 +159,7 @@ releases.
 
 ## More
 
-- [User guide](docs/user-guide.md)
+- [User guide](https://greycard.org/guide.html)
 - [Where greycard fits](docs/where-greycard-fits.md) next to Lightroom,
   Capture One, darktable, RawTherapee, and others
 - [Changelog](docs/changelog.md)

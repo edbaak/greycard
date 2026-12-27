@@ -312,7 +312,24 @@ fn the_grids_names_and_folders_cut_short_come_up_whole() {
 /// the window's foot, and whole in the window.
 #[test]
 fn an_icons_word_is_clear_of_the_pointer() {
+    icons_words_are_clear_at(100);
+}
+
+/// The pointer keeps its size when the UI scale makes the rest smaller
+/// or larger.
+#[test]
+fn an_icons_word_is_clear_of_the_pointer_at_half_scale() {
+    icons_words_are_clear_at(50);
+}
+
+#[test]
+fn an_icons_word_is_clear_of_the_pointer_at_twice_the_scale() {
+    icons_words_are_clear_at(200);
+}
+
+fn icons_words_are_clear_at(scale: i32) {
     let (app, _state) = frames(&[LONG, SHORT]);
+    app.set_ui_scale_started(scale);
     app.set_can_undo(true);
     settle(&app);
     let (mut under, mut over) = (0, 0);
@@ -342,7 +359,23 @@ fn an_icons_word_is_clear_of_the_pointer() {
 /// their own.
 #[test]
 fn a_top_bar_icons_name_is_clear_of_the_pointer() {
+    top_bar_names_are_clear_at(100);
+}
+
+#[test]
+fn a_top_bar_icons_name_is_clear_of_the_pointer_at_half_scale() {
+    top_bar_names_are_clear_at(50);
+}
+
+#[test]
+fn a_top_bar_icons_name_is_clear_of_the_pointer_at_twice_the_scale() {
+    top_bar_names_are_clear_at(200);
+}
+
+fn top_bar_names_are_clear_at(scale: i32) {
     let (app, _state) = frames(&[LONG, SHORT]);
+    app.set_ui_scale_started(scale);
+    settle(&app);
     let mut seen = 0;
     for (at, size) in shown(&app, "StripIcon") {
         if at.y > 10.0 {
@@ -397,8 +430,9 @@ fn word_beside(app: &App, id: &str, spot: (f32, f32), top: f32, layout: &str) ->
         at.y >= 0.0 && at.y + size.height <= window.height,
         "{layout}: the word at {at:?} leaves the window"
     );
-    // An arrow some 20 px tall, its tip at the pointer.
-    let under = at.y >= spot.1 + 20.0;
+    // An arrow some 20 px tall at 100 %, its tip at the pointer.
+    let arrow = 20.0 * 100.0 / app.get_ui_scale_started() as f32;
+    let under = at.y >= spot.1 + arrow;
     assert!(
         under || at.y + size.height <= top,
         "{layout}: the word at {at:?}, {size:?} is in the way at {spot:?}"

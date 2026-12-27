@@ -718,6 +718,68 @@ fn a_pick_whose_read_was_discarded_is_read_again() {
     crate::testing::remove_dir_retry(&dir);
 }
 
+/// A sidecar read timeout pushes an error toast naming the frame, does
+/// not start a develop, and keeps editing blocked until read.
+#[test]
+fn a_given_up_pick_is_said_and_not_developed() {
+    use crate::panel::edit::{read_edit, save_edit};
+    let (dir, _files, writer, app, state, worker) = rated_under_a_root("rows-give-up-develop");
+    open_view(&state, &app, &worker, View::Roots(None));
+    land_all(&state, &app, &worker);
+    crate::panel::browser::open_row(&mut state.borrow_mut(), &app, &worker, 1, false);
+    let (since, sent) = {
+        let st = state.borrow();
+        (
+            st.views.loads.since.expect("a read out"),
+            st.develop.open_sent.clone(),
+        )
+    };
+    crate::rows::bar_tick(&state, &app, &worker, since + Duration::from_secs(120));
+    {
+        let mut st = state.borrow_mut();
+        assert!(st.views.pick_pending.is_none(), "given up on");
+        assert_eq!(st.current, Some(1));
+        let path = st.path_of(1).clone();
+        assert_eq!(st.develop.open_sent, sent, "nothing developed");
+        assert!(!app.get_busy(), "no develop on its way");
+        let name = crate::panel::browser::file_name(&path);
+        assert!(
+            st.window
+                .toasts
+                .texts()
+                .iter()
+                .any(|t| t.starts_with(name.as_ref() as &str)),
+            "{:?}",
+            st.window.toasts.texts()
+        );
+        let mut e = read_edit(&app, &st.develop.edit, st.develop.target);
+        e.light.exposure = 0.8;
+        assert!(save_edit(&mut st, e), "still refused");
+    }
+    state.borrow_mut().views.index_reader = None;
+    drop(state);
+    drop(writer);
+    crate::testing::remove_dir_retry(&dir);
+}
+
+/// A pick left for another frame gets no toast when its read is given
+/// up on.
+#[test]
+fn a_pick_left_before_the_give_up_is_not_toasted() {
+    let (dir, _files, writer, app, state, worker) = rated_under_a_root("rows-give-up-left");
+    open_view(&state, &app, &worker, View::Roots(None));
+    land_all(&state, &app, &worker);
+    crate::panel::browser::open_row(&mut state.borrow_mut(), &app, &worker, 1, false);
+    let since = state.borrow().views.loads.since.expect("a read out");
+    crate::rows::pick_over(&mut state.borrow_mut(), &app);
+    crate::rows::bar_tick(&state, &app, &worker, since + Duration::from_secs(120));
+    assert!(state.borrow().window.toasts.texts().is_empty());
+    state.borrow_mut().views.index_reader = None;
+    drop(state);
+    drop(writer);
+    crate::testing::remove_dir_retry(&dir);
+}
+
 /// A pick whose read is given up on, then brought in by a key's
 /// read, is opened on its own sidecar: the panel takes the frame's
 /// edit (its quarter turn), and the next slider moves from it
@@ -1905,7 +1967,7 @@ fn giving_up_names_what_was_dropped_and_lets_a_pick_go() {
         let st = state.borrow();
         assert_eq!(
             app.get_status(),
-            "the open of y.tif, 2 rating keys and the flag key dropped: the sidecars did not come in"
+            "gave up on the open of y.tif, 2 rating keys and the flag key: the sidecars took too long to read"
         );
         assert!(st.views.pick_pending.is_none());
         assert!(!app.get_busy());

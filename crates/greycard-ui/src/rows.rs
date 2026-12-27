@@ -1748,12 +1748,17 @@ pub(crate) fn bar_tick(state: &Rc<Shared>, app: &App, worker: &Rc<Worker>, now: 
             // among them is let go, the frame left as an offline one is
             // shown, its stand-in on the panel.
             let dropped: Vec<Pending> = st.views.loads.queue.drain(..).collect();
-            if dropped.iter().any(|p| p.pick) {
+            if let Some(pick) = dropped.iter().rfind(|p| p.pick) {
+                // A pick left for another frame is dropped without a toast.
+                let current = st.views.pick_pending.is_some();
                 pick_over(&mut st, app);
                 app.set_busy(false);
+                if current {
+                    given_up_pick(&mut st, app, pick);
+                }
             }
             let said = tr!(
-                "{} dropped: the sidecars did not come in",
+                "gave up on {}: the sidecars took too long to read",
                 describe(&dropped)
             );
             let kinds: Vec<String> = dropped.iter().map(|p| p.what.log()).collect();
@@ -1793,6 +1798,18 @@ pub(crate) fn bar_tick(state: &Rc<Shared>, app: &App, worker: &Rc<Worker>, now: 
     if gave_up {
         run_ready(state, app, worker);
     }
+}
+
+/// Push an error toast naming the frame when its sidecar read times out,
+/// since the next status message can overwrite the status line. The camera
+/// JPEG stays up and editing stays blocked until the sidecar is read.
+fn given_up_pick(st: &mut State, app: &App, pick: &Pending) {
+    let Some(c) = pick.frames.first().and_then(|f| st.find_cell(f)) else {
+        return;
+    };
+    let name = file_name(st.path_of(c));
+    let word = tr!("{name}: could not read its sidecar", name = name);
+    st.window.toasts.push(app, crate::toast::Kind::Error, word);
 }
 
 /// No frames' read is out: the bar's timer stopped, and the bar gone
@@ -2354,6 +2371,8 @@ pub(crate) fn roots_changed(
     if back.is_empty() {
         return;
     }
+    crate::panel::cull::read_again_under(st, &back);
+    crate::panel::cull::tiles_ask_again(st, worker);
     let mut again = 0;
     let want = st.views.thumb_want;
     for c in 0..st.cells.len() {

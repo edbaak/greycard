@@ -2028,6 +2028,32 @@ mod tests {
         );
     }
 
+    /// A long file name and a long version name, each fine by itself,
+    /// make one the file system takes.
+    #[test]
+    fn a_long_version_name_on_a_long_file_name_is_exported() {
+        let scratch = Scratch::new("version-long");
+        let source = scratch.0.join(format!("{}.dng", "f".repeat(150)));
+        dng(&source, 96, 64);
+        let version = "v".repeat(150);
+        let mut sidecar = Sidecar::default();
+        sidecar.new_version(None, Some(&version)).unwrap();
+        sidecar
+            .save_unchecked(&source, greycard_edit::Placement::Beside)
+            .unwrap();
+        let out = scratch.0.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let named = Request {
+            version_name: Some(version),
+            ..to(&[&source], &out)
+        };
+        let planned = plan(&named, &Shared::default(), None, None).unwrap();
+        let path = planned.frames[0].out.clone();
+        let finished = run(planned, lent());
+        assert!(finished.succeeded(), "{}", finished.line);
+        assert!(path.is_file());
+    }
+
     /// `--all --version-name NAME`: the set is the folder's frames that
     /// have the version, the rest left out and counted on the last
     /// line, and the run exits 2; a file named on its own beside the

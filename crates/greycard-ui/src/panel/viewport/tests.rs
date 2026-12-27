@@ -1349,12 +1349,13 @@ fn shift_or_space_held_over_a_tool_pans_rather_than_paints() {
 }
 
 /// With no tool in hand Space zooms at its press, once: held, its
-/// repeats do not go in and out. Z the same.
+/// repeats do not go in and out. Z the same, and either with Shift.
 #[test]
 fn space_or_z_held_with_no_tool_zooms_once() {
-    use slint::platform::WindowEvent;
-    for key in [" ", "z"] {
+    use slint::platform::{Key, WindowEvent};
+    for (key, shift) in [(" ", false), ("z", false), (" ", true), ("Z", true)] {
         let (app, _state, _worker) = hover_frame(1.0);
+        let _shift = shift.then(|| held(&app, Key::Shift));
         let zooms = Rc::new(std::cell::Cell::new(0));
         let n = zooms.clone();
         app.on_zoom_key(move |_| n.set(n.get() + 1));

@@ -28,10 +28,10 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use slint::{Model, ModelNotify, ModelRc, ModelTracker};
+use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker};
 
 use crate::panel::strip_look::look as strip_look;
-use crate::{App, Thumb, ThumbCell, grid, strip};
+use crate::{App, FrameDrag, Thumb, ThumbCell, grid, strip};
 
 /// The views that draw the rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +223,8 @@ pub(crate) fn set_rows(app: &App, thumbs: Vec<Thumb>) {
         view.fit(count);
         view.notify.reset();
     }
+    put_back_drag(app, View::Strip, |_| false);
+    put_back_drag(app, View::Grid, |_| false);
     // A new list until the caller says it is the old one changed in
     // place (`drop_files`, `stacks::settle`).
     app.set_rows_held(false);
@@ -232,6 +234,27 @@ pub(crate) fn set_rows(app: &App, thumbs: Vec<Thumb>) {
         shared,
         notify: ModelNotify::default(),
     }));
+}
+
+/// A frame drag held by a cell of `view` that is gone, put back as Esc
+/// puts it: nothing moves. Only the cell with the press hears it
+/// released, so once the cell is made afresh, or gives its slot to
+/// another row, nothing else would end the drag. `kept` says whether
+/// the drag's row still has the cell it had.
+fn put_back_drag(app: &App, view: View, kept: impl Fn(usize) -> bool) {
+    let drag = app.global::<FrameDrag>();
+    if !drag.get_active()
+        || drag.get_from_grid() != (view == View::Grid)
+        || usize::try_from(drag.get_source_row()).is_ok_and(kept)
+    {
+        return;
+    }
+    drag.set_active(false);
+    drag.set_target_row(-1);
+    drag.set_target_root("".into());
+    drag.set_target_name("".into());
+    drag.set_source_row(-1);
+    drag.set_cancels(drag.get_cancels().wrapping_add(1));
 }
 
 /// Give `view` cells for `wanted` rows from `first`, held to the list.
@@ -252,6 +275,7 @@ pub(crate) fn show(app: &App, view: View, first: usize, wanted: usize) -> bool {
         window.first.set(first);
         window.slots.set(slots);
         window.notify.reset();
+        put_back_drag(app, view, |_| false);
         return true;
     }
     let was = window.first.get();
@@ -259,6 +283,7 @@ pub(crate) fn show(app: &App, view: View, first: usize, wanted: usize) -> bool {
         return false;
     }
     window.first.set(first);
+    put_back_drag(app, view, |row| (first..first + slots).contains(&row));
     // The rows come into the window take the slots of those gone, each
     // as a cell made afresh: a cell kept and handed another row would
     // carry over what the old row left in it, its background fading

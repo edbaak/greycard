@@ -30,9 +30,9 @@ use crate::panel::viewport::{
 use crate::render::{Renderer, View};
 use crate::worker::Worker;
 use crate::{
-    App, Cli, FilterState, MaskBox, MaskPick, STATE, Shared, State, WORKER, chooser, cull, display,
-    export, files, filter, finder, finish, grid, install_callbacks, instance, log, render, report,
-    scope, settings, sheet, tr, worker,
+    AltView, App, Cli, FilterState, MaskBox, MaskPick, STATE, Shared, State, WORKER, chooser, cull,
+    display, export, files, filter, finder, finish, grid, install_callbacks, instance, log, render,
+    report, scope, settings, sheet, tr, worker,
 };
 // What the import also lays at its landing, off the window, in the
 // library.
@@ -3100,6 +3100,7 @@ pub(crate) struct Shown {
     /// The whole source is on view with the crop over it.
     pub(crate) cropping: bool,
     pub(crate) warn: render::Warn,
+    pub(crate) clipping: Option<scope::ClipEnd>,
     pub(crate) peaking: Option<[f32; 3]>,
     pub(crate) show_mask: Option<usize>,
     pub(crate) show_sharpen: bool,
@@ -3110,6 +3111,14 @@ pub(crate) struct Shown {
 impl Shown {
     /// As the main window has them, `target` the adjustment chosen.
     pub(crate) fn of(app: &App, target: Option<usize>) -> Self {
+        // What Alt shows during a drag, beside what the panel's own switches do.
+        let (clipping, alt_sharpen, alt_output_sharpen) = match app.get_alt_view() {
+            AltView::None => (None, false, false),
+            AltView::Highlights => (Some(scope::ClipEnd::Highlights), false, false),
+            AltView::Shadows => (Some(scope::ClipEnd::Shadows), false, false),
+            AltView::SharpenMask => (None, true, false),
+            AltView::OutputSharpenMask => (None, false, true),
+        };
         Self {
             blocks: app.get_actual_pixels(),
             cropping: app.get_crop_mode(),
@@ -3117,10 +3126,11 @@ impl Shown {
                 shadows: app.get_warn_shadows(),
                 highlights: app.get_warn_highlights(),
             },
+            clipping,
             peaking: peaking_of(app),
             show_mask: crate::panel::mask::shown_mask(app, target),
-            show_sharpen: app.get_show_sharpen_mask() && app.get_sharpen(),
-            show_output_sharpen: app.get_show_output_sharpen_mask()
+            show_sharpen: (app.get_show_sharpen_mask() || alt_sharpen) && app.get_sharpen(),
+            show_output_sharpen: (app.get_show_output_sharpen_mask() || alt_output_sharpen)
                 && app.get_output_sharpen_enabled(),
             canvas: canvas_of(app),
         }
@@ -3186,6 +3196,7 @@ pub(crate) fn view_of(edit: &Edit, d: Drawn, shown: Shown) -> View {
         white: d.white,
         locals: d.locals,
         warn: shown.warn,
+        clipping: shown.clipping,
         peaking: shown.peaking,
         show_mask: shown.show_mask,
         show_sharpen: shown.show_sharpen,

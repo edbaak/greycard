@@ -114,6 +114,9 @@ pub(crate) fn open_loaded(
     // Another folder's files, and the pictures kept are keyed by the
     // last one's numbering.
     drop_placeholder(&mut st, app);
+    // A list that opens on no frame has nothing to clear these later.
+    crate::panel::cull::clear_placeholder_words(app);
+    app.set_edit_unmade(false);
     st.culling.hold = None;
     st.culling.prefetch.want(Vec::new());
     // The frame the list is left on, for the history's back and forward.
@@ -465,6 +468,7 @@ fn clear_shot(app: &App) {
 /// behind this one, and reach the frame once it is open; nothing
 /// reaches the frame that was current before the pick.
 fn pick_pending(st: &mut State, app: &App, i: usize, row: i32) {
+    app.set_edit_unmade(false);
     // A look previewed from the list was the last frame's.
     crate::panel::look_preview::end(st, app);
     // The zoom kept between frames: the view left, noted before the
@@ -571,6 +575,7 @@ fn pick_pending(st: &mut State, app: &App, i: usize, row: i32) {
 /// The open proper of frame `i`, its sidecar in memory (or its root
 /// offline): the develop on the worker, or in culling its JPEG.
 pub(crate) fn open_frame(st: &mut State, app: &App, worker: &Worker, i: usize) {
+    app.set_edit_unmade(false);
     let row = row_of(st, i).map_or(-1, |r| r as i32);
     crate::panel::merge::left(app);
     // A slider held as the frame changes was the last frame's.

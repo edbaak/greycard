@@ -15,6 +15,7 @@
 // says now, since flipping it moves nothing by itself; whether the
 // camera's JPEG beside a raw is a frame of its own; the cache, a line
 // and a bar for the thumbnails and for the previews, and their caps;
+// the missing frames, how many and since when, and their forget;
 // and the network folders' rescan. Editing: whether a raw's new edit
 // starts with its lens corrections on, the aspect an uncropped
 // frame's crop opens at, and the shipped presets put back. Export:
@@ -313,6 +314,12 @@ export component SettingsSheet inherits Rectangle {
     /// The cap in megabytes as typed; taken on Enter or Done.
     in-out property <string> thumb-cache-cap;
     callback thumb-cache-clear();
+    /// The missing frames that can be forgotten: how many (none offers
+    /// nothing), that in words, and what is said under it.
+    in property <int> missing-frames;
+    in property <string> missing-words;
+    in property <string> missing-note;
+    callback missing-forget();
     callback thumb-cache-cap-changed();
     /// The local previews' own cap in megabytes as typed; taken on
     /// Enter or Done.
@@ -395,6 +402,8 @@ export component SettingsSheet inherits Rectangle {
     }
     /// The move asked for and not yet confirmed.
     property <bool> confirming: false;
+    /// The forget of the missing frames asked for and not yet confirmed.
+    property <bool> forgetting: false;
     // Sidecars: the move row's count
     property <string> elsewhere-words: @tr("{n} sidecar" | "{n} sidecars" % root.sidecars-elsewhere);
     property <string> frames-words: root.open-frames == 1
@@ -1205,6 +1214,58 @@ export component SettingsSheet inherits Rectangle {
                                         font-size: Theme.font-xs;
                                         color: Theme.text-muted;
                                         wrap: word-wrap;
+                                    }
+                                }
+                            }
+                            Rule { }
+                            Heading { text: @tr("MISSING FRAMES"); }
+                            VerticalLayout {
+                                padding-left: root.indent;
+                                spacing: Theme.space-2;
+                                Text {
+                                    text: root.missing-words;
+                                    font-size: Theme.font-sm;
+                                    color: Theme.text;
+                                    wrap: word-wrap;
+                                }
+                                if root.missing-note != "": Text {
+                                    text: root.missing-note;
+                                    font-size: Theme.font-xs;
+                                    color: Theme.text-secondary;
+                                    wrap: word-wrap;
+                                }
+                                if root.missing-frames > 0 && !root.forgetting: missing-ask := PanelButton {
+                                    text: @tr("Forget missing frames");
+                                    clicked => { root.forgetting = true; }
+                                }
+                                if root.missing-frames > 0 && root.forgetting: VerticalLayout {
+                                    spacing: Theme.space-2;
+                                    Text {
+                                        text: @tr("Forget {n} missing frame?" | "Forget {n} missing frames?" % root.missing-frames);
+                                        font-size: Theme.font-xs;
+                                        color: Theme.text-secondary;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: @tr("Only the library's records go; no file is touched.");
+                                        font-size: Theme.font-xs;
+                                        color: Theme.text-secondary;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: Theme.space-2;
+                                        PanelButton {
+                                            text: @tr("Cancel");
+                                            clicked => { root.forgetting = false; }
+                                        }
+                                        missing-confirm := PanelButton {
+                                            text: @tr("Forget");
+                                            primary: true;
+                                            clicked => {
+                                                root.forgetting = false;
+                                                root.missing-forget();
+                                            }
+                                        }
                                     }
                                 }
                             }

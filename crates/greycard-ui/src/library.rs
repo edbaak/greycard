@@ -46,6 +46,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use greycard_library::missing::Missing;
 use greycard_library::{Change, FacetCount, GIVE_UP_AFTER, Library, Report};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
@@ -94,6 +95,9 @@ enum Ask {
     File(PathBuf),
     /// Forget these files' rows: the window deleted the files.
     Forget(Vec<PathBuf>),
+    /// Forget these missing files' rows, those still missing: Settings'
+    /// Forget missing frames, which looked at the disk first.
+    ForgetMissing(Vec<Missing>),
     /// The lens database changed: every develop key in the index was
     /// made with the old one and is cleared, to be filled by the next
     /// pass over each folder.
@@ -218,6 +222,9 @@ pub(crate) enum Told {
     /// again: a rejects folder deleted whole leaves no row to be a
     /// node, and a delete inside a root need not move its count.
     Forgotten(usize, Vec<PathBuf>),
+    /// The missing files Settings asked to forget whose rows are gone;
+    /// `None` when the index could not be written, and none went.
+    ForgotMissing(Option<Vec<Missing>>),
     /// A pass in the background is done: a root's tree for the
     /// launch pass (`launch`), or a folder or a tree the watcher saw
     /// change. `error` as for `Indexed`.
@@ -743,6 +750,12 @@ impl Indexer {
         if !self.ask(Ask::Forget(paths)) {
             self.files_waiting.fetch_sub(1, Ordering::SeqCst);
         }
+    }
+
+    /// Forget the rows of `files`, those still missing. False when there
+    /// is no thread to ask.
+    pub(crate) fn forget_missing(&self, files: Vec<Missing>) -> bool {
+        self.ask(Ask::ForgetMissing(files))
     }
 
     /// A root taken out of the library: the archive writes owed by the
@@ -2075,6 +2088,13 @@ fn serve(
                         files.push(p);
                     }
                 }
+                Ask::ForgetMissing(files) => match lib.forget_missing(&files) {
+                    Ok(gone) => told(Told::ForgotMissing(Some(gone))),
+                    Err(e) => {
+                        tracing::warn!("index: missing files not forgotten: {e}");
+                        told(Told::ForgotMissing(None));
+                    }
+                },
                 Ask::KeysStale => {
                     match lib.clear_develop_keys() {
                         Ok(n) => tracing::info!(
@@ -5000,6 +5020,16 @@ pub(crate) fn told(app: &App, told: Told) {
                 crate::panel::collections::members_changed(&mut st, app);
             }
             reread(&state, app, false);
+        }
+        Told::ForgotMissing(gone) => {
+            // No root's count or tree moves: a missing row is in neither.
+            // A list that asks for the missing (`missing:yes`) does.
+            let any = gone.as_ref().is_some_and(|g| !g.is_empty());
+            crate::panel::missing::forgotten(&state, app, gone);
+            if any {
+                crate::panel::collections::members_changed(&mut state.borrow_mut(), app);
+                reread(&state, app, false);
+            }
         }
     }
 }

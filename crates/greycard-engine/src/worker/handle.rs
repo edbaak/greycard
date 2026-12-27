@@ -197,6 +197,16 @@ impl Worker {
         self.edited.clone()
     }
 
+    /// Status of `frame`'s reduced develop for Compare tile indicators.
+    /// Returns `None` when the thumbnail cache is off and no develop can
+    /// be stored.
+    pub fn edit_standing(&self, frame: &Frame) -> Option<crate::reduced::Standing> {
+        self.thumb_caps().filter(|(cap, _)| *cap > 0)?;
+        self.background
+            .as_ref()
+            .map(|b| b.reducer.standing(&self.edited, frame))
+    }
+
     /// The frame open in the editor, or none: culling, the grid, or no
     /// frame. While there is one, the reduced develops run one at a
     /// time and the learned masks for them wait (`Job::MasksFor`); the

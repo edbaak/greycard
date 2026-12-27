@@ -364,6 +364,7 @@ guided filter; it is a setting, not a stored refined raster.
 | `luminance` | `low`, `high`, `low_feather`, `high_feather`, in Oklab lightness. |
 | `color` | Oklab `hue`, `width`, and `hue_feather` in degrees, plus `chroma` and `chroma_feather`. |
 | `depth` | `near`, `far`, `near_feather`, `far_feather`; depth is relative to the frame, from near `0` to far `1`. |
+| `fill_frame` | No additional fields; the whole frame, edge to edge. |
 
 Points and radii are pairs of numbers in units of the developed
 picture's width, in both directions. A `pick` has `pos` and a
@@ -539,6 +540,7 @@ already recorded in the mask.
 | `adjustments[].mask.components[].shape{brush}` | `kind`, `strokes` |
 | `adjustments[].mask.components[].shape{brush}.strokes[]` | `feather`, `flow`, `op`, `points`, `radius` |
 | `adjustments[].mask.components[].shape{color}` | `chroma`, `chroma_feather`, `hue`, `hue_feather`, `kind`, `width` |
+| `adjustments[].mask.components[].shape{fill_frame}` | `kind` |
 | `adjustments[].mask.components[].shape{depth}` | `far`, `far_feather`, `kind`, `near`, `near_feather` |
 | `adjustments[].mask.components[].shape{landscape}` | `group`, `kind` |
 | `adjustments[].mask.components[].shape{linear}` | `curvature`, `from`, `kind`, `to` |

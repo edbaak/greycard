@@ -1696,7 +1696,7 @@ pub(super) fn run(
         if developing && let Some(b) = &background {
             b.hold(true);
         }
-        let mut blame = Blame::of(&job);
+        let mut blame = Blame::of(&job, opened_path.as_deref());
         // The file an open is for: one that panics before the file is
         // the worker's is a failed open of it, as one whose read fails.
         let opening = match &job {
@@ -2737,7 +2737,12 @@ pub(super) fn run(
                                 provider: made.provider.map(|p| p.label()),
                                 seconds: made.seconds,
                             },
-                            Err(message) => Outcome::MaskFailed { key, message },
+                            Err(message) => Outcome::MaskFailed {
+                                key,
+                                shape,
+                                file: opened_path.clone(),
+                                message,
+                            },
                         }
                     }
                     Some(b) => {
@@ -2766,11 +2771,18 @@ pub(super) fn run(
                                     part: made.part,
                                 }
                             }
-                            Err(message) => Outcome::MaskFailed { key, message },
+                            Err(message) => Outcome::MaskFailed {
+                                key,
+                                shape,
+                                file: opened_path.clone(),
+                                message,
+                            },
                         }
                     }
                     None => Outcome::MaskFailed {
                         key,
+                        shape,
+                        file: opened_path.clone(),
                         message: "nothing developed yet".into(),
                     },
                 };
@@ -2826,10 +2838,26 @@ pub(super) fn run(
                     // A frame tried and found wanting stays so until a
                     // model is fetched: asked again now, it would be
                     // decoded and developed again for the same answer.
+                    // Notify the UI so a visible Compare tile clears
+                    // Developing and shows an error toast.
                     MasksMade::Short => {
                         if let Some(b) = &background {
                             b.reducer.masks_done(&frame, false);
                         }
+                        // Trigger a re-check in case the edit changed
+                        // while masks ran.
+                        deliver(Outcome::EditedKept {
+                            frame: frame.clone(),
+                        });
+                        // The masks of an older edit are no failure of
+                        // the current one.
+                        let failed = background
+                            .as_ref()
+                            .is_none_or(|b| b.reducer.failed_now(&edited, &frame));
+                        deliver(Outcome::EditedFailed {
+                            frame,
+                            error: failed.then(|| "its learned masks could not be made".into()),
+                        });
                     }
                     MasksMade::GaveWay => {
                         lock.lock()

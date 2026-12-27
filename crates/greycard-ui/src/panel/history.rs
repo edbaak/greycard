@@ -555,6 +555,8 @@ fn take_current_settled_with(st: &mut State, app: &App, worker: &Worker, save: b
     let Some(c) = st.current else {
         return;
     };
+    // Restored history shapes are not newly added, so empty results stay (`mask::retract`).
+    st.develop.tried.clear();
     // The panel's white is the state's now, not one As shot's switch
     // replaced: an undo of the switch shows the custom white again,
     // and a redo of it gives back nothing.
@@ -575,6 +577,7 @@ fn take_current_settled_with(st: &mut State, app: &App, worker: &Worker, save: b
     {
         st.develop.target = None;
     }
+    crate::panel::mask::tools_after(st, app, &edit);
     show_edit(st, &edit, app, st.develop.target);
     if let Some(brush) = st
         .develop

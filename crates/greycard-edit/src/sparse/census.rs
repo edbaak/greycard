@@ -63,8 +63,8 @@ use crate::{
     grading::Wheel,
     grain::Grain,
     levels::{
-        CURVATURE_LEVEL, FILL_EDGE_LEVEL, NEGATIVE_LEVEL, PERSPECTIVE_STRENGTH_LEVEL,
-        QUICK_BRUSH_LEVEL,
+        CURVATURE_LEVEL, FILL_EDGE_LEVEL, FILL_FRAME_LEVEL, NEGATIVE_LEVEL,
+        PERSPECTIVE_STRENGTH_LEVEL, QUICK_BRUSH_LEVEL,
     },
     look::LutChoice,
 };
@@ -148,6 +148,12 @@ pub(crate) const LATER: &[(&str, u32, &str)] = &[
         CURVATURE_LEVEL,
         "0.0",
     ),
+    (
+        "adjustments[].mask.components[].shape{fill_frame}.kind",
+        FILL_FRAME_LEVEL,
+        "(unread)",
+    ),
+    ("enum Shape::FillFrame", FILL_FRAME_LEVEL, "variant"),
     ("enum LensFilter::None", 32, "variant"),
     ("enum LensFilter::Yellow", 32, "variant"),
     ("enum LensFilter::Orange", 32, "variant"),
@@ -510,6 +516,7 @@ fn shape_enum() -> Enum<Shape> {
         Shape::Luminance { .. } => "Luminance {..}",
         Shape::Color { .. } => "Color {..}",
         Shape::Depth { .. } => "Depth {..}",
+        Shape::FillFrame {} => "FillFrame",
         Shape::Unknown => "Unknown",
     })
 }
@@ -1056,7 +1063,7 @@ fn shape_tree(s: &Shape) -> Value {
             ],
         ),
         Shape::Brush { strokes } => tagged(s, [("strokes", list_of(stroke_tree)(strokes))]),
-        Shape::Subject {} | Shape::Background {} => tagged(s, []),
+        Shape::Subject {} | Shape::Background {} | Shape::FillFrame {} => tagged(s, []),
         Shape::Sky { picks } => tagged(s, [("picks", list_of(pick_tree)(picks))]),
         Shape::Landscape { group } => tagged(s, [("group", en_of(landscape_group_enum)(group))]),
         Shape::Object { picks, boxes } => tagged(
@@ -1330,6 +1337,7 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
         near_feather: 0.05,
         far_feather: 0.2,
     }));
+    a.mask.components.push(shape(Shape::FillFrame {}));
     let p = &mut e.retouch.patches[0];
     p.seed = 3;
     p.remove = true;
@@ -2085,6 +2093,7 @@ fn preset_variant_in_guide(ty: &str, name: &str) -> Option<(&'static str, &'stat
                 ("Luminance", "`luminance`"),
                 ("Color", "`color`"),
                 ("Depth", "`depth`"),
+                ("FillFrame", "`fill_frame`"),
                 ("Unknown", "unknown `kind`"),
             ],
         ),
@@ -2227,6 +2236,10 @@ fn an_edit_without_a_lift_keeps_its_floor_and_writes_none() {
         e.hot_pixels = HotPixels::Normal;
         e.look_lut.enabled = true;
         e.vignette.center = crate::vignette::MIDDLE;
+        for a in &mut e.adjustments {
+            let shapes = &mut a.mask.components;
+            shapes.retain(|c| !matches!(c.shape, Shape::FillFrame {}));
+        }
         for c in e
             .adjustments
             .iter_mut()

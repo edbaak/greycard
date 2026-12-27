@@ -1178,6 +1178,8 @@ impl State {
                 lens_depth_pending: false,
                 focus_shown: None,
                 asked: HashMap::new(),
+                sent_from: HashMap::new(),
+                tried: HashMap::new(),
                 masks_failed: HashMap::new(),
                 mask_tries: HashMap::new(),
                 retries: HashMap::new(),

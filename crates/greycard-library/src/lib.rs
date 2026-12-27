@@ -48,6 +48,7 @@ pub mod held;
 mod index;
 pub mod lightroom_catalog;
 pub mod lightroom_exports;
+pub mod missing;
 pub mod order;
 pub mod pairs;
 pub mod rawtherapee;
@@ -131,7 +132,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// [`MIGRATIONS`] holds those, and a library they reach is brought up
 /// in place, its rows marked for the next pass to fill. A newer one
 /// is refused.
-pub const SCHEMA_VERSION: i32 = RIGHTS_FROM + 1;
+pub const SCHEMA_VERSION: i32 = FUJI_WB_SHIFT_FROM + 1;
 
 /// The version the step that reads keywords again for their paths
 /// steps from: the one number to change when the step is renumbered.
@@ -160,9 +161,13 @@ pub(crate) const RW2_GPS_FROM: i32 = 39;
 pub(crate) const TAKING_FROM: i32 = 40;
 
 /// The version the step that adds `artist` and `copyright` steps from:
-/// the one number to change when the step is renumbered,
-/// [`SCHEMA_VERSION`] following it.
+/// the one number to change when the step is renumbered.
 pub(crate) const RIGHTS_FROM: i32 = 41;
+
+/// The version the step that reads a Fujifilm frame's maker note again
+/// for its white balance shift steps from: the one number to change
+/// when the step is renumbered, [`SCHEMA_VERSION`] following it.
+pub(crate) const FUJI_WB_SHIFT_FROM: i32 = 42;
 
 /// The step from [`KEYWORD_PATHS_FROM`]. Embedded words are read again
 /// only where they named keywords: a packet that holds paths and no
@@ -407,6 +412,12 @@ macro_rules! taken_at {
 /// step adds them, it marks every row's EXIF unread ([`WHEN_ADDED`]),
 /// and the next pass over its folder reads each file's head again,
 /// once.
+///
+/// Schema 43 adds nothing: a white balance shift is of a Fujifilm
+/// frame's look now, unless its body is measured to carry the shift in
+/// the raw, so every `.raf` row has `style_read` zeroed and the next
+/// pass over its folder re-reads its maker note
+/// ([`FUJI_WB_SHIFT_FROM`]).
 const MIGRATIONS: &[(i32, &str)] = &[
     (
         2,
@@ -641,6 +652,14 @@ const MIGRATIONS: &[(i32, &str)] = &[
     // they are added, every row's EXIF is read again once
     // (`WHEN_ADDED`).
     (RIGHTS_FROM, ""),
+    // A white balance shift is of a Fujifilm frame's look now, on every
+    // body but those measured to carry it in the raw: a shifted frame
+    // read as fixed is not, and a recipe is named with its shift, so
+    // every RAF's maker note reads again, once.
+    (
+        FUJI_WB_SHIFT_FROM,
+        "UPDATE files SET style_read = 0 WHERE lower(name) LIKE '%.raf';",
+    ),
 ];
 
 /// The statements a step runs only where it added its columns

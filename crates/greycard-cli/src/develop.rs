@@ -1476,12 +1476,30 @@ impl Outputs<'_> {
 }
 
 /// Whether two paths name one file: by their canonical forms where both
-/// have one, else as written.
+/// have one, else as written; and on Unix by the file itself, so a hard
+/// link is seen too.
 fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
+    let one_path = match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => a == b,
+    };
+    one_path || one_inode(a, b)
+}
+
+/// Whether two paths lead to one file on one device.
+#[cfg(unix)]
+fn one_inode(a: &std::path::Path, b: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (a.metadata(), b.metadata()) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
     }
+}
+
+/// Windows has no stable call for it in the standard library.
+#[cfg(not(unix))]
+fn one_inode(_: &std::path::Path, _: &std::path::Path) -> bool {
+    false
 }
 
 /// The paths the outputs actually go to.

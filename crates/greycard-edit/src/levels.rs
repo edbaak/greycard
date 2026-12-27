@@ -62,6 +62,9 @@ pub const START_LEVEL: u32 = 37;
 /// empty: a named number, settled at landing.
 pub const FILL_EDGE_LEVEL: u32 = 38;
 
+/// The level of a Fill frame shape: a named number, settled at landing.
+pub const FILL_FRAME_LEVEL: u32 = 39;
+
 /// The level of a saved Quick Brush association and its settings: a
 /// named number, settled at landing.
 pub const QUICK_BRUSH_LEVEL: u32 = 40;
@@ -305,6 +308,19 @@ pub const LEVELS: &[Level] = &[
         name: "geometry.fill_edge",
         holds: |e| e.geometry.fill_edge,
     },
+    // 2026-12-24: a Fill frame shape in a mask, switched off or not. A
+    // build at 38 reads it as its `Unknown` and would drop it from the
+    // mask.
+    Level {
+        level: FILL_FRAME_LEVEL,
+        name: "Shape::FillFrame",
+        holds: |e| {
+            e.adjustments
+                .iter()
+                .flat_map(|a| &a.mask.components)
+                .any(|c| matches!(c.shape, crate::mask::Shape::FillFrame {}))
+        },
+    },
     // 2026-12-26: a Quick Brush's association with its mask, and its
     // settings. A build before it reads the mask as an ordinary one and
     // would drop them.
@@ -426,7 +442,7 @@ mod tests {
     /// level landed ahead of. This build would take a file at one for
     /// its own, so a release waits for them or gives them up; each
     /// leaves this list as it lands.
-    const PROMISED: &[u32] = &[39];
+    const PROMISED: &[u32] = &[];
 
     /// The levels run strictly up from the schema's next, by one, so
     /// none is ever skipped, but for those promised, or given twice, and
@@ -836,6 +852,24 @@ mod tests {
                 };
                 assert_eq!(write_floor([&edit]), CURVATURE_LEVEL);
             }
+        }
+    }
+
+    /// A Fill frame shape holds its level, switched off or not: an
+    /// earlier build would drop it from the mask.
+    #[test]
+    fn a_fill_frame_holds_its_level_on_or_off() {
+        let mut edit = Edit::default();
+        edit.adjustments.push(crate::Adjustment::default());
+        assert_eq!(write_floor([&edit]), VERSION);
+        let shapes = &mut edit.adjustments[0].mask.components;
+        shapes.push(crate::mask::Component {
+            shape: crate::mask::Shape::of_kind("Fill frame"),
+            ..Default::default()
+        });
+        for enabled in [true, false] {
+            edit.adjustments[0].mask.components[0].enabled = enabled;
+            assert_eq!(write_floor([&edit]), FILL_FRAME_LEVEL);
         }
     }
 

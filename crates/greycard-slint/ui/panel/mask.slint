@@ -1367,6 +1367,14 @@ export component AdjustmentsSection inherits Section {
                             clicked => { root.add-shape("Depth", root.shape-mode); }
                         }
                     }
+                    // The picture edge to edge, to take the other shapes
+                    // from or to work on as it is.
+                    shape-fill-frame := PanelButton {
+                        // Add a shape: a mask over all of the picture
+                        text: @tr("Fill frame");
+                        icon: @image-url("../icons/mask-fill-frame.svg");
+                        clicked => { root.add-shape("Fill frame", root.shape-mode); }
+                    }
                 }
             }
         }

@@ -340,6 +340,13 @@ export struct CompareTile {
     rating: int,
     flag: int,
     label: int,
+    /// True while the tile shows a stand-in and waits for a developed picture.
+    developing: bool,
+    /// Camera picture label for the tile's pill. Empty over a developed
+    /// picture or while `developing` is true.
+    picture: string,
+    /// True when rendering the tile's edit failed.
+    unmade: bool,
 }
 
 /// The two side panes and the strip, a flag each: which are put away,

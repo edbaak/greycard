@@ -41,6 +41,7 @@ pub(crate) mod look_rename;
 pub(crate) mod mask;
 pub(crate) mod menu;
 pub(crate) mod merge;
+pub(crate) mod missing;
 pub(crate) mod models;
 pub(crate) mod move_frames;
 pub(crate) mod order;

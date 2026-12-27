@@ -265,8 +265,9 @@ fn add(st: &mut State, app: &App, pending: &Pending, person: Option<Person>) -> 
         invert: false,
         enabled: true,
     });
-    name_first_shape(a, pending.part.label);
+    let named = name_first_shape(a, pending.part.label).then(|| a.name.clone());
     let which = a.mask.components.len() - 1;
+    st.develop.tried.insert((a.id, which), named);
     // Asked for from the menu: the Subject model its edge runs may be
     // offered beside it (`mask::ask_for`).
     st.sheets.edge_offer_due = crate::ai::takes_subject_edge(&a.mask.components[which].shape);
@@ -398,6 +399,7 @@ pub(crate) fn another_picture(st: &mut State) {
     stopped(st);
     st.develop.part_asks.clear();
     st.develop.part_dismissed.clear();
+    st.develop.tried.clear();
 }
 
 /// A placed part asked which person it is of on this picture: kept,

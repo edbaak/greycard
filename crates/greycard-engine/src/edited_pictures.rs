@@ -209,6 +209,10 @@ const THUMB_QUALITY: u8 = 90;
 /// blend's seed is judged against (`greycard_library::is_untouched`).
 pub type Iso = Option<Option<u32>>;
 
+/// Returned when another thread holds the edited-frames map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Busy;
+
 /// What is known of a frame the window holds as edited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Want {
@@ -275,6 +279,14 @@ impl Held {
         }
     }
 
+    /// Best known develop key for this frame (see [`Edited::key_held`]).
+    fn known(&self) -> Option<u64> {
+        match self.want {
+            Want::Key(k) => Some(k),
+            Want::Read | Want::Unread => self.hint.or(self.row),
+        }
+    }
+
     /// What it shows when its sidecar is not read: the key found, else
     /// the row's, else the picture kept last for its content.
     fn unread(&self) -> Shows {
@@ -316,6 +328,17 @@ pub enum Picture {
     /// The edit's pictures could not be made under its key (a failed
     /// develop, a look or a model not there): the camera's stands in.
     Unmade,
+}
+
+/// Result of [`Edited::tile_wants`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TileWants {
+    /// Needs reduced pictures made under this key.
+    Made(u64),
+    /// Nothing to make: already cached, not a tile, or cache is off.
+    Nothing,
+    /// Cannot be developed because the file or sidecar is unreadable.
+    Unreadable,
 }
 
 /// Which frames show an edit and under what key, with the cache their
@@ -970,10 +993,33 @@ impl Edited {
     /// else its row's. What a save compares its new key with, to tell a
     /// change of the picture from a rating.
     pub fn key_held(&self, frame: &Key) -> Option<Option<u64>> {
-        self.wants().get(frame).map(|held| match held.want {
-            Want::Key(k) => Some(k),
-            Want::Read | Want::Unread => held.hint.or(held.row),
-        })
+        self.wants().get(frame).map(Held::known)
+    }
+
+    /// Run `work` while holding the map lock, matching [`Edited::settle_key`].
+    #[cfg(test)]
+    pub(crate) fn while_held(&self, work: impl FnOnce()) {
+        let _wants = self.wants();
+        work();
+    }
+
+    /// Non-blocking version of [`Edited::key_held`]. Returns [`Busy`] if
+    /// another thread holds the map lock (for example during
+    /// [`Edited::settle_key`]).
+    pub fn try_key_held(&self, frame: &Key) -> Result<Option<Option<u64>>, Busy> {
+        match self.wants.try_lock() {
+            Ok(wants) => Ok(wants.get(frame).map(Held::known)),
+            Err(_) => Err(Busy),
+        }
+    }
+
+    /// True when the frame is held as edited with no key (unreadable
+    /// sidecar and no row key). No develop starts for it, and the last
+    /// cached picture for its content stays up.
+    pub fn keyless(&self, frame: &Key) -> bool {
+        self.wants()
+            .get(frame)
+            .is_some_and(|held| held.want == Want::Unread && held.row.is_none())
     }
 
     /// Whether the frame is held as edited.
@@ -1149,19 +1195,29 @@ impl Edited {
         }
     }
 
-    /// The key of the pictures a tile with no edit wants made, when they
-    /// are not all kept: a frame shown developed with or without an edit
-    /// ([`Edited::shows_tile`]) that holds none, with a cache to keep
-    /// them in. None for any other frame, whose thumbnail says.
-    pub fn tile_behind(&self, frame: &Key) -> Option<u64> {
-        if !self.cache_on() || self.holds(frame) || self.tile_fresh(frame).is_none() {
-            return None;
+    /// Checks whether a frame whose thumbnail is the camera JPEG still
+    /// needs reduced pictures made: an unedited tile shown developed
+    /// ([`Edited::shows_tile`]) when the cache is on. An edited frame only
+    /// has a camera thumbnail when its file could not be read
+    /// ([`Edited::picture`]).
+    pub fn tile_wants(&self, frame: &Key) -> TileWants {
+        if !self.cache_on() {
+            return TileWants::Nothing;
+        }
+        if self.holds(frame) {
+            return TileWants::Unreadable;
+        }
+        if self.tile_fresh(frame).is_none() {
+            return TileWants::Nothing;
         }
         let Shows::Edit(key) = self.shows_tile(frame) else {
-            return None;
+            return TileWants::Unreadable;
         };
-        let hash = greycard_library::hash_file(&frame.path).ok()?;
-        (!self.all_kept(&hash, key)).then_some(key)
+        match greycard_library::hash_file(&frame.path) {
+            Err(_) => TileWants::Unreadable,
+            Ok(hash) if self.all_kept(&hash, key) => TileWants::Nothing,
+            Ok(_) => TileWants::Made(key),
+        }
     }
 
     /// What a frame whose file and sidecar are out of reach shows: the

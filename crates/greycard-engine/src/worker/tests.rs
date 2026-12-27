@@ -285,7 +285,7 @@ fn a_panic_in_a_job_is_the_failure_that_job_was_waited_on_for() {
     }
     let message = panic_message(payload.as_ref());
     assert_eq!(message, "on purpose 1");
-    match Blame::of(&develop).outcome(message) {
+    match Blame::of(&develop, None).outcome(message) {
         Some(Outcome::Failed {
             generation,
             message,
@@ -305,14 +305,19 @@ fn a_panic_in_a_job_is_the_failure_that_job_was_waited_on_for() {
         model: None,
     };
     assert!(matches!(
-        Blame::of(&mask).outcome("x".into()),
-        Some(Outcome::MaskFailed { key: (3, 1), .. })
+        Blame::of(&mask, Some(std::path::Path::new("a"))).outcome("x".into()),
+        Some(Outcome::MaskFailed {
+            key: (3, 1),
+            shape: Shape::Linear { .. },
+            file: Some(file),
+            ..
+        }) if file == std::path::Path::new("a")
     ));
     let thumbnail = Job::Thumbnail {
         index: 0,
         frame: Frame::file("a"),
     };
-    assert_eq!(Blame::of(&thumbnail), Blame::Nobody);
+    assert_eq!(Blame::of(&thumbnail, None), Blame::Nobody);
     assert!(Blame::Nobody.outcome("x".into()).is_none());
     assert_eq!(panic_message(plain.as_ref()), "plain");
 }

@@ -26,8 +26,8 @@ struct Params {
     /// (`Through::Nothing`), or stops where the curves take it in
     /// (`Through::Tap`).
     cubic: [f32; 4],
-    /// Its x: which clipping warnings to paint, 1 the shadows, 2 the
-    /// highlights, 3 both (`Warn::bits`).
+    /// x: clipping warning bitmask (`Warn::bits`, 1 = shadows, 2 = highlights, 3 = both).
+    /// y: Alt+drag clipping view (`View::clipping`, 0 = off, 1 = highlights, 2 = shadows).
     clip: [f32; 4],
     zoom: f32,
     exposure: f32,
@@ -554,7 +554,16 @@ impl Renderer {
                     Through::Monitor | Through::Encoded => 0.0,
                 },
             ],
-            clip: [v.warn.bits() as f32, 0.0, 0.0, 0.0],
+            clip: [
+                v.warn.bits() as f32,
+                match v.clipping {
+                    None => 0.0,
+                    Some(ClipEnd::Highlights) => 1.0,
+                    Some(ClipEnd::Shadows) => 2.0,
+                },
+                0.0,
+                0.0,
+            ],
             zoom: v.zoom,
             exposure: v.source.baseline(&v.light) + v.light.exposure,
             // The shape, then 0 the display curve per channel, 1 a
@@ -757,6 +766,7 @@ impl Renderer {
         let taps = taps.filter(|_| {
             layer != Layer::Overlays
                 || v.warn != Warn::default()
+                || v.clipping.is_some()
                 || self.gamut_marks
                 || v.show_output_sharpen
         });
@@ -1629,6 +1639,7 @@ impl Renderer {
                         grain,
                         output_sharpen,
                         warn,
+                        clipping,
                         peaking,
                         canvas,
                         source,
@@ -1689,6 +1700,7 @@ impl Renderer {
             // the picture run on over its empty part, which this draw
             // then writes black.
             let overlays = v.warn != Warn::default()
+                || v.clipping.is_some()
                 || v.show_mask.is_some()
                 || v.show_sharpen
                 || v.show_output_sharpen

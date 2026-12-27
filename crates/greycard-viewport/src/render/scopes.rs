@@ -834,6 +834,7 @@ fn whole_frame(v: &View, weigh_by: Option<usize>, most: u32) -> View {
         weigh_by,
         weigh_share: v.empty_black,
         warn: Warn::default(),
+        clipping: None,
         ..v.clone()
     }
 }

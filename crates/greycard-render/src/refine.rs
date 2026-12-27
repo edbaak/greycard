@@ -407,6 +407,58 @@ mod tests {
         assert!(plain == pixels(&edit, &without), "no picture, no refine");
     }
 
+    /// A Fill frame shape puts its look on every pixel of the export,
+    /// the edges' too: the file a gradient full over the picture makes.
+    #[test]
+    fn a_fill_frame_exports_edge_to_edge() {
+        let image = two_sides();
+        let pixels = |mask: Mask| {
+            let mut edit = Edit::default();
+            let mut look = Look::default();
+            look.light.exposure = 1.0;
+            edit.adjustments.push(Adjustment {
+                id: 1,
+                mask,
+                look,
+                ..Default::default()
+            });
+            let settings = Settings {
+                format: Format::Tiff,
+                ..Settings::default()
+            };
+            let r = render(
+                &image,
+                &edit,
+                &NoStores,
+                (600, 400),
+                &settings,
+                &Default::default(),
+                f32::INFINITY,
+                Some(&guide_plane(&image)),
+                Source::SCENE,
+                None,
+                None,
+            );
+            let Pixels::Sixteen(p) = r.pixels else {
+                unreachable!()
+            };
+            p
+        };
+        let bare = pixels(Mask::default());
+        let whole = pixels(Mask {
+            components: vec![Component {
+                shape: Shape::of_kind("Fill frame"),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert!(whole == pixels(right_of(-1.0, 0.0)));
+        assert!(
+            whole.iter().zip(&bare).all(|(w, b)| w > b),
+            "every pixel a stop up"
+        );
+    }
+
     /// The finish reads a refined mask in place of its shapes: its
     /// invert and its range shapes are in the raster, not read again.
     #[test]

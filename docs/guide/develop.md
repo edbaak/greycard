@@ -17,7 +17,8 @@ undo, see [Presets, history and several frames](presets-and-history.md).
 ### Camera preview first
 
 When you open a frame, you first see the camera's own JPEG, marked
-"camera preview". greycard's develop replaces it a second or two
+"Camera preview", or "JPEG beside the raw" when it comes from the
+camera's JPEG file. greycard's develop replaces it a second or two
 later. Droppers and drawing tools wait for the develop, but you can
 pan and zoom straight away.
 
@@ -114,6 +115,15 @@ panel". The word goes when you click, press a key, or scroll.
   the number shows it (Ctrl+Shift with the wheel on a slider not
   clicked). Hold Shift while dragging a slider and it moves a tenth as
   far as the mouse does.
+- **Clipping preview:** hold **Alt** (**Option** on a Mac) while dragging
+  a tone slider in LIGHT or **Dehaze**. For **Exposure**, **Highlights**,
+  and **Whites**, the picture turns black and shows only pixels that clip
+  to white. For **Shadows**, **Blacks**, and **Dehaze**, it turns white
+  and shows only pixels that clip to black. See
+  [Clipping](scopes-and-color.md#clipping) for the channel colors. On
+  **Threshold** in SHARPEN and OUTPUT SHARPEN, holding Alt shows the
+  sharpening mask instead. If your Linux desktop moves the window on
+  Alt+drag, hold **Ctrl+Alt** or start dragging first and then press Alt.
 
 ### Sections
 

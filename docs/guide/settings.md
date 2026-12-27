@@ -276,6 +276,21 @@ line says so instead.
 A folder you open again fills in at once from the cache, even after you
 move or rename it.
 
+### Missing frames
+
+When a frame's file is deleted or moved away outside greycard, the
+library keeps a record of it for when it turns up again. This says how
+many such frames there are and since when the oldest has been missing.
+**Forget missing frames** lets their records go; it asks once first, and
+touches no file.
+
+greycard looks at the disk again before it forgets anything. A frame
+that may be on a drive that is offline, or that is on a network folder,
+is not in the count and is kept; a line under the count says how many
+there are. Nothing is offered while the library is being indexed. A
+forgotten frame whose file comes back is read as a new one, its edit
+and rating with it if its sidecar is there.
+
 ### Network folders
 
 #### Rescan network folders
