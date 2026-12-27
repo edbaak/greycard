@@ -32,6 +32,7 @@ pub(crate) fn show_geometry(geometry: &Geometry, app: &App) {
     show_aspect(app, geometry.aspect);
     app.set_portrait(geometry.portrait);
     app.set_geo_past_edge(geometry.past_edge);
+    app.set_geo_fill_edge(geometry.fill_edge);
     app.set_aspect_fitted(aspect_key(geometry.aspect).into());
 }
 
@@ -236,6 +237,7 @@ impl Start {
 pub(crate) fn take_settings(st: &mut State, kept: &settings::Settings) {
     st.develop.crop_start = Start::from_name(&kept.crop_start);
     st.develop.crop_last = kept.crop_last.clone();
+    st.develop.crop_last_portrait = kept.crop_last_portrait;
 }
 
 /// Change the settings file this run writes, now rather than at the
@@ -266,6 +268,38 @@ fn remember_last(st: &mut State, key: String) {
     }
     st.develop.crop_last = key.clone();
     keep_in_file(st, |s| s.crop_last = key);
+}
+
+/// After a ratio picked or the Portrait switch turned: which way up
+/// "Last used" lays its ratio from now on. A crop turned against
+/// the frame's own way (tall on a wide frame, say) is kept that way
+/// up for every frame after; one the frame's own way follows each
+/// frame, as a pick alone always did. Free, Original and a square
+/// read no switch, so they leave it be.
+fn remember_portrait(st: &mut State, app: &App) {
+    let geometry = read_geometry(app);
+    if !matches!(geometry.aspect, Aspect::Ratio { .. }) || geometry.aspect.is_square() {
+        return;
+    }
+    let (sw, sh) = (
+        st.develop.source_size.0 as f32,
+        st.develop.source_size.1 as f32,
+    );
+    let camera = crate::panel::viewport::camera_crop(st);
+    let (pw, ph) = geometry.own_shape(sw, sh, camera);
+    let against = if pw >= 1.0 && ph >= 1.0 {
+        geometry.portrait != (ph > pw)
+    } else {
+        // No size yet to say which way the frame stands: the
+        // switch as the hand left it.
+        true
+    };
+    let way = against.then_some(geometry.portrait);
+    if st.develop.crop_last_portrait == way {
+        return;
+    }
+    st.develop.crop_last_portrait = way;
+    keep_in_file(st, |s| s.crop_last_portrait = way);
 }
 
 /// How the starting aspect went on the panel.
@@ -313,6 +347,14 @@ pub(crate) fn open_under_start(st: &State, app: &App, arrived: bool) -> Laid {
     );
     let camera = crate::panel::viewport::camera_crop(st);
     pick_aspect(app, sw, sh, camera);
+    // Last used turned against the frame it was set on: that way up
+    // here too, whichever way this frame stands.
+    if let (Start::LastUsed, Aspect::Ratio { .. }, Some(portrait)) =
+        (st.develop.crop_start, aspect, st.develop.crop_last_portrait)
+        && !aspect.is_square()
+    {
+        app.set_portrait(portrait);
+    }
     let held = arrived || aspect == Aspect::Original;
     app.set_aspect_held(held);
     if held {
@@ -1086,6 +1128,7 @@ pub(crate) fn read_geometry(app: &App) -> Geometry {
         ),
         portrait: app.get_portrait(),
         past_edge: app.get_geo_past_edge(),
+        fill_edge: app.get_geo_fill_edge(),
         decided: false,
     }
 }
@@ -1374,7 +1417,8 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             );
             let turn = Turn::new(center, (x, y), app.get_geo_angle());
             app.set_angle_moving(true);
-            app.global::<crate::SliderHold>().set_held(true);
+            app.global::<crate::SliderHold>()
+                .invoke_hold(crate::AltView::None);
             state.borrow_mut().develop.crop_turn = Some(turn);
         });
     }
@@ -1431,6 +1475,14 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
     }
     {
         let (state, app_weak) = (state.clone(), app.as_weak());
+        app.on_portrait_flipped(move || {
+            if let Some(app) = app_weak.upgrade() {
+                remember_portrait(&mut state.borrow_mut(), &app);
+            }
+        });
+    }
+    {
+        let (state, app_weak) = (state.clone(), app.as_weak());
         app.on_custom_accepted(move || {
             if let Some(app) = app_weak.upgrade() {
                 keep_typed(&state, &app);
@@ -1453,7 +1505,9 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                 )
             };
             if let Some(picked) = pick_aspect(&app, sw, sh, camera) {
-                remember_last(&mut state.borrow_mut(), picked);
+                let mut st = state.borrow_mut();
+                remember_last(&mut st, picked);
+                remember_portrait(&mut st, &app);
             }
             refit_crop(&app, sw, sh, settled, camera);
             app.invoke_view_changed();
@@ -1504,6 +1558,19 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             app.invoke_view_changed();
         });
     }
+    // What the crop leaves empty past the edge filled, or black again.
+    {
+        let (state, app_weak) = (state.clone(), app.as_weak());
+        app.on_fill_edge_toggled(move || {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            if app.get_geo_fill_edge() {
+                crate::panel::corners::turned_on(&mut state.borrow_mut(), &app);
+            }
+            app.invoke_view_changed();
+        });
+    }
     // A slider let go, an aspect typed and accepted or left: the change
     // is over, and what it does to a Fill may be asked for now
     // (`geometry_held`).
@@ -1535,6 +1602,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             app.set_aspect_fitted("Free".into());
             app.set_portrait(false);
             app.set_geo_past_edge(false);
+            app.set_geo_fill_edge(false);
             app.set_level_mode(false);
             app.set_guide_mode("".into());
             state.borrow_mut().develop.guiding.clear();

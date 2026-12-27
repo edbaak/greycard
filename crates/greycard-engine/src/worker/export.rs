@@ -105,14 +105,15 @@ fn unless_stopped(stop: &greycard_core::stop::Stop) -> Result<(), String> {
     Ok(())
 }
 
-/// Where and how an export's file is written: the sheet's `settings`,
-/// at `path`, with the source's EXIF from `metadata`, its capture times
+/// How an export's file is written: the sheet's `settings`,
+/// with the source's EXIF from `metadata`, its capture times
 /// moved by the frame's `time_shift`, and the frame's own words, `said`.
 pub(super) struct Written {
     pub settings: greycard_render::export::Settings,
-    pub path: PathBuf,
     pub source: Option<PathBuf>,
     pub metadata: Option<Arc<greycard_core::decode::RawMetadata>>,
+    /// The body as the camera wrote it (`Shot::camera`).
+    pub camera: Option<greycard_core::raw::CameraTags>,
     pub time_shift: i64,
     pub said: greycard_render::export::Rights,
 }
@@ -134,10 +135,10 @@ pub(super) struct Unwritten {
 }
 
 impl Unwritten {
-    /// The file encoded and written: its size and the BLAKE3 of its
-    /// bytes, in hex, hashed as they went to the disk.
-    pub fn write(&self) -> Result<(u64, String), String> {
-        write_rendered(&self.rendered, &self.edit, &self.written, self.lens.clone())
+    /// The file encoded, whole in memory, to be put in place
+    /// ([`crate::queue::put`]).
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        encode_rendered(&self.rendered, &self.edit, &self.written, self.lens.clone())
     }
 
     /// The frame's own pixels, as developed: what the develop of a
@@ -154,27 +155,29 @@ impl Unwritten {
             greycard_render::export::Pixels::Eight(p) => p.len() as u64,
             greycard_render::export::Pixels::Sixteen(p) => 2 * p.len() as u64,
         };
-        let settings = &self.written.settings;
-        let packet = settings.metadata != greycard_render::export::Metadata::None;
-        pixels.saturating_add(encoded_reckoning(settings.format, pixels, packet))
+        pixels.saturating_add(encoded_reckoning(&self.written.settings, pixels))
     }
 }
 
 /// What an encode of `pixels` bytes holds in memory beside them, at
-/// most, in `format`, `packet` when the file carries metadata
-/// ([`greycard_render::export::write`]): a TIFF and a WebP (lossless
-/// here) as large as the pixels; a PNG as large, compressed or not, and
-/// a JPEG half as large at the most, each twice over when its XMP packet
-/// is put in, which copies the file.
-pub(super) fn encoded_reckoning(
-    format: greycard_render::export::Format,
-    pixels: u64,
-    packet: bool,
-) -> u64 {
-    use greycard_render::export::Format;
-    let copies = if packet { 2 } else { 1 };
-    match format {
+/// most, under `settings` ([`greycard_render::export::write`]): a TIFF
+/// and a WebP (lossless here) as large as the pixels; a PNG as large,
+/// compressed or not, and a JPEG half as large at the most, each twice
+/// over when its XMP packet is put in, which copies the file. A JPEG XL
+/// is its encoder's own working, measured over 24, 45, and 102 MP with
+/// jixel 0.5.17: 4.1 times the pixels at most when lossy, and 12.1 when
+/// lossless.
+pub(super) fn encoded_reckoning(settings: &greycard_render::export::Settings, pixels: u64) -> u64 {
+    use greycard_render::export::{Format, Metadata, jxl};
+    let copies = if settings.metadata != Metadata::None {
+        2
+    } else {
+        1
+    };
+    match settings.format {
         Format::Tiff | Format::Tiff8 | Format::WebP => pixels,
+        Format::JpegXl if settings.quality >= jxl::LOSSLESS_QUALITY => pixels.saturating_mul(13),
+        Format::JpegXl => pixels.saturating_mul(5),
         Format::Png => pixels.saturating_mul(copies),
         Format::Jpeg => (pixels / 2).saturating_mul(copies),
     }
@@ -213,31 +216,37 @@ pub(super) fn seeded(edit: &Edit, seed: bool, input: Option<&Input>) -> Edit {
 }
 
 /// A frame of a set that is not the open file: opened, walked through
-/// its stage list for the export ([`walk_export`]), and finished for
-/// `path`, the open file's base and learned pair left as they were for
+/// its stage list for the export ([`walk_export`]), and finished, the open file's base and learned pair left as they were for
 /// the next develop. The edit it is written under, the file to write,
 /// and what of the edit was left out. With `gpu`, its device stages run
-/// there.
+/// there. `others`, the worker's other models, let go what a film's
+/// print does not fit beside, with the open frame's `open_beside` bytes
+/// held too.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn export_other(
     frame: &crate::queue::Frame,
     ai: &mut Ai,
+    (others, open_beside): (Vec<&mut Ai>, u64),
     cache: Option<&greycard_ai::DenoiseCache>,
     lenses: Option<&greycard_lens::Database>,
     gpu: &mut Option<greycard_gpu::Context>,
     deliver: &Deliver,
     settings: &greycard_render::export::Settings,
-    (path, stop): (&std::path::Path, &greycard_core::stop::Stop),
+    stop: &greycard_core::stop::Stop,
 ) -> Result<(Edit, Unwritten, Vec<String>), String> {
     let (input, metadata) = timed_open(&frame.source).map_err(|e| format!("{e:#}"))?;
     let edit = seeded(&frame.edit, frame.seed_blend, Some(&input));
     ai.forget(Some(frame.source.clone()));
     let lens_words = lens_left_out(&input, &edit, lenses);
     let lens = lens_named(&input, &edit, lenses);
+    let camera = input.identity().2.camera.clone();
     let developed = crate::memory::pixels(&input.walked().facts(frame.turn % 4));
     // A set frame is no develop of the window's: its fills are said
     // under the generation no develop has.
-    let mut models = WorkerModels::new(ai, cache, deliver, 0).with_stop(stop.clone());
+    let mut models = WorkerModels::new(ai, cache, deliver, 0)
+        .with_stop(stop.clone())
+        .with_others(others)
+        .with_open_beside(open_beside);
     let (rendered, mut left_out) = walk_export(
         input,
         &edit,
@@ -254,9 +263,9 @@ pub(super) fn export_other(
         edit: edit.clone(),
         written: Written {
             settings: settings.clone(),
-            path: path.to_path_buf(),
             source: Some(frame.source.clone()),
             metadata: Some(Arc::new(metadata)),
+            camera,
             time_shift: frame.time_shift,
             said: (*frame.said).clone(),
         },
@@ -464,23 +473,59 @@ pub(super) fn walk_for_export(
             started.elapsed().as_secs_f64()
         )
     );
+    fill_edges(&image, edit, &mut finish, models, &mut left_out)?;
     Ok((image, finish, left_out))
+}
+
+/// What `edit`'s crop leaves empty past the edge of the developed
+/// `image` filled, where it asks for that, for the finish to read:
+/// refused, it is written black, as it is with the fill off, and said
+/// among what was left out.
+pub(super) fn fill_edges(
+    image: &WorkingImage,
+    edit: &Edit,
+    finish: &mut crate::finish::FinishInput,
+    models: &mut WorkerModels<'_>,
+    left_out: &mut Vec<String>,
+) -> Result<(), String> {
+    use greycard_render::edges::Reach;
+    let why = match Reach::of(&edit.geometry, image.width, image.height, finish.camera) {
+        Ok(None) => return Ok(()),
+        Err(e) => e.to_string(),
+        Ok(Some(reach)) => {
+            let stop = models.stop.clone();
+            let wanted = Arc::new(move || !stop.is_stopped());
+            match models.ai.edges(image, reach, wanted) {
+                Ok(edges) => {
+                    finish.edges = Some(Arc::new(edges));
+                    return Ok(());
+                }
+                Err(crate::ai::NoFill::GivenUp) => {
+                    unless_stopped(&models.stop)?;
+                    crate::ai::no_edges_words(&crate::ai::NoFill::GivenUp)
+                }
+                Err(why) => crate::ai::no_edges_words(&why),
+            }
+        }
+    };
+    left_out.push(format!("the corners: {why}; written black"));
+    Ok(())
 }
 
 /// The file of `rendered`, finished under `edit`, as `written` says:
 /// the source's EXIF with its capture times moved by the frame's time
-/// shift and `lens` named where the source names none (and, still
+/// shift, the body named as the camera wrote it, and `lens` named where the source names none (and, still
 /// none, named from its lens specification), and its name
-/// and edit as where it came from. Its size and hash, as
-/// [`Unwritten::write`] says.
-fn write_rendered(
+/// and edit as where it came from.
+fn encode_rendered(
     rendered: &greycard_render::export::Rendered,
     edit: &Edit,
     written: &Written,
     lens: Option<greycard_core::exif::LensName>,
-) -> Result<(u64, String), String> {
+) -> Result<Vec<u8>, String> {
     let shifted = written.metadata.as_deref().map(|m| {
         let mut m = greycard_core::exif::with_capture_shifted(m, written.time_shift);
+        greycard_core::exif::name_camera(&mut m, written.camera.as_ref());
         if let Some(lens) = &lens {
             greycard_core::exif::name_lens(&mut m, lens);
         }
@@ -497,29 +542,20 @@ fn write_rendered(
             .as_deref()
             .and_then(|s| s.file_name())
             .map(|n| n.to_string_lossy().into_owned()),
-        edit: Some(edit.to_json()),
+        // As the fingerprint takes it: which Quick Brush made a mask,
+        // and what its next stroke is set to, made none of the picture.
+        edit: Some(edit.without_quick_brushes().to_json()),
         said: written.said.clone(),
         focal_length_35mm,
     };
-    let started = Instant::now();
-    let mut proof = (0, String::new());
-    greycard_render::export::write_seen(
+    greycard_render::export::encode(
         rendered,
         // The sheet's words in the file's XMP as the frame was made.
         &written.settings.for_edit(edit),
-        &written.path,
         shifted.as_ref(),
         &origin,
-        |bytes| {
-            proof = (bytes.len() as u64, blake3::hash(bytes).to_hex().to_string());
-        },
     )
-    .map_err(|e| format!("{e:#}"))?;
-    tracing::info!(
-        "encoded and written in {:.2} s",
-        started.elapsed().as_secs_f64()
-    );
-    Ok(proof)
+    .map_err(|e| format!("{e:#}"))
 }
 
 #[cfg(test)]
@@ -549,9 +585,9 @@ mod tests {
                     metadata,
                     ..Settings::default()
                 },
-                path: PathBuf::from("out"),
                 source: None,
                 metadata: None,
+                camera: None,
                 time_shift: 0,
                 said: Default::default(),
             },
@@ -586,6 +622,15 @@ mod tests {
             unwritten(Format::WebP, Metadata::All, eight()).held(),
             2 * 15_000
         );
+        // A JPEG XL by its encoder's working, far more when lossless.
+        let mut jxl = unwritten(
+            Format::JpegXl,
+            Metadata::All,
+            Pixels::Sixteen(vec![0; 15_000]),
+        );
+        assert_eq!(jxl.held(), 6 * 30_000);
+        jxl.written.settings.quality = 100;
+        assert_eq!(jxl.held(), 14 * 30_000);
     }
 
     /// An export of a source naming no lens carries the lens picked;
@@ -612,20 +657,21 @@ mod tests {
             };
             metadata.exif.lens_model = source_lens.map(String::from);
             let path = dir.join(name);
-            write_rendered(
+            let bytes = encode_rendered(
                 &rendered,
                 &Edit::default(),
                 &Written {
                     settings: settings.clone(),
-                    path: path.clone(),
                     source: None,
                     metadata: Some(Arc::new(metadata)),
+                    camera: None,
                     time_shift: 0,
                     said: Default::default(),
                 },
                 Some(picked.clone()),
             )
             .unwrap();
+            std::fs::write(&path, bytes).unwrap();
             let back = greycard_core::picture::decode_picture_path(&path).unwrap();
             (back.shot.lens_make, back.shot.lens_model)
         };
@@ -640,6 +686,94 @@ mod tests {
             written(Some("Own 50mm"), "own.jpg"),
             (None, Some("Own 50mm".into()))
         );
+        crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// An export names the body as the camera wrote it, in every format
+    /// that carries EXIF, where the metadata has the decoder's tidied
+    /// names; a source with no names of its own beside the metadata's,
+    /// a picture, exports the metadata's as they are.
+    #[test]
+    fn an_export_names_the_body_as_the_camera_wrote_it() {
+        use greycard_core::raw::CameraTags;
+        use greycard_render::export::{Format, Pixels, Rendered, Settings};
+        let dir = std::env::temp_dir().join(format!("greycard-body-named-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let encoded = |format: Format, tidied: (&str, &str), camera: Option<CameraTags>| {
+            let pixels = if matches!(format, Format::Tiff | Format::JpegXl) {
+                Pixels::Sixteen(vec![128; 192])
+            } else {
+                Pixels::Eight(vec![128; 192])
+            };
+            encode_rendered(
+                &Rendered {
+                    width: 8,
+                    height: 8,
+                    pixels,
+                    picture: None,
+                },
+                &Edit::default(),
+                &Written {
+                    settings: Settings {
+                        format,
+                        ..Settings::default()
+                    },
+                    source: None,
+                    metadata: Some(Arc::new(greycard_core::decode::RawMetadata {
+                        make: tidied.0.into(),
+                        model: tidied.1.into(),
+                        ..Default::default()
+                    })),
+                    camera,
+                    time_shift: 0,
+                    said: Default::default(),
+                },
+                None,
+            )
+            .unwrap()
+        };
+        let exported = |format: Format, tidied: (&str, &str), camera: Option<CameraTags>| {
+            let bytes = encoded(format, tidied, camera);
+            let path = dir.join(format!("body.{}", format.extension()));
+            std::fs::write(&path, bytes).unwrap();
+            let back = greycard_core::picture::decode_picture_path(&path).unwrap();
+            assert_eq!(back.shot.camera, None, "a picture's names are its own");
+            (back.make, back.model)
+        };
+        for format in [
+            Format::Jpeg,
+            Format::Tiff,
+            Format::Tiff8,
+            Format::Png,
+            Format::JpegXl,
+        ] {
+            for (tidied, own) in [
+                (
+                    ("Pentax", "KP"),
+                    ("RICOH IMAGING COMPANY, LTD.", "PENTAX KP"),
+                ),
+                (("Nikon", "Z 8"), ("NIKON CORPORATION", "NIKON Z 8")),
+                (("Canon", "EOS R6 Mark II"), ("Canon", "Canon EOS R6m2")),
+            ] {
+                let got = exported(format, tidied, CameraTags::new(own.0, own.1));
+                assert_eq!(got, (own.0.into(), own.1.into()), "{format:?}");
+            }
+            let picture = ("Apple", "iPhone 15 Pro");
+            assert_eq!(
+                exported(format, picture, None),
+                (picture.0.into(), picture.1.into()),
+                "{format:?}"
+            );
+        }
+        // We read no WebP: its EXIF chunk's text, as TIFF ends one.
+        let webp = encoded(
+            Format::WebP,
+            ("Nikon", "Z 8"),
+            CameraTags::new("NIKON CORPORATION", "NIKON Z 8"),
+        );
+        let holds = |text: &[u8]| webp.windows(text.len()).any(|w| w == text);
+        assert!(holds(b"NIKON CORPORATION\0") && holds(b"NIKON Z 8\0"));
+        assert!(!holds(b"Nikon\0"));
         crate::testing::remove_dir_retry(&dir);
     }
 }

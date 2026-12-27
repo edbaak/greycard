@@ -63,7 +63,7 @@ pub fn of(set: &Set, frame: &Frame, lenses: Option<&str>) -> String {
         set.print.get_or_init(|| of_set(&set.settings, build)),
     );
     h.text("lenses", lenses.unwrap_or_default());
-    h.text("edit", &frame.edit.to_json());
+    h.text("edit", &frame.edit.without_quick_brushes().to_json());
     h.flag("seed", frame.seed_blend);
     let stores = crate::stages::stores();
     for read in greycard_edit_io::key::read_in(
@@ -307,6 +307,7 @@ mod tests {
             read_position: false,
             seed_blend: false,
             ours: None,
+            ours_beside: Vec::new(),
             out: source.with_extension("jpg"),
             moved_from: None,
         }
@@ -411,6 +412,19 @@ mod tests {
         let mut edited = plain.clone();
         edited.edit.light.exposure = 0.5;
         changed.push(("edit", of(&set(d.clone()), &edited)));
+        // What a Quick Brush's next stroke is set to is in no file.
+        let brushed = |radius: f32| {
+            let mut f = plain.clone();
+            f.edit.adjustments.push(greycard_edit::Adjustment {
+                quick_brush: Some(greycard_edit::brush::QuickBrush {
+                    radius,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            of(&set(d.clone()), &f)
+        };
+        assert_eq!(brushed(0.05), brushed(0.2), "the brush's size");
         let mut turned = plain.clone();
         turned.turn = 1;
         changed.push(("turn", of(&set(d.clone()), &turned)));

@@ -62,7 +62,10 @@ use crate::{
     camera::ProfileChoice,
     grading::Wheel,
     grain::Grain,
-    levels::{CURVATURE_LEVEL, NEGATIVE_LEVEL, PERSPECTIVE_STRENGTH_LEVEL, QUICK_BRUSH_LEVEL},
+    levels::{
+        CURVATURE_LEVEL, FILL_EDGE_LEVEL, FILL_FRAME_LEVEL, NEGATIVE_LEVEL,
+        PERSPECTIVE_STRENGTH_LEVEL, QUICK_BRUSH_LEVEL,
+    },
     look::LutChoice,
 };
 
@@ -145,6 +148,12 @@ pub(crate) const LATER: &[(&str, u32, &str)] = &[
         CURVATURE_LEVEL,
         "0.0",
     ),
+    (
+        "adjustments[].mask.components[].shape{fill_frame}.kind",
+        FILL_FRAME_LEVEL,
+        "(unread)",
+    ),
+    ("enum Shape::FillFrame", FILL_FRAME_LEVEL, "variant"),
     ("enum LensFilter::None", 32, "variant"),
     ("enum LensFilter::Yellow", 32, "variant"),
     ("enum LensFilter::Orange", 32, "variant"),
@@ -154,6 +163,7 @@ pub(crate) const LATER: &[(&str, u32, &str)] = &[
     ("enum Demosaic::Markesteijn3Bilinear", 33, "variant"),
     ("enum Demosaic::MimizanBilinear", 33, "variant"),
     ("geometry.strength", PERSPECTIVE_STRENGTH_LEVEL, "100.0"),
+    ("geometry.fill_edge", FILL_EDGE_LEVEL, "false"),
     ("adjustments[].masking_brush", QUICK_BRUSH_LEVEL, "null"),
 ];
 
@@ -506,6 +516,7 @@ fn shape_enum() -> Enum<Shape> {
         Shape::Luminance { .. } => "Luminance {..}",
         Shape::Color { .. } => "Color {..}",
         Shape::Depth { .. } => "Depth {..}",
+        Shape::FillFrame {} => "FillFrame",
         Shape::Unknown => "Unknown",
     })
 }
@@ -796,6 +807,7 @@ fn geometry_tree(g: &crate::Geometry) -> Value {
         aspect => aspect_tree,
         portrait,
         past_edge,
+        fill_edge,
     } never { decided })
 }
 
@@ -871,6 +883,8 @@ fn film_tree(f: &crate::Film) -> Value {
             exposure,
             halation,
             grain,
+            halation_amount,
+            grain_amount,
             filter => en_of(lens_filter_enum),
         }
     )
@@ -956,7 +970,7 @@ fn quick_brush_tree(b: &crate::brush::QuickBrush) -> Value {
         id,
         radius,
         feather,
-        flow,
+        opacity,
         op => en_of(op_enum),
     } never { fresh })
 }
@@ -1049,7 +1063,7 @@ fn shape_tree(s: &Shape) -> Value {
             ],
         ),
         Shape::Brush { strokes } => tagged(s, [("strokes", list_of(stroke_tree)(strokes))]),
-        Shape::Subject {} | Shape::Background {} => tagged(s, []),
+        Shape::Subject {} | Shape::Background {} | Shape::FillFrame {} => tagged(s, []),
         Shape::Sky { picks } => tagged(s, [("picks", list_of(pick_tree)(picks))]),
         Shape::Landscape { group } => tagged(s, [("group", en_of(landscape_group_enum)(group))]),
         Shape::Object { picks, boxes } => tagged(
@@ -1233,6 +1247,8 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
         exposure: 0.25,
         halation: false,
         grain: false,
+        halation_amount: 0.5,
+        grain_amount: 1.5,
         filter: crate::LensFilter::Red,
     };
     e.lens.chosen = LensChoice::Database("A lens".into());
@@ -1248,6 +1264,7 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
     e.geometry.shear = -3.0;
     e.geometry.strength = 70.0;
     e.geometry.past_edge = true;
+    e.geometry.fill_edge = true;
     e.negative = Negative {
         enabled: true,
         film_type: NegativeKind::ColorNegative,
@@ -1271,7 +1288,7 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
         id: "midtones-minus".into(),
         radius: 0.1,
         feather: 0.4,
-        flow: 0.8,
+        opacity: 0.8,
         op: crate::brush::Op::Subtract,
         fresh: false,
     });
@@ -1320,6 +1337,7 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
         near_feather: 0.05,
         far_feather: 0.2,
     }));
+    a.mask.components.push(shape(Shape::FillFrame {}));
     let p = &mut e.retouch.patches[0];
     p.seed = 3;
     p.remove = true;
@@ -2075,6 +2093,7 @@ fn preset_variant_in_guide(ty: &str, name: &str) -> Option<(&'static str, &'stat
                 ("Luminance", "`luminance`"),
                 ("Color", "`color`"),
                 ("Depth", "`depth`"),
+                ("FillFrame", "`fill_frame`"),
                 ("Unknown", "unknown `kind`"),
             ],
         ),
@@ -2210,12 +2229,17 @@ fn an_edit_without_a_lift_keeps_its_floor_and_writes_none() {
         e.own_render = None;
         e.own_tone_curve = false;
         e.geometry.past_edge = false;
+        e.geometry.fill_edge = false;
         e.effects = Effects::default();
         e.lens_blur = Default::default();
         e.film = Default::default();
         e.hot_pixels = HotPixels::Normal;
         e.look_lut.enabled = true;
         e.vignette.center = crate::vignette::MIDDLE;
+        for a in &mut e.adjustments {
+            let shapes = &mut a.mask.components;
+            shapes.retain(|c| !matches!(c.shape, Shape::FillFrame {}));
+        }
         for c in e
             .adjustments
             .iter_mut()

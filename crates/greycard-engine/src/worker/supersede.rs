@@ -50,6 +50,8 @@ pub(super) struct Superseded<'a> {
     at: Cell<usize>,
     /// Set once the walk is to stop, and so for the rest of it.
     stop: Stop,
+    /// The develop is of a slider still held.
+    under_slider: bool,
 }
 
 /// What the slot holds, as a first round weighs it.
@@ -83,6 +85,15 @@ impl<'a> Superseded<'a> {
             walk: RefCell::new((Vec::new(), Vec::new())),
             at: Cell::new(0),
             stop: Stop::new(),
+            under_slider: false,
+        }
+    }
+
+    /// The develop is of a slider still held, or not.
+    pub(super) fn under_slider(self, under_slider: bool) -> Self {
+        Self {
+            under_slider,
+            ..self
         }
     }
 
@@ -232,5 +243,19 @@ impl Hold for Superseded<'_> {
             .position(|s| matches!(s, Step::Op(op) if op == stage))
             .map_or(from, |k| from + k);
         self.asked(at)
+    }
+
+    /// The slider's handle, drawn as it moves, waits behind each
+    /// submission of a develop made under it, so an op of that develop's
+    /// that takes over two frames goes in submissions as short as the
+    /// settle's: at the default's the handle moved four times a second on
+    /// a slow card (issue 972). Any other first round is what the window
+    /// is waiting for.
+    fn budget(&self) -> greycard_gpu::Budget {
+        if self.under_slider {
+            greycard_gpu::Budget::HELD
+        } else {
+            greycard_gpu::Budget::DEFAULT
+        }
     }
 }

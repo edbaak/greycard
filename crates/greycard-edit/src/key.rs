@@ -4,8 +4,8 @@
 //!
 //! It is a hash of what makes the picture and of nothing else: the
 //! edit itself, less what never reaches a pixel (an adjustment's name,
-//! the schema version it was written at); a recipe number for the
-//! pipeline, raised when the same edit comes to make another picture;
+//! its Quick Brush, the schema version it was written at); a recipe
+//! number for the pipeline, raised when the same edit comes to make another picture;
 //! the version of the learned stages each of its Sky, Landscape and
 //! People masks is made by ([`mask_pipelines`]), so a mask made again
 //! by a newer rule makes the frames that have one again and no other;
@@ -111,8 +111,12 @@ pub const DEVELOP_RECIPE: u32 = 9;
 /// own points, and its specks taken out, by `negative-convert-1`.
 /// 17: Clarity's and Structure's shadow fade and luminance floor at a
 /// merge's exposed scale, by the engine's recipes (0x8019 and 0x801a),
-/// as at 8: the Detail section is past the masks' tap.
-pub const PROCESS_KEYED: u32 = 17;
+/// as at 8: the Detail section is past the masks' tap. 18: the Bayer
+/// CA fitted as a lens, the finish's guide at an edge, and a mask's
+/// Refine edge under a Light section off, by the engine's recipes
+/// (0x801f and 0x8020; 0x801b to 0x801e as each came), as at 7: the CA
+/// is before the masks' tap, and the finish is past it.
+pub const PROCESS_KEYED: u32 = 18;
 
 /// The processes re-keyed by [`greycard_core::decode::DNG_DECODE`]
 /// rather than a recipe, each with the version raised for it: the
@@ -305,7 +309,13 @@ pub const LENS_BLUR: &str = "lens-blur-1";
 ///
 /// 2: per-stock DIR-coupler presets (`presets/couplers.toml`) and
 /// Langmuir saturation, 2026-12-21.
-pub const FILM: &str = "film-2";
+///
+/// 3: those for the color slides added beside the base pack alone;
+/// every other stock back on `film-1`'s gammas, 2026-12-21.
+///
+/// 4: Shadows and Whites over the print act where the scene has its
+/// shadows and its middle (`FilmPrint` in `finish.rs`), 2026-12-21.
+pub const FILM: &str = "film-4";
 /// What an acting lens blur's key takes in, in order.
 pub const LENS_BLUR_STAGES: &[&str] = &[LENS_BLUR, DEPTH_VERSION];
 
@@ -491,10 +501,11 @@ impl Edit {
         // written at, the process it was made under while only one
         // renders ([`PROCESS_KEYED`]; left out of the text below), and
         // whether it waits on its frame (a migration that changes
-        // nothing changes no picture), an adjustment's name, and the
-        // light a mask's switched-off white balance keeps for when it
-        // goes on again.
-        let mut edit = self.clone();
+        // nothing changes no picture), an adjustment's name, the Quick
+        // Brush that made its mask and what its next stroke is set to,
+        // and the light a mask's switched-off white balance keeps for
+        // when it goes on again.
+        let mut edit = self.without_quick_brushes().into_owned();
         edit.version = 0;
         edit.frame_pending = false;
         for a in &mut edit.adjustments {

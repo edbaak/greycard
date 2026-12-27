@@ -143,6 +143,13 @@ pub struct Options {
     /// Leave out the books, prints, slideshows and web pages; without
     /// it, each comes as a collection of its frames.
     pub no_creations: bool,
+    /// Whether a folder, as the index keys it, is on this machine's own
+    /// disks with no share below it: asked, once the catalog's roots are
+    /// found, of each one's folder and of the library's, and where all
+    /// are, more files are written at once ([`Writers`]). To say no when
+    /// it cannot be told. With nobody to ask, all are taken for a
+    /// share's.
+    pub on_own_disks: Option<fn(&Path) -> bool>,
 }
 
 /// How far a long import has come, for a caller that shows it.
@@ -662,10 +669,11 @@ pub fn import_until(
     progress: &mut dyn FnMut(Progress),
     stop: &AtomicBool,
 ) -> Result<Report, ImportError> {
-    import_on(path, options, progress, stop, write_threads())
+    import_looked(path, options, None, progress, stop, None).map(|(report, _)| report)
 }
 
-/// [`import_until`] writing `threads` frames at once.
+/// [`import_until`] writing `threads` files at once.
+#[cfg(test)]
 fn import_on(
     path: &Path,
     options: &Options,
@@ -673,7 +681,7 @@ fn import_on(
     stop: &AtomicBool,
     threads: usize,
 ) -> Result<Report, ImportError> {
-    import_looked(path, options, None, told, stop, threads).map(|(report, _)| report)
+    import_looked(path, options, None, told, stop, Some(threads)).map(|(report, _)| report)
 }
 
 /// [`import_until`] with the [`Look`] of an import of the same catalog
@@ -697,7 +705,7 @@ pub fn import_from(
     progress: &mut dyn FnMut(Progress),
     stop: &AtomicBool,
 ) -> Result<(Report, Look), ImportError> {
-    import_looked(path, options, look, progress, stop, write_threads())
+    import_looked(path, options, look, progress, stop, None)
 }
 
 /// How a catalog's file stood when it was read: its length and when it
@@ -875,15 +883,17 @@ impl Look {
     }
 }
 
-/// [`import_on`], on the look of an import before it where one
-/// fits ([`import_from`]), and the look it used.
+/// [`import_until`], on the look of an import before it where one
+/// fits ([`import_from`]), and the look it used; writing `threads`
+/// files at once, or as many as its folders' disks take well
+/// ([`Writers`]).
 fn import_looked(
     path: &Path,
     options: &Options,
     look: Option<Look>,
     told: &mut dyn FnMut(Progress),
     stop: &AtomicBool,
-    threads: usize,
+    threads: Option<usize>,
 ) -> Result<(Report, Look), ImportError> {
     let stopped = || {
         if stop.load(Ordering::Relaxed) {
@@ -985,68 +995,6 @@ fn import_looked(
             {
                 report.old_process += 1;
             }
-            match image
-                .develop
-                .as_deref()
-                .map(|t| lightroom::read_table(t, ""))
-            {
-                Some(Ok(imported)) => {
-                    // The crop is the frame's, carried beside the
-                    // mapper's preset where the file says its size; one
-                    // that does not read is not, and stays named. A
-                    // Transform is carried with it where a turn and
-                    // tilts come near, and stays named where none do.
-                    let words = image
-                        .develop
-                        .as_deref()
-                        .map(crate::lightroom_exports::words)
-                        .unwrap_or_default();
-                    let unread = Crop::unreadable(&words);
-                    let transformed = would_carry(&words, &image.shape) == Transformed::Carried;
-                    if transformed {
-                        report.transforms += 1;
-                        report.transforms_found += usize::from(found);
-                    }
-                    for name in imported
-                        .unmapped
-                        .into_iter()
-                        .filter(|n| n != "crop" || unread)
-                        .filter(|n| !transformed || !lightroom::transform::is_transform_key(n))
-                    {
-                        *report.not_carried.entry(name).or_default() += 1;
-                    }
-                }
-                _ => report.unreadable_develop += 1,
-            }
-        } else if let Some(settings) = image.develop.as_deref() {
-            // Only cropped ([`crop_of`]): counted as the write lays it
-            // ([`developed`]), the crop and the Transform it was drawn
-            // over, and named as an edit's are where not carried.
-            let words = crate::lightroom_exports::words(settings);
-            let unread = Crop::unreadable(&words);
-            if Crop::of(&words).is_some() || unread {
-                if unread {
-                    *report.not_carried.entry("crop".into()).or_default() += 1;
-                }
-                if would_carry(&words, &image.shape) == Transformed::Carried {
-                    report.transforms += 1;
-                    report.transforms_found += usize::from(found);
-                } else if let Ok(imported) = lightroom::read_table(settings, "") {
-                    for name in imported
-                        .unmapped
-                        .into_iter()
-                        .filter(|n| lightroom::transform::is_transform_key(n))
-                    {
-                        *report.not_carried.entry(name).or_default() += 1;
-                    }
-                }
-            }
-        }
-        // A frame Lightroom counts as undeveloped may still be cropped
-        // ([`crop_of`]).
-        if crop_of(image).is_some() {
-            report.crops += 1;
-            report.crops_found += usize::from(found);
         }
         if let Some(code) = image.shape.orientation.as_deref().map(str::trim) {
             report.oriented += 1;
@@ -1087,6 +1035,13 @@ fn import_looked(
         }
     }
     report.keywords = keywords.len();
+    let develops = Develops::of(&catalog.images, at);
+    report.transforms = develops.transforms;
+    report.transforms_found = develops.transforms_found;
+    report.crops = develops.crops;
+    report.crops_found = develops.crops_found;
+    report.unreadable_develop = develops.unreadable;
+    report.not_carried = develops.not_carried;
 
     // The collections, under the set named for the catalog.
     let top = match &options.set {
@@ -1105,6 +1060,8 @@ fn import_looked(
     let mut plain: Vec<(&Node, String)> = Vec::new();
     let mut smart: Vec<(String, Saved)> = Vec::new();
     let known = Known::of(&catalog, &options.library, at);
+    let nodes = nodes_by_id(&catalog.nodes);
+    let mut cut = 0;
     for node in &catalog.nodes {
         let quick = node.system && node.kind == Kind::Plain;
         let own = if quick {
@@ -1112,7 +1069,7 @@ fn import_looked(
         } else {
             node.name.replace('/', "-")
         };
-        let name = collections::full_name(&set_of(&catalog.nodes, node, &top), &own);
+        let name = collections::full_name(&set_of(&nodes, node, &top, &mut cut), &own);
         match &node.kind {
             Kind::Set => report.sets += 1,
             Kind::Creation(_) if options.no_creations => report.creations_left.push(name),
@@ -1151,6 +1108,7 @@ fn import_looked(
             },
         }
     }
+    say_cut("collections and sets", cut);
     report.stacks_found = catalog
         .stacks
         .iter()
@@ -1197,8 +1155,20 @@ fn import_looked(
             })
         })
         .collect();
+    let writers = match threads {
+        Some(n) => Writers {
+            sidecars: n,
+            files: n,
+        },
+        None => Writers::of(options, local_roots),
+    };
+    log::info!(
+        "the catalog's write: {} sidecars at once, {} collections and stacks",
+        writers.sidecars,
+        writers.files
+    );
     let started = std::time::Instant::now();
-    let done = write_frames(&frames, options, threads, progress);
+    let done = write_frames(&frames, options, writers.sidecars, progress);
     // In the catalog's order, as one frame after another would have.
     let mut versions: HashMap<i64, Option<String>> = HashMap::new();
     // Each file's content hash, for the collections and the stacks: from
@@ -1255,6 +1225,9 @@ fn import_looked(
     let dir = collections::dir_beside(&options.library);
     let mut there = collections::read_folder(&dir, collections::VERSION);
     let mut keys = crate::KeyPaths::default();
+    // Those made or added to, by their places in the list, each written
+    // once when all are gathered.
+    let mut to_write: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
     for (node, name) in plain {
         let mut frames: Vec<collections::Frame> = Vec::new();
         for member in &node.members {
@@ -1289,13 +1262,14 @@ fn import_looked(
         match there
             .list
             .iter_mut()
-            .find(|c| c.set == set && c.name == bare)
+            .enumerate()
+            .find(|(_, c)| c.set == set && c.name == bare)
         {
-            Some(c) => {
+            Some((i, c)) => {
                 let added = c.add(&frames);
                 // One there already with every frame is left as it is.
                 if added.added + added.moved > 0 {
-                    c.write(&dir)?;
+                    to_write.insert(i);
                     written.joined += 1;
                 } else {
                     written.collections_there += 1;
@@ -1304,12 +1278,14 @@ fn import_looked(
             None => {
                 let mut c = Collection::new(&name);
                 c.add(&frames);
-                c.write(&dir)?;
+                to_write.insert(there.list.len());
                 there.list.push(c);
                 written.collections += 1;
             }
         }
     }
+    let to_write: Vec<&Collection> = to_write.iter().map(|&i| &there.list[i]).collect();
+    side_by_side(&to_write, writers.files, |c| c.write(&dir).map(drop))?;
     for (name, filter) in smart {
         let (set, bare) = collections::split_name(&name);
         if there.smart.iter().any(|s| s.set == set && s.name == bare) {
@@ -1327,7 +1303,7 @@ fn import_looked(
         at,
         &versions,
         (&mut hashes, &mut keys),
-        &dir,
+        (&dir, writers.files),
         &mut written,
     )?;
 
@@ -1407,6 +1383,132 @@ fn import_looked(
     );
     report.written = Some(written);
     Ok((report, look))
+}
+
+/// What the report counts of the images' develop settings: what each
+/// would carry, and by name what it would not.
+#[derive(Debug, Default, PartialEq)]
+struct Develops {
+    transforms: usize,
+    transforms_found: usize,
+    crops: usize,
+    crops_found: usize,
+    unreadable: usize,
+    not_carried: BTreeMap<String, usize>,
+}
+
+/// The images one thread counts at a time ([`Develops::of`]).
+const COUNTED_AT_ONCE: usize = 256;
+
+impl Develops {
+    /// The counts over `images`, each found when it is in `at`. Every
+    /// image's settings are read as the write will read them, some
+    /// kilobytes of text each, which is most of a dry run's work: so on
+    /// a few threads, whose counts are sums and add up in any order.
+    fn of(images: &[Image], at: &HashMap<i64, PathBuf>) -> Develops {
+        use std::sync::atomic::AtomicUsize;
+        let parts: Vec<&[Image]> = images.chunks(COUNTED_AT_ONCE).collect();
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(8)
+            .min(parts.len());
+        let next = AtomicUsize::new(0);
+        let count = || {
+            let mut counts = Develops::default();
+            while let Some(part) = parts.get(next.fetch_add(1, Ordering::Relaxed)) {
+                for image in *part {
+                    counts.count(image, at.contains_key(&image.id));
+                }
+            }
+            counts
+        };
+        std::thread::scope(|s| {
+            let running: Vec<_> = (0..threads).map(|_| s.spawn(count)).collect();
+            running
+                .into_iter()
+                .map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+                .fold(Develops::default(), Develops::and)
+        })
+    }
+
+    fn and(mut self, other: Develops) -> Develops {
+        self.transforms += other.transforms;
+        self.transforms_found += other.transforms_found;
+        self.crops += other.crops;
+        self.crops_found += other.crops_found;
+        self.unreadable += other.unreadable;
+        for (name, n) in other.not_carried {
+            *self.not_carried.entry(name).or_default() += n;
+        }
+        self
+    }
+
+    fn count(&mut self, image: &Image, found: bool) {
+        if image.edited {
+            match image
+                .develop
+                .as_deref()
+                .map(|t| lightroom::read_table(t, ""))
+            {
+                Some(Ok(imported)) => {
+                    // The crop is the frame's, carried beside the
+                    // mapper's preset where the file says its size; one
+                    // that does not read is not, and stays named. A
+                    // Transform is carried with it where a turn and
+                    // tilts come near, and stays named where none do.
+                    let words = image
+                        .develop
+                        .as_deref()
+                        .map(crate::lightroom_exports::words)
+                        .unwrap_or_default();
+                    let unread = Crop::unreadable(&words);
+                    let transformed = would_carry(&words, &image.shape) == Transformed::Carried;
+                    if transformed {
+                        self.transforms += 1;
+                        self.transforms_found += usize::from(found);
+                    }
+                    for name in imported
+                        .unmapped
+                        .into_iter()
+                        .filter(|n| n != "crop" || unread)
+                        .filter(|n| !transformed || !lightroom::transform::is_transform_key(n))
+                    {
+                        *self.not_carried.entry(name).or_default() += 1;
+                    }
+                }
+                _ => self.unreadable += 1,
+            }
+        } else if let Some(settings) = image.develop.as_deref() {
+            // Only cropped ([`crop_of`]): counted as the write lays it
+            // ([`developed`]), the crop and the Transform it was drawn
+            // over, and named as an edit's are where not carried.
+            let words = crate::lightroom_exports::words(settings);
+            let unread = Crop::unreadable(&words);
+            if Crop::of(&words).is_some() || unread {
+                if unread {
+                    *self.not_carried.entry("crop".into()).or_default() += 1;
+                }
+                if would_carry(&words, &image.shape) == Transformed::Carried {
+                    self.transforms += 1;
+                    self.transforms_found += usize::from(found);
+                } else if let Ok(imported) = lightroom::read_table(settings, "") {
+                    for name in imported
+                        .unmapped
+                        .into_iter()
+                        .filter(|n| lightroom::transform::is_transform_key(n))
+                    {
+                        *self.not_carried.entry(name).or_default() += 1;
+                    }
+                }
+            }
+        }
+        // A frame Lightroom counts as undeveloped may still be cropped
+        // ([`crop_of`]).
+        if crop_of(image).is_some() {
+            self.crops += 1;
+            self.crops_found += usize::from(found);
+        }
+    }
 }
 
 /// How many of the images found (`at`), each its id and its catalog
@@ -1863,14 +1965,46 @@ fn placement_for_new(raw: &Path, in_folder: bool) -> Placement {
 /// hash when its read had the bytes for it ([`FrameRead::hash`]).
 type FrameWritten = (Option<Placement>, Vec<(i64, String)>, Option<String>);
 
-/// How many frames a write works on at once: [`WRITE_THREADS`], or
+/// How many files a write has in flight at once: the frames, each with
+/// its sidecar, and after them the collections' and the stacks' files,
+/// which are in the library's folder. [`LOCAL_THREADS`] where all of
+/// their folders are on this machine's own disks, by the word of
+/// [`Options::on_own_disks`], and else [`WRITE_THREADS`]; both
 /// `GREYCARD_IMPORT_THREADS` when that is set, for measuring.
-fn write_threads() -> usize {
-    std::env::var("GREYCARD_IMPORT_THREADS")
-        .ok()
-        .and_then(|n| n.parse::<usize>().ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(WRITE_THREADS)
+struct Writers {
+    sidecars: usize,
+    files: usize,
+}
+
+impl Writers {
+    /// For the folders the look found the catalog's roots at, not those
+    /// the import was given: it may have found one more. None found is
+    /// not taken for our own.
+    fn of(options: &Options, local_roots: &HashMap<i64, PathBuf>) -> Writers {
+        let set = std::env::var("GREYCARD_IMPORT_THREADS")
+            .ok()
+            .and_then(|n| n.parse::<usize>().ok())
+            .filter(|n| *n > 0);
+        if let Some(n) = set {
+            return Writers {
+                sidecars: n,
+                files: n,
+            };
+        }
+        let at_once = |folders: &mut dyn Iterator<Item = &Path>| {
+            let mut folders = folders.peekable();
+            let ours = folders.peek().is_some()
+                && options
+                    .on_own_disks
+                    .is_some_and(|ours| folders.all(|f| ours(&crate::key_folder(f))));
+            if ours { LOCAL_THREADS } else { WRITE_THREADS }
+        };
+        let library = collections::dir_beside(&options.library);
+        Writers {
+            sidecars: at_once(&mut local_roots.values().map(PathBuf::as_path)),
+            files: at_once(&mut std::iter::once(library.as_path())),
+        }
+    }
 }
 
 /// Frames written at once. Each frame's reads and its sidecar's write
@@ -1879,6 +2013,14 @@ fn write_threads() -> usize {
 /// spinning disk gains nothing from more, since the reads then wait on
 /// its seeks.
 const WRITE_THREADS: usize = 4;
+
+/// Frames written at once on this machine's own disks. A write is
+/// nearly all the wait for its sidecar's flush, and the filesystem
+/// flushes those that wait together in little more than the time of
+/// one, so the more that wait the less each costs. The raws are still
+/// read one at a time ([`READING`]): sixteen is as many as keep up with
+/// that reader, and each more holds on to memory a raw's pieces took.
+const LOCAL_THREADS: usize = 16;
 
 /// The one permit to read a raw during a write: see [`write_frame`].
 static READING: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -2301,6 +2443,39 @@ fn write_frame(
     Ok(Done::Written((Some(placement), made, hash)))
 }
 
+/// `write` run on each of `files`, `at_once` at a time: each is
+/// a small file of its own that waits on the disk's flush, and a disk
+/// flushes many together in little more than the time of one. The
+/// first error ends it, those not begun by then left unwritten, as one
+/// after another would have.
+fn side_by_side<T: Sync>(
+    files: &[T],
+    at_once: usize,
+    write: impl Fn(&T) -> std::io::Result<()> + Sync,
+) -> std::io::Result<()> {
+    use std::sync::atomic::AtomicUsize;
+    let next = AtomicUsize::new(0);
+    let failed: std::sync::Mutex<Option<std::io::Error>> = std::sync::Mutex::new(None);
+    let failed_now = || failed.lock().unwrap_or_else(|e| e.into_inner());
+    std::thread::scope(|s| {
+        for _ in 0..at_once.min(files.len()) {
+            s.spawn(|| {
+                while failed_now().is_none()
+                    && let Some(file) = files.get(next.fetch_add(1, Ordering::Relaxed))
+                {
+                    if let Err(e) = write(file) {
+                        failed_now().get_or_insert(e);
+                    }
+                }
+            });
+        }
+    });
+    failed
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+        .map_or(Ok(()), Err)
+}
+
 /// The catalog's stacks written as ours, each a file in the stacks'
 /// folder beside the collections: the members whose files were found,
 /// the top first, a virtual copy as the version made for it. A stack
@@ -2313,7 +2488,7 @@ fn write_stacks(
     at: &HashMap<i64, PathBuf>,
     versions: &HashMap<i64, Option<String>>,
     (hashes, keys): (&mut HashMap<PathBuf, Option<String>>, &mut crate::KeyPaths),
-    collections_dir: &Path,
+    (collections_dir, at_once): (&Path, usize),
     written: &mut Written,
 ) -> Result<(), ImportError> {
     if catalog.stacks.is_empty() {
@@ -2324,7 +2499,22 @@ fn write_stacks(
     let mut there = stacks::read_folder(&dir, stacks::VERSION);
     let mut not = |why: &str| *written.stacks_not_written.entry(why.into()).or_default() += 1;
     let key = |r: &Reference| (r.hint.clone(), r.version.clone());
-    let mut made = 0;
+    // The stacks each frame is in, by their places in the list, in
+    // order and each once however often it names the frame: a stack is
+    // asked of its own frames' alone, not of every stack before it.
+    let mut holding: HashMap<(String, Option<String>), Vec<usize>> = HashMap::new();
+    let hold = |holding: &mut HashMap<_, Vec<usize>>, r: &Reference, i: usize| {
+        let at = holding.entry(key(r)).or_default();
+        if at.last() != Some(&i) {
+            at.push(i);
+        }
+    };
+    for (i, t) in there.list.iter().enumerate() {
+        for r in &t.refs {
+            hold(&mut holding, r, i);
+        }
+    }
+    let already = there.list.len();
     for st in &catalog.stacks {
         let mut refs: Vec<Reference> = Vec::new();
         let mut folders: Vec<PathBuf> = Vec::new();
@@ -2371,28 +2561,30 @@ fn write_stacks(
             not("its frames in more than one folder");
             continue;
         }
-        if there
-            .list
+        // One holding them all holds the first, and is in each other's
+        // list: no stack's own frames are gone through.
+        let of = |r: &Reference| holding.get(&key(r)).map_or(&[][..], Vec::as_slice);
+        let whole = of(&refs[0])
             .iter()
-            .any(|t| refs.iter().all(|r| t.refs.iter().any(|q| key(q) == key(r))))
-        {
+            .any(|i| refs.iter().all(|r| of(r).binary_search(i).is_ok()));
+        if whole {
             written.stacks_there += 1;
             continue;
         }
-        if there
-            .list
-            .iter()
-            .any(|t| t.refs.iter().any(|q| refs.iter().any(|r| key(q) == key(r))))
-        {
+        if refs.iter().any(|r| holding.contains_key(&key(r))) {
             not("a frame of it in another stack already");
             continue;
         }
+        for r in &refs {
+            hold(&mut holding, r, there.list.len());
+        }
         let mut stack = Stack::new(refs);
         stack.open = !st.collapsed;
-        stack.write(&dir)?;
         there.list.push(stack);
-        made += 1;
     }
+    let made = &there.list[already..];
+    side_by_side(made, at_once, |stack| stack.write(&dir).map(drop))?;
+    let made = made.len();
     written.stacks += made;
     Ok(())
 }
@@ -2917,19 +3109,71 @@ fn join_relative(mut folder: String, name: String) -> String {
     folder
 }
 
-/// The sets a node sits in, under `top`, as a slash path.
-fn set_of(nodes: &[Node], node: &Node, top: &str) -> String {
-    let mut chain: Vec<&str> = Vec::new();
-    let mut parent = node.parent;
-    // A cycle in a damaged catalog stops at the count of nodes.
-    for _ in 0..nodes.len() {
-        let Some(p) = parent.and_then(|id| nodes.iter().find(|n| n.id == id)) else {
+/// The most levels above a keyword or a collection that its path names,
+/// and the most bytes their names come to: many times the depth of any
+/// tree made by hand. A path past either keeps the levels nearest its
+/// own, so nothing is dropped but the far end of its path.
+const MOST_LEVELS: usize = 128;
+const MOST_ABOVE: usize = 8 << 10;
+
+/// The names from the top of a tree down to `parent`, `node` giving
+/// each one's name and its own parent; none, the tree's end. A damaged
+/// catalog's tree may go round, and ends where it does; and a chain with
+/// no end in reason stops at [`MOST_LEVELS`] and [`MOST_ABOVE`], or each
+/// of its rows would cost the length of it. One stopped so is counted in
+/// `cut`, for [`say_cut`].
+fn above<'a>(
+    mut parent: Option<i64>,
+    node: impl Fn(i64) -> Option<(&'a str, Option<i64>)>,
+    cut: &mut usize,
+) -> Vec<&'a str> {
+    let (mut chain, mut seen, mut bytes) = (Vec::new(), Vec::new(), 0);
+    while let Some(id) = parent {
+        let Some((name, next)) = node(id).filter(|_| !seen.contains(&id)) else {
             break;
         };
-        chain.push(&p.name);
-        parent = p.parent;
+        bytes += name.len();
+        if seen.len() == MOST_LEVELS || bytes > MOST_ABOVE {
+            *cut += 1;
+            break;
+        }
+        seen.push(id);
+        chain.push(name);
+        parent = next;
     }
     chain.reverse();
+    chain
+}
+
+/// Say in the log how many of the catalog's `what` had their paths `cut`
+/// ([`above`]): one line for them all.
+fn say_cut(what: &str, cut: usize) {
+    if cut > 0 {
+        log::warn!(
+            "the catalog: {cut} {what} more than {MOST_LEVELS} levels or {} KB of names deep; \
+             each path keeps the levels nearest its own",
+            MOST_ABOVE >> 10
+        );
+    }
+}
+
+/// The nodes by their ids, the first of any that share one.
+fn nodes_by_id(nodes: &[Node]) -> HashMap<i64, &Node> {
+    let mut map = HashMap::with_capacity(nodes.len());
+    for n in nodes {
+        map.entry(n.id).or_insert(n);
+    }
+    map
+}
+
+/// The sets a node sits in, under `top`, as a slash path; one cut
+/// counted in `cut` ([`above`]).
+fn set_of(nodes: &HashMap<i64, &Node>, node: &Node, top: &str, cut: &mut usize) -> String {
+    let up = |id| {
+        let up = nodes.get(&id).filter(|_| id != node.id)?;
+        Some((up.name.as_str(), up.parent))
+    };
+    let chain = above(node.parent, up, cut);
     let mut parts: Vec<&str> = Vec::new();
     if !top.is_empty() {
         parts.push(top);
@@ -3062,6 +3306,9 @@ pub(crate) fn map_roots(
             Some(to) => (Some(to), Found::Given),
             None => {
                 let here = PathBuf::from(&root.path);
+                if greycard_core::network::leads_off(&here) {
+                    log::debug!("{}: a network folder the catalog names", root.path);
+                }
                 let as_said = (here.is_absolute() && here.is_dir()).then_some(here);
                 // At the first file there: on a share, each look is a
                 // round trip, and the sample is counted again once taken.
@@ -3332,7 +3579,7 @@ pub(crate) fn read(path: &Path) -> Result<Catalog, ImportError> {
         Ok((image, blob))
     })?;
     for (image, blob) in rows.flatten() {
-        let Some(packet) = blob.as_deref().and_then(xmp_packet) else {
+        let Some(packet) = blob.as_deref().and_then(|b| xmp_packet(b, image)) else {
             continue;
         };
         if let Some(title) = xmp_title(&packet) {
@@ -3347,7 +3594,7 @@ pub(crate) fn read(path: &Path) -> Result<Catalog, ImportError> {
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
     type Develop = (Option<String>, Option<String>, Option<f64>);
-    let develop: HashMap<i64, Develop> = db
+    let mut develop: HashMap<i64, Develop> = db
         .prepare(
             "SELECT image, text, processVersion, hasDevelopAdjustmentsEx \
              FROM Adobe_imageDevelopSettings",
@@ -3459,7 +3706,8 @@ pub(crate) fn read(path: &Path) -> Result<Catalog, ImportError> {
         meta.set_keywords(tags.remove(&id).unwrap_or_default());
         meta.set_title(titles.get(&id).map_or("", String::as_str));
         meta.set_caption(captions.get(&id).map_or("", String::as_str));
-        let (develop_text, process, adjusted) = develop.get(&id).cloned().unwrap_or_default();
+        // Taken, not copied: the settings are most of a catalog's bytes.
+        let (develop_text, process, adjusted) = develop.remove(&id).unwrap_or_default();
         let shape = Shape {
             // The focal length a tilt goes by, none with no packet.
             focal35: focals.get(&id).and_then(|&(raw, picture)| {
@@ -3583,7 +3831,7 @@ pub(crate) fn read(path: &Path) -> Result<Catalog, ImportError> {
         }),
     )?;
     for (stack, image, collapsed) in members {
-        if let Some(at) = ids.iter().position(|&i| i == stack) {
+        if let Ok(at) = ids.binary_search(&stack) {
             stacks[at].images.push(image);
             stacks[at].collapsed = collapsed;
         }
@@ -3726,27 +3974,26 @@ fn keyword_paths(db: &Connection) -> rusqlite::Result<HashMap<i64, String>> {
         .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
         .collect::<Result<_, _>>()?;
     let mut out = HashMap::new();
-    for (&id, (name, _)) in &rows {
-        if name.as_deref().is_none_or(|n| n.trim().is_empty()) {
+    // A keyword's own name and its parent; none for the root's.
+    let named = |id: i64| {
+        let (name, parent) = rows.get(&id)?;
+        let name = name.as_deref()?.trim();
+        (!name.is_empty()).then_some((name, *parent))
+    };
+    let mut cut = 0;
+    for &id in rows.keys() {
+        let Some((name, parent)) = named(id) else {
             continue;
-        }
-        let mut chain: Vec<&str> = Vec::new();
-        let mut at = Some(id);
-        for _ in 0..rows.len() {
-            let Some((name, parent)) = at.and_then(|i| rows.get(&i)) else {
-                break;
-            };
-            match name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-                Some(n) => chain.push(n),
-                None => break,
-            }
-            at = *parent;
-        }
-        chain.reverse();
+        };
+        // The keyword itself is not looked for above it, or a loop
+        // would name it twice.
+        let mut chain = above(parent, |up| named(up).filter(|_| up != id), &mut cut);
+        chain.push(name);
         // A slash in one of the catalog's names is a slash within it,
         // kept escaped as the meta keeps one.
         out.insert(id, greycard_edit::meta::join_parts(chain));
     }
+    say_cut("keywords", cut);
     Ok(out)
 }
 
@@ -3764,13 +4011,14 @@ fn label_of(text: &str) -> (Label, Option<String>) {
     }
 }
 
-/// An image's XMP as the catalog keeps it: four bytes of length and
-/// the packet deflated, or the packet as text.
-fn xmp_packet(blob: &[u8]) -> Option<String> {
+/// The XMP of the image `image` as the catalog keeps it: four bytes of
+/// length and the packet deflated, or the packet as text.
+fn xmp_packet(blob: &[u8], image: i64) -> Option<String> {
     if blob.first() == Some(&b'<') {
         Some(String::from_utf8_lossy(blob).into_owned())
     } else {
-        inflated(blob)
+        let lost = "its title and its tilt's focal length";
+        inflated(blob, image, lost)
     }
 }
 
@@ -3782,13 +4030,31 @@ fn xmp_title(packet: &str) -> Option<String> {
 
 /// Text the catalog keeps deflated: four bytes of its length, then the
 /// text through zlib. The XMP packets and the history steps' settings.
-pub(crate) fn inflated(blob: &[u8]) -> Option<String> {
-    let mut out = String::new();
+/// None for one past [`MOST_INFLATED`], inflated no further than that,
+/// and the log says which `image` it was and what is `lost` with it.
+pub(crate) fn inflated(blob: &[u8], image: i64, lost: &str) -> Option<String> {
+    let mut out = Vec::new();
     flate2::read::ZlibDecoder::new(blob.get(4..)?)
-        .read_to_string(&mut out)
+        .take(MOST_INFLATED + 1)
+        .read_to_end(&mut out)
         .ok()?;
-    Some(out)
+    // Before it is read as text: the stop may fall within a character.
+    if out.len() as u64 > MOST_INFLATED {
+        log::warn!(
+            "the catalog's image {image}: a text of over {} MB, passed over, \
+             and with it {lost}",
+            MOST_INFLATED >> 20
+        );
+        return None;
+    }
+    String::from_utf8(out).ok()
 }
+
+/// The most one of the catalog's deflated texts may inflate to. A real
+/// packet or step runs to some KB, and one with many painted masks to a
+/// few MB; zlib makes a thousand bytes of one, so a small catalog could
+/// otherwise ask for all the memory there is.
+const MOST_INFLATED: u64 = 32 << 20;
 
 /// Lightroom's six smart collections as every new catalog has them: the
 /// name, and the one rule's criteria, operation, value and units.
@@ -5530,7 +5796,7 @@ pub(crate) mod tests {
         assert_eq!(label_of("red"), (Label::Red, None));
         assert_eq!(label_of(""), (Label::None, None));
         assert_eq!(label_of("Approved"), (Label::None, Some("Approved".into())));
-        let title = |blob: &[u8]| xmp_packet(blob).and_then(|p| xmp_title(&p));
+        let title = |blob: &[u8]| xmp_packet(blob, 1).and_then(|p| xmp_title(&p));
         assert_eq!(title(&xmp_blob("Boats")).as_deref(), Some("Boats"));
         assert_eq!(title(b"junk"), None);
         let dir = scratch("lrcat-keywords");
@@ -7430,7 +7696,7 @@ pub(crate) mod tests {
                 ..writing(&s)
             };
             let mut runs = Vec::new();
-            for threads in [1, WRITE_THREADS] {
+            for threads in [1, WRITE_THREADS, LOCAL_THREADS] {
                 let mut said = Vec::new();
                 let report = import_on(
                     &s.catalog,
@@ -7467,14 +7733,15 @@ pub(crate) mod tests {
                 ));
                 put_back(&s.dir, &before);
             }
-            let (one, few) = (&runs[0], &runs[1]);
+            let one = &runs[0];
             let w = one.0.written.as_ref().unwrap();
             assert_eq!(w.sidecars, if force { 52 } else { 51 }, "{}", one.0);
             assert_eq!(w.left_alone, usize::from(!force));
             assert!(w.crops > 0 && w.turned > 0, "{}", one.0);
             assert_eq!(one.2, [60 + 15 - 8 - 2], "the collection's frames found");
             assert_eq!(one.3, 1, "the stack");
-            assert_eq!(one, few, "force {force}");
+            assert_eq!(one, &runs[1], "force {force}");
+            assert_eq!(one, &runs[2], "force {force}, on our own disks");
         }
         greycard_core::testing::remove_dir_retry(&s.dir);
     }
@@ -7955,5 +8222,153 @@ pub(crate) mod tests {
             "no shared memory beside it"
         );
         greycard_core::testing::remove_dir_retry(&dir);
+    }
+
+    /// A packet of some KB that inflates to tens of MB of nothing is
+    /// passed over: one of 20 MB would come to 20 GB, on Check too.
+    #[test]
+    fn a_packet_that_inflates_without_end_is_passed_over() {
+        let mut blob = vec![0; 4];
+        let mut z = flate2::write::ZlibEncoder::new(&mut blob, flate2::Compression::best());
+        let zeros = vec![0u8; 1 << 20];
+        for _ in 0..64 {
+            z.write_all(&zeros).unwrap();
+        }
+        z.finish().unwrap();
+        assert!(blob.len() < 128 << 10, "{}", blob.len());
+        let made = inflated(&blob, 1, "it").map(|text| text.len());
+        assert_eq!(made, None, "bytes made of {}", blob.len());
+    }
+
+    /// A text of some MB, more than any real one, still reads whole.
+    #[test]
+    fn a_long_packet_is_read_whole() {
+        let text = "a painted mask's point, ".repeat(400_000);
+        let mut blob = (text.len() as u32).to_be_bytes().to_vec();
+        let mut z = flate2::write::ZlibEncoder::new(&mut blob, flate2::Compression::fast());
+        z.write_all(text.as_bytes()).unwrap();
+        z.finish().unwrap();
+        assert!(inflated(&blob, 1, "it") == Some(text));
+    }
+
+    /// A text is kept or passed over by its length alone, whatever
+    /// character the limit falls within.
+    #[test]
+    fn a_text_of_wide_characters_is_judged_by_its_length() {
+        let deflated = |text: &str| {
+            let mut blob = vec![0; 4];
+            let mut z = flate2::write::ZlibEncoder::new(&mut blob, flate2::Compression::fast());
+            z.write_all(text.as_bytes()).unwrap();
+            z.finish().unwrap();
+            blob
+        };
+        let to_the_most = "\u{e9}".repeat(MOST_INFLATED as usize / 2);
+        assert_eq!(to_the_most.len() as u64, MOST_INFLATED);
+        assert!(inflated(&deflated(&to_the_most), 1, "it").as_deref() == Some(&*to_the_most));
+        // The byte past the limit is half a character.
+        let past = to_the_most + "\u{e9}";
+        assert!(inflated(&deflated(&past), 1, "it").is_none());
+    }
+
+    /// Keywords that are each other's parents, in a catalog with many
+    /// more: the path stops where it comes round, rather than at the
+    /// count of keywords, which costs the catalog's square in memory.
+    #[test]
+    fn a_loop_of_keywords_is_walked_once_round() {
+        let dir = scratch("lrcat-keyword-loop");
+        let db = empty_catalog(&dir.join("k.lrcat"), "1504001");
+        db.execute_batch(
+            "INSERT INTO AgLibraryKeyword VALUES (1, 'a', 'Sea', 2);
+             INSERT INTO AgLibraryKeyword VALUES (2, 'b', 'Sky', 1);
+             WITH RECURSIVE n(i) AS (SELECT 10 UNION ALL SELECT i + 1 FROM n WHERE i < 209)
+             INSERT INTO AgLibraryKeyword SELECT i, 'k' || i, 'Other', NULL FROM n;",
+        )
+        .unwrap();
+        let paths = keyword_paths(&db).unwrap();
+        drop(db);
+        assert_eq!(paths.len(), 202);
+        let levels = paths[&1].split('/').count();
+        assert!(levels <= 2, "{levels} levels of a loop of two");
+        greycard_core::testing::remove_dir_retry(&dir);
+    }
+
+    /// Collection sets that are each other's parents, the same: each
+    /// step up looks through every set there is, so a loop walked to
+    /// their count is the catalog's cube.
+    #[test]
+    fn a_loop_of_collection_sets_is_walked_once_round() {
+        let node = |id: i64, name: &str, parent: Option<i64>| Node {
+            id,
+            name: name.into(),
+            parent,
+            kind: Kind::Set,
+            system: false,
+            members: Vec::new(),
+        };
+        let mut nodes = vec![node(1, "Sea", Some(2)), node(2, "Sky", Some(1))];
+        nodes.extend((10..210).map(|i| node(i, "Other", None)));
+        let of = node(3, "Boats", Some(1));
+        let mut cut = 0;
+        let levels = set_of(&nodes_by_id(&nodes), &of, "", &mut cut)
+            .split('/')
+            .count();
+        assert_eq!(cut, 0, "a loop is ended, not cut");
+        assert!(levels <= 2, "{levels} levels of a loop of two");
+    }
+
+    /// A chain of keywords far longer than any made by hand, each the
+    /// next one's parent: every keyword is there, a deep one with the
+    /// levels nearest it, and all the paths together stay small. One of
+    /// as many levels as a path has keeps every one.
+    #[test]
+    fn a_long_chain_of_keywords_keeps_the_levels_nearest() {
+        let dir = scratch("lrcat-keyword-chain");
+        let db = empty_catalog(&dir.join("k.lrcat"), "1504001");
+        db.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 4999)
+             INSERT INTO AgLibraryKeyword
+             SELECT i, 'g' || i, 'k' || i, CASE i WHEN 0 THEN NULL ELSE i - 1 END FROM n;",
+        )
+        .unwrap();
+        let paths = keyword_paths(&db).unwrap();
+        drop(db);
+        assert_eq!(paths.len(), 5000);
+        let whole: Vec<String> = (0..=MOST_LEVELS).map(|i| format!("k{i}")).collect();
+        assert_eq!(paths[&(MOST_LEVELS as i64)], whole.join("/"));
+        let deep: Vec<&str> = paths[&4999].split('/').collect();
+        assert_eq!(deep.len(), MOST_LEVELS + 1);
+        assert_eq!((deep[0], deep[MOST_LEVELS]), ("k4871", "k4999"));
+        greycard_core::testing::remove_dir_retry(&dir);
+    }
+
+    /// The same for collection sets, and for names so long that a few
+    /// of them are too much for every collection under them to repeat.
+    #[test]
+    fn a_long_chain_of_collection_sets_keeps_the_levels_nearest() {
+        let node = |id: i64, name: String| Node {
+            id,
+            name,
+            parent: (id > 0).then(|| id - 1),
+            kind: Kind::Set,
+            system: false,
+            members: Vec::new(),
+        };
+        let nodes: Vec<Node> = (0..5000).map(|i| node(i, format!("s{i}"))).collect();
+        let nodes = nodes_by_id(&nodes);
+        let mut cut = 0;
+        let mut of = |id| set_of(&nodes, nodes[&id], "Top", &mut cut);
+        assert_eq!(of(3), "Top/s0/s1/s2");
+        let deep = of(4999);
+        let deep: Vec<&str> = deep.split('/').collect();
+        assert_eq!(deep.len(), MOST_LEVELS + 1);
+        assert_eq!(
+            (deep[0], deep[1], deep[MOST_LEVELS]),
+            ("Top", "s4871", "s4998")
+        );
+        assert_eq!(cut, 1, "the deep one's, and not the other's");
+        let long: Vec<Node> = (0..5).map(|i| node(i, "n".repeat(3 << 10))).collect();
+        let long = nodes_by_id(&long);
+        assert_eq!(set_of(&long, long[&4], "", &mut cut).split('/').count(), 2);
+        assert_eq!(cut, 2);
     }
 }

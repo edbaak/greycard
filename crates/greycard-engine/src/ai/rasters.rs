@@ -425,25 +425,31 @@ impl Ai {
         let kept = self.cache.remove(&(key, turn));
         self.salt = Some(print);
         self.swap_side();
-        let again = self.raster(
-            Base {
-                stamp: h.finish(),
-                print: base.print,
-            },
-            r.image,
-            edit,
-            kind,
-            turn,
-            key,
-            shape,
-            model,
-        );
+        // A panic in the making goes on to the worker, which keeps us: the
+        // slot and the kept work are put back first, or the next ask
+        // would read and write the retouched picture's.
+        let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.raster(
+                Base {
+                    stamp: h.finish(),
+                    print: base.print,
+                },
+                r.image,
+                edit,
+                kind,
+                turn,
+                key,
+                shape,
+                model,
+            )
+        }));
         self.swap_side();
         self.salt = None;
         self.cache.remove(&(key, turn));
         if let Some(k) = kept {
             self.cache.insert((key, turn), k);
         }
+        let again = again.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         let name = self
             .file
             .as_deref()
@@ -769,11 +775,11 @@ impl Ai {
             self.cache
                 .insert((key, turn), (shape.clone(), self.print, raster.clone()));
             return Ok(Made {
+                note: self.empty_note(shape, &raster),
                 raster,
                 provider: Some(*provider),
                 seconds: 0.0,
                 part: None,
-                note: None,
             });
         }
         let store = self
@@ -821,15 +827,15 @@ impl Ai {
             }
             let note = match (&part, &edgeless) {
                 (Some(p), _) => Some(part_note(p, self.file.as_deref())),
-                (None, Some(e)) => {
+                (None, edgeless) => self.empty_note(shape, &raster).or_else(|| {
+                    let e = edgeless.as_ref()?;
                     tracing::info!("Whole person keeps SAM's edge: {}", e.why);
                     Some(format!(
                         "whole person found on {} in {seconds:.2} s, with a coarser edge: {}",
                         provider.label(),
                         e.why
                     ))
-                }
-                (None, None) => None,
+                }),
             };
             return Ok(Made {
                 raster,
@@ -917,11 +923,11 @@ impl Ai {
             self.cache
                 .insert((key, turn), (shape.clone(), self.print, raster.clone()));
             return Ok(Made {
+                note: self.empty_note(shape, &raster),
                 raster,
                 provider: Some(provider),
                 seconds: start.elapsed().as_secs_f64(),
                 part: None,
-                note: None,
             });
         }
         // SAM's decoder alone runs on a kept embedding.

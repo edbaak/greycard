@@ -1,6 +1,7 @@
 //! The window's own winit events, heard before Slint routes them: the
 //! mouse's side buttons and what goes with them (`side_buttons`), the
-//! pointer over the filmstrip, and no frame drawn while the window is
+//! pointer over the filmstrip, a change of the keyboard layout
+//! (`keys::follow_layout`), and no frame drawn while the window is
 //! minimized.
 //!
 //! A minimized window shows nothing, but Slint draws whenever it is
@@ -178,8 +179,8 @@ impl Pointer {
 }
 
 /// Installs the winit window-event hook for mouse side buttons, pointer
-/// tracking over the filmstrip and the picture's view, and pausing redraws
-/// while minimized. No-op on other backends.
+/// tracking over the filmstrip and the picture's view, the Mac's title bar,
+/// and pausing redraws while minimized. No-op on other backends.
 pub(crate) fn install(app: &App) {
     use slint::winit_030::WinitWindowAccessor;
     let weak = app.as_weak();
@@ -189,6 +190,11 @@ pub(crate) fn install(app: &App) {
     app.window().on_winit_window_event(move |window, event| {
         let redraw = matches!(event, WindowEvent::RedrawRequested);
         let frame = held.event(redraw, || minimized(window));
+        // Before Slint has the event, which may rebuild the menu.
+        if let Some(app) = weak.upgrade() {
+            crate::keys::follow_layout(&app);
+            crate::window_fit::title_bar::event(&app, window, event);
+        }
         if let Some(app) = weak.upgrade()
             && let Some(over) = pointer.event(&app, window, event)
         {

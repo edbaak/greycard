@@ -205,7 +205,7 @@ pub(crate) fn judge_within(
     most: u64,
     piece: impl FnMut(u64, u64) -> Option<Vec<u8>>,
 ) -> std::result::Result<Held, String> {
-    let held = walk(len, piece, None);
+    let held = walk(len, most, piece, None);
     if held.long_list {
         return Err(format!(
             "its TIFF directories list over {MOST_LISTED} offsets to more; not read"
@@ -264,13 +264,75 @@ const STRIP_COUNTS: u16 = 0x0117;
 const TILE_OFFSETS: u16 = 0x0144;
 const TILE_COUNTS: u16 = 0x0145;
 
+/// Where an RW2's raw data starts, which rawler reads it from before
+/// its StripOffsets; in any other TIFF this tag is MinSampleValue.
+const RW2_RAW_DATA_OFFSET: u16 = 0x0118;
+
+/// What an RW2 opens with: a little-endian TIFF of magic 85.
+const RW2_MAGIC: &[u8] = b"IIU\0";
+
+/// An RW2's PanaWidth, PanaLength, BitsPerSample, and RawFormat.
+const RW2_WIDTH: u16 = 0x0002;
+const RW2_HEIGHT: u16 = 0x0003;
+const RW2_BITS: u16 = 0x000a;
+const RW2_FORMAT: u16 = 0x002d;
+
+/// What an RW2's directory says of its raw data, as rawler's RW2
+/// decoder reads it. Its StripByteCounts is not here: rawler never
+/// reads it, and a whole file's may claim more than the file holds.
+#[derive(Debug, Default, Clone, Copy)]
+struct Rw2 {
+    raw_data_offset: Option<u64>,
+    width: u64,
+    height: u64,
+    bits: u64,
+    format: u64,
+}
+
+impl Rw2 {
+    /// Where the raw data starts, and the fewest bytes rawler can
+    /// decode it from in a file of `len` bytes. rawler takes the data
+    /// to run to the end of the file. Without a RawDataOffset it tells
+    /// samples of two bytes and packed ones of 12 bits from how much
+    /// that is; the rest it decodes by RawFormat. `None` for a format
+    /// whose size the picture's does not give: 8, whose strips have a
+    /// table of their own that rawler holds to the file, and any rawler
+    /// does not read.
+    fn raw_data(&self, strip_offset: Option<u64>, len: u64) -> Option<(u64, u64)> {
+        let (w, h) = (self.width, self.height);
+        let pixels = w.saturating_mul(h);
+        let at = self.raw_data_offset.or(strip_offset)?;
+        let held = len.saturating_sub(at);
+        // Blocks of 16 bytes, each of some whole number of pixels.
+        let rows_of = |pixels_a_block: u64| (w / pixels_a_block * 16).saturating_mul(h);
+        let need = if self.raw_data_offset.is_none() && held >= pixels.saturating_mul(2) {
+            pixels.saturating_mul(2)
+        } else if self.raw_data_offset.is_none() && held >= pixels.saturating_mul(3) / 2 {
+            (w * 12 / 8 + (w + 2) / 10).saturating_mul(h)
+        } else {
+            match (self.format, self.bits) {
+                (3 | 4, _) => (w * 9 + w / 14 * 2).saturating_mul(h) / 8,
+                (5, 12) => pixels.div_ceil(1024 * 10).saturating_mul(0x4000),
+                (5, 14) => pixels.div_ceil(1024 * 9).saturating_mul(0x4000),
+                (6, 12) => rows_of(14),
+                (6, 14) => rows_of(11),
+                (7, 12) => rows_of(10),
+                (7, 14) => rows_of(9),
+                _ => return None,
+            }
+        };
+        (need > 0).then_some((at, need))
+    }
+}
+
 /// Where the main raw data of the TIFF-based file of `len` bytes lies:
 /// of the images its directories name with a NewSubfileType of 0 (or
 /// none), the one of the most bytes, as a NEF's raw, a CR2's fourth
 /// directory, or a DNG's main image is. Found by the same bounded
 /// walk as [`judge`]; `None` for a file with no TIFF at its head (a
 /// RAF, a CR3), or one where no such image is named whole with some
-/// bytes.
+/// bytes. `None` too for a file [`judge`] refuses for its values: the
+/// walk stops there, its later directories not seen.
 pub(crate) fn raw_data(
     len: u64,
     mut piece: impl FnMut(u64, u64) -> Option<Vec<u8>>,
@@ -280,8 +342,8 @@ pub(crate) fn raw_data(
         return None;
     }
     let mut images = Images::default();
-    walk(len, piece, Some(&mut images));
-    if images.gave_up {
+    let held = walk(len, MOST_VALUES, piece, Some(&mut images));
+    if images.gave_up || held.values > MOST_VALUES {
         return None;
     }
     let total = |pieces: &[(u64, u64)]| {
@@ -347,8 +409,15 @@ fn numbers_of(
 /// What rawler would hold of the file's directories; nothing for a
 /// file with no TIFF at its head and no RAF. With `images`, the images
 /// the chain and its sub-directories name are gathered into it too.
+///
+/// The walk ends once the values but the bulk ones come to more than
+/// `most`, which refuses the file whatever else it holds. A list of
+/// offsets is one of those values, counted before it is read, so the
+/// lists read of a file come to no more than `most` however many
+/// entries name them.
 fn walk(
     len: u64,
+    most: u64,
     mut piece: impl FnMut(u64, u64) -> Option<Vec<u8>>,
     mut images: Option<&mut Images>,
 ) -> Held {
@@ -369,6 +438,7 @@ fn walk(
     } else {
         return held;
     };
+    let rw2 = head.starts_with(RW2_MAGIC);
     let mut queue = Vec::new();
     for base in bases {
         let Some(header) = piece(base, 8) else {
@@ -414,6 +484,7 @@ fn walk(
             continue;
         };
         let (mut subfile, mut offsets, mut counts) = (0, None, None);
+        let mut pana = Rw2::default();
         for (i, entry) in entries.as_chunks::<12>().0.iter().enumerate() {
             let tag = u16_of(&entry[0..2], dir.little);
             if let Some(images) = images.as_deref_mut()
@@ -430,6 +501,19 @@ fn walk(
                     }
                     STRIP_COUNTS | TILE_COUNTS => {
                         counts = numbers_of(&dir, entry, &mut piece, images)
+                    }
+                    RW2_RAW_DATA_OFFSET | RW2_WIDTH | RW2_HEIGHT | RW2_BITS | RW2_FORMAT
+                        if rw2 && dir.kind == Kind::Chain =>
+                    {
+                        let value = numbers_of(&dir, entry, &mut piece, images)
+                            .and_then(|v| v.first().copied());
+                        match tag {
+                            RW2_RAW_DATA_OFFSET => pana.raw_data_offset = value,
+                            RW2_WIDTH => pana.width = value.unwrap_or(0),
+                            RW2_HEIGHT => pana.height = value.unwrap_or(0),
+                            RW2_BITS => pana.bits = value.unwrap_or(0),
+                            _ => pana.format = value.unwrap_or(0),
+                        }
                     }
                     _ => {}
                 }
@@ -452,6 +536,9 @@ fn walk(
                     held.bulk = held.bulk.saturating_add(alloc);
                 } else {
                     held.values = held.values.saturating_add(alloc);
+                    if held.values > most {
+                        return held;
+                    }
                 }
             }
             let entry_at = dir.at + 2 + i as u64 * 12;
@@ -506,12 +593,20 @@ fn walk(
                 queue.extend(note_dirs(&dir, value_at, &mut piece));
             }
         }
-        if let (Some(images), Some(offsets), Some(counts)) =
+        // An RW2's lists are not to be believed: a DC-S1R's StripOffsets
+        // is 0xFFFFFFFF, and rawler reads no body's StripByteCounts.
+        if rw2 {
+            if let Some(images) = images.as_deref_mut()
+                && dir.kind == Kind::Chain
+                && let Some(raw) = pana.raw_data(offsets.and_then(|v| v.first().copied()), len)
+            {
+                images.found.push((0, vec![raw]));
+            }
+        } else if let (Some(images), Some(offsets), Some(counts)) =
             (images.as_deref_mut(), offsets, counts)
             && offsets.len() == counts.len()
         {
-            // A piece of no length names nothing (a Panasonic RW2's
-            // StripByteCounts are 0, its StripOffsets anything).
+            // A piece of no length names nothing.
             let pieces: Vec<_> = offsets
                 .iter()
                 .zip(&counts)
@@ -760,7 +855,12 @@ pub(crate) mod tests {
         let holds = rawler_holds(&tiff);
         assert!(holds >= 200 * (256 << 10), "{holds}");
         assert!(holds > 150 * tiff.len() as u64, "{holds} of {}", tiff.len());
-        let held = walk(tiff.len() as u64, |at, n| slice(&tiff, at, n), None);
+        let held = walk(
+            tiff.len() as u64,
+            u64::MAX,
+            |at, n| slice(&tiff, at, n),
+            None,
+        );
         assert!(held.values >= 200 * (256 << 10), "{held:?} against {holds}");
         assert!(judge_bytes(&tiff).is_err());
     }
@@ -889,5 +989,38 @@ pub(crate) mod tests {
         tiff[400..412].fill(0);
         tiff[400..402].copy_from_slice(&100u16.to_le_bytes());
         assert!(judge_bytes(&tiff).is_ok());
+    }
+
+    /// A directory of many entries that all name one long list of
+    /// offsets: the walk that judges a file reads no more of it than the
+    /// budget it judges by, and does not read the list whole for each
+    /// entry before it says no.
+    #[test]
+    fn one_list_named_by_many_entries_does_not_outrun_the_budget() {
+        let (list_at, n) = (8192usize, 64u32 << 10);
+        let empty = list_at + n as usize * 4;
+        let mut tiff = a_tiff(1 << 20, &vec![(0x014a, 4, n, list_at as u32); 400]);
+        for at in (list_at..empty).step_by(4) {
+            tiff[at..at + 4].copy_from_slice(&(empty as u32).to_le_bytes());
+        }
+        let mut asked = 0;
+        let judged = judge(tiff.len() as u64, |at, n| {
+            asked += n;
+            slice(&tiff, at, n)
+        });
+        assert!(judged.is_err(), "{judged:?}");
+        assert!(
+            asked <= MOST_VALUES + tiff.len() as u64,
+            "{} MB read of a 1 MB file",
+            asked >> 20
+        );
+        // The walk that looks for the raw data stops there too.
+        let mut asked = 0;
+        let found = raw_data(tiff.len() as u64, |at, n| {
+            asked += n;
+            slice(&tiff, at, n)
+        });
+        assert_eq!(found, None);
+        assert!(asked <= MOST_VALUES + tiff.len() as u64, "{asked}");
     }
 }

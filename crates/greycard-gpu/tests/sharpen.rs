@@ -10,7 +10,7 @@ use greycard_core::develop::sharpen::{
     self as reference, Radius, SharpenOptions, SharpenStats, Threshold, sharpen_with_mask,
 };
 use greycard_core::image::WorkingImage;
-use greycard_gpu::{Batching, Context, SUBMIT_BUDGET};
+use greycard_gpu::{Batching, Budget, Context, SUBMIT_BUDGET};
 
 fn context() -> Option<Context> {
     match Context::own() {
@@ -1780,6 +1780,160 @@ fn a_short_budget_splits_the_batches_and_not_the_picture() {
         "{short_submits} submissions under the short budget, {submits} under the default"
     );
     assert!(short_submits > submits);
+}
+
+/// Under a short budget the submissions stay as long as the budget
+/// however slow the window's frames between them are: a frame sent
+/// behind each, longer than it, is in the next one's time and not in
+/// its size. Cut shorter each time, a sharpen of a tenth of a second
+/// took over two (the review of issue 972's change).
+#[test]
+fn a_slow_window_does_not_shorten_the_submissions() {
+    let Some(ctx) = context() else {
+        return;
+    };
+    let (w, h) = (640, 480);
+    let uploaded = ctx.upload(&textured(w, h, 1.2)).expect("uploads");
+    let options = SharpenOptions::default();
+    let out = ctx
+        .viewport_texture(w as u32, h as u32)
+        .expect("a viewport texture");
+    let run = |budget, give_way: &dyn Fn() -> bool| {
+        ctx.sharpen_or_give_way(
+            &uploaded,
+            None,
+            &options,
+            Some(1.0),
+            2.0,
+            &out,
+            (false, true),
+            (budget, give_way),
+        )
+        .expect("sharpens");
+        ctx.sharpen_submissions()
+    };
+    // The whole of it in one submission, for its work and its rate.
+    let watch = ctx.sharpen_watch();
+    watch.pace_by(1e-15);
+    assert_eq!(run(SUBMIT_BUDGET, &|| false), 1);
+    let (Some(rate), Some(work)) = ctx.sharpen_pace() else {
+        panic!("a rate measured");
+    };
+    // A quarter of it a submission: five of the twenty iterations.
+    let piece = std::time::Duration::from_secs_f64(rate * work / 4.0);
+    watch.pace_by(rate);
+    let alone = run(piece, &|| false);
+    assert!((3..=6).contains(&alone), "{alone}");
+    use greycard_gpu::wgpu;
+    let buffer = |usage| {
+        ctx.device().create_buffer(&wgpu::BufferDescriptor {
+            label: Some("a window's frame"),
+            size: 32 << 20,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let from = buffer(wgpu::BufferUsages::COPY_SRC);
+    let to = buffer(wgpu::BufferUsages::COPY_DST);
+    let frame = |copies: u32| {
+        let mut encoder = ctx.device().create_command_encoder(&Default::default());
+        for _ in 0..copies {
+            encoder.copy_buffer_to_buffer(&from, 0, &to, 0, 32 << 20);
+        }
+        ctx.queue().submit(Some(encoder.finish()))
+    };
+    let waited = |copies: u32| {
+        let started = std::time::Instant::now();
+        let sent = frame(copies);
+        ctx.device()
+            .poll(wgpu::PollType::Wait {
+                submission_index: Some(sent),
+                timeout: None,
+            })
+            .expect("waits");
+        started.elapsed()
+    };
+    // As many copies as take four times the submission, the buffers'
+    // memory touched first.
+    waited(1);
+    let mut copies = 1;
+    while copies < 1 << 12 && waited(copies) < 4 * piece {
+        copies *= 2;
+    }
+    watch.pace_by(rate);
+    let beside = run(piece, &|| {
+        frame(copies);
+        false
+    });
+    assert_eq!(beside, alone, "submissions beside a slow window");
+}
+
+/// A held slider's sharpen is one submission where the device makes the
+/// whole of it in two frames, and many where it takes longer; with a
+/// guide, and of a part, the picture and the stats are the default's to
+/// the bit either way.
+#[test]
+fn a_held_sharpen_is_split_only_on_a_slow_device() {
+    let Some(ctx) = context() else {
+        return;
+    };
+    let (w, h) = (320, 240);
+    let uploaded = ctx.upload(&textured(w, h, 1.2)).expect("uploads");
+    let guide = ctx.upload(&textured(w, h, 2.0)).expect("uploads");
+    let watch = ctx.sharpen_watch();
+    let part = reference::Part {
+        x0: 10,
+        y0: 10,
+        x1: 200,
+        y1: 150,
+    };
+    for (guide, part) in [
+        (None, None),
+        (Some(&guide), None),
+        (None, Some(part)),
+        (Some(&guide), Some(part)),
+    ] {
+        let options = SharpenOptions {
+            part,
+            ..Default::default()
+        };
+        let run = |budget: Budget, whole: f64| {
+            // A device whose sharpen of the whole picture takes `whole`.
+            watch.pace_by(whole / (w * h * options.iterations) as f64);
+            let out = ctx
+                .viewport_texture(w as u32, h as u32)
+                .expect("a viewport texture");
+            let (stats, delta) = ctx
+                .sharpen_or_give_way(
+                    &uploaded,
+                    guide,
+                    &options,
+                    Some(1.0),
+                    2.0,
+                    &out,
+                    (true, true),
+                    (budget, &|| false),
+                )
+                .expect("sharpens");
+            let rows = ctx.read_viewport_rows(&out, 0, h as u32).expect("reads");
+            (ctx.sharpen_submissions(), format!("{stats:?}"), delta, rows)
+        };
+        let default = run(Budget::DEFAULT, 0.005);
+        let quick = run(Budget::HELD, 0.005);
+        let slow = run(Budget::HELD, 0.5);
+        assert_eq!(quick.0, 1);
+        assert!(slow.0 > 4, "{}", slow.0);
+        // Read far too slow, the rate is mended by the run itself.
+        let read = 20.0 / (w * h * options.iterations) as f64;
+        run(Budget::HELD, 20.0);
+        let mended = ctx.sharpen_pace().0.expect("a rate");
+        assert!(mended < read, "{mended} against {read}");
+        for held in [quick, slow] {
+            assert_eq!(held.1, default.1);
+            assert!(held.2 == default.2, "the delta");
+            assert!(held.3 == default.3, "the picture");
+        }
+    }
 }
 
 /// Under a short budget the sharpen asks whether to give way between

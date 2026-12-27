@@ -410,7 +410,7 @@ fn a_frame_left_for_another_folder_before_the_tick_is_not_written() {
         .collect();
     let held: Vec<crate::rows::Held> = files
         .iter()
-        .map(|f| crate::rows::from_disk(f, None, Default::default()))
+        .map(|f| crate::rows::from_disk(f, None, &Default::default()))
         .collect();
     kept.app.set_grid_open(true);
     crate::panel::browser::open_loaded(&kept.state, &kept.app, &kept.worker, files, held, true, 0);
@@ -664,7 +664,7 @@ fn a_restored_frame_developing_under_the_grid_keeps_its_open_note() {
     let held = |files: &[PathBuf]| -> Vec<crate::rows::Held> {
         files
             .iter()
-            .map(|f| crate::rows::from_disk(f, None, Default::default()))
+            .map(|f| crate::rows::from_disk(f, None, &Default::default()))
             .collect()
     };
     let launch = |notes: &std::path::Path, cull: bool| {
@@ -896,18 +896,8 @@ fn a_developed_picture_is_up_named_as_the_local_preview_and_not_asked_again() {
         let shown = cull.cache.get(1).expect("up");
         assert_eq!(shown.origin(), cull::Origin::Local);
         assert!(!cull.failed.contains_key(&1), "no failure said over it");
-        let names = [Named {
-            file: 1,
-            size: (w, h),
-            small: shown.small(),
-            local: shown.origin(),
-            own: shown.own_size(),
-            version: None,
-        }];
-        assert_eq!(
-            cull_status(cull, 1, 0.0, true, &names),
-            "culling: the local preview, 64 \u{d7} 48, fitted; Enter develops"
-        );
+        assert_eq!(camera_pill(cull, 1, &st.files[1]), "Local preview");
+        assert_eq!(cull_status(cull, 1), "", "nothing more to say");
     }
     cull_refresh(&mut st);
     assert!(!st.culling.prefetch.asked().iter().any(|w| w.file == 1));
@@ -1169,13 +1159,9 @@ fn a_tile_s_edit_kept_anew_is_asked_for_again() {
         .iter()
         .find(|&&t| t != 1)
         .expect("a tile beside");
-    let old = Arc::new(cull::Preview::new(
-        16,
-        12,
-        vec![0; 16 * 12 * 4],
-        (16, 12),
-        false,
-    ));
+    let mut old = cull::Preview::new(16, 12, vec![0; 16 * 12 * 4], (16, 12), false);
+    old.edited = true;
+    let old = Arc::new(old);
     st.culling
         .cull
         .as_mut()
@@ -1205,6 +1191,485 @@ fn a_tile_s_edit_kept_anew_is_asked_for_again() {
             .any(|w| w.file == tile && !w.camera && w.size > 0),
         "{asked:?}"
     );
+}
+
+/// A Compare on Developed tile shows Developing over a stand-in, the
+/// camera pill when unmade or zoomed onto the full JPEG, and neither
+/// once developed at fit.
+#[test]
+fn a_tile_says_developing_while_the_camera_s_stands_in() {
+    let app = window(6);
+    let (state, _worker) = state_for(&app, folder(6));
+    let mut st = state.borrow_mut();
+    st.current = Some(1);
+    st.culling.show_developed = true;
+    enter_cull(&mut st, &app, 2);
+    let tile = developed_tiles(&st)[0];
+    let picture = |edited: bool, local: bool, full: bool| {
+        let mut p = cull::Preview::new(16, 12, vec![0; 16 * 12 * 4], (16, 12), full);
+        p.edited = edited;
+        p.local = local;
+        Arc::new(p)
+    };
+    let cull = st.culling.cull.as_mut().unwrap();
+    assert_eq!(
+        cull.tile_stand_in(tile, false, true),
+        (false, true),
+        "no picture read yet"
+    );
+    assert_eq!(
+        camera_pill(cull, tile, Path::new("/x/a.CR3")),
+        "Decoding..."
+    );
+    cull.failed.insert(tile, "no camera preview".into());
+    assert_eq!(
+        cull.tile_stand_in(tile, false, true),
+        (true, false),
+        "no camera picture, the develop on its way"
+    );
+    assert_eq!(cull.tile_stand_in(tile, false, false), (false, false));
+    cull.failed.clear();
+    cull.cache.insert(tile, picture(false, false, false));
+    assert_eq!(
+        cull.tile_stand_in(tile, false, true),
+        (true, false),
+        "camera JPEG stand-in"
+    );
+    assert_eq!(
+        cull.tile_stand_in(tile, false, false),
+        (false, true),
+        "failed develop shows static Camera JPEG pill"
+    );
+    cull.cache.insert(tile, picture(false, true, false));
+    assert_eq!(
+        cull.tile_stand_in(tile, false, true),
+        (true, false),
+        "local preview stand-in"
+    );
+    cull.cache.insert(tile, picture(false, false, true));
+    assert_eq!(
+        cull.tile_stand_in(tile, false, true),
+        (true, false),
+        "a zoom to 1:1 keeps the pill"
+    );
+    let _ = cull.cache.drop_full();
+    assert_eq!(
+        cull.tile_stand_in(tile, false, true),
+        (true, false),
+        "back to fitted stand-in"
+    );
+    cull.cache.insert(tile, picture(true, false, false));
+    assert_eq!(
+        cull.tile_stand_in(tile, false, true),
+        (false, false),
+        "developed image landed"
+    );
+    cull.cache.insert(tile, picture(false, false, true));
+    assert_eq!(
+        cull.tile_stand_in(tile, false, true),
+        (false, true),
+        "zoomed in on the camera's full picture, the developed one made"
+    );
+    let _ = cull.cache.drop_full();
+    assert!(cull.tile_wants_edit(tile, false));
+    cull.cache.insert(tile, picture(false, false, false));
+    st.culling.show_developed = false;
+    cull_refresh(&mut st);
+    assert_eq!(
+        st.culling
+            .cull
+            .as_ref()
+            .unwrap()
+            .tile_stand_in(tile, false, true),
+        (false, false)
+    );
+}
+
+/// Offline roots, failed file reads, and a disabled thumbnail cache
+/// clear Developing on a Compare tile.
+#[test]
+fn a_tile_with_no_develop_coming_does_not_say_developing() {
+    let (_app, state, worker, tiles) = compare_developed(2);
+    let tile = tiles[0];
+    let dir = std::env::temp_dir().join(format!("greycard-tile-no-develop-{}", std::process::id()));
+    let cache = |cap: u64| {
+        Some(greycard_library::thumbs::Thumbs::at(
+            dir.join("thumbs"),
+            cap,
+        ))
+    };
+    let mut local = cull::Preview::new(16, 12, vec![0; 16 * 12 * 4], (16, 12), false);
+    local.local = true;
+    let mut st = state.borrow_mut();
+    let cull = st.culling.cull.as_mut().unwrap();
+    cull.cache.insert(tile, Arc::new(local));
+    let pills = |st: &State| {
+        let t = tile_edit(st, Some(&worker), tile);
+        assert!(!t.failed, "nothing failed");
+        let cull = st.culling.cull.as_ref().unwrap();
+        cull.tile_stand_in(tile, t.edited, t.coming)
+    };
+    worker.set_thumb_cache(cache(1 << 20));
+    assert_eq!(pills(&st), (true, false), "on its way");
+    worker.note_thumbs_cap(0);
+    assert_eq!(pills(&st), (false, true), "the cache off");
+    worker.note_thumbs_cap(1 << 20);
+    let root = st.path_of(tile).parent().unwrap().to_path_buf();
+    st.views.library.offline.insert(root.clone());
+    assert_eq!(pills(&st), (false, true), "offline");
+    st.views.library.offline.remove(&root);
+    assert_eq!(pills(&st), (true, false), "back");
+    st.culling.cull.as_mut().unwrap().file_failed.insert(tile);
+    assert_eq!(pills(&st), (false, true), "its file not read");
+    drop(st);
+    crate::testing::remove_scratch(state, &dir);
+}
+
+/// Compare tiles re-request their develops when an offline root returns
+/// or the thumbnail cache is re-enabled.
+#[test]
+fn tiles_ask_again_once_a_develop_can_be_made() {
+    let (app, state, worker, tiles) = compare_developed(2);
+    let dir = std::env::temp_dir().join(format!("greycard-tiles-again-{}", std::process::id()));
+    let asked = |st: &mut State| {
+        let keys: Vec<_> = tiles.iter().map(|&c| st.key_of(c).unwrap()).collect();
+        let all = keys.iter().all(|k| st.views.asked_again.contains_key(k));
+        st.views.asked_again.clear();
+        all
+    };
+    {
+        let mut st = state.borrow_mut();
+        let root = st.path_of(tiles[0]).parent().unwrap().to_path_buf();
+        asked(&mut st);
+        let (away, back) = ([root].into(), Default::default());
+        let cull = st.culling.cull.as_mut().unwrap();
+        cull.failed.insert(tiles[0], "gone".into());
+        cull.file_failed.insert(tiles[1]);
+        crate::rows::roots_changed(&mut st, &worker, &away, &back);
+        assert!(asked(&mut st), "back online");
+        let cull = st.culling.cull.as_ref().unwrap();
+        assert!(cull.failed.is_empty() && cull.file_failed.is_empty());
+    }
+    worker.set_thumb_cache(Some(greycard_library::thumbs::Thumbs::at(
+        dir.join("thumbs"),
+        0,
+    )));
+    crate::panel::prefs::cache_on_again();
+    assert!(asked(&mut state.borrow_mut()), "the cache on");
+    drop(app);
+    crate::testing::remove_scratch(state, &dir);
+}
+
+/// Compare versions on Camera JPEG keeps its edited tiles in
+/// `near_cells`.
+#[test]
+fn compare_versions_edited_tiles_are_near() {
+    let (_app, state, _worker, tiles) = compare_developed(2);
+    let mut st = state.borrow_mut();
+    let path = st.path_of(tiles[0]).clone();
+    let file = st.cells[tiles[0]].file;
+    st.sidecars[file] = {
+        let mut edit = Edit::for_picture();
+        edit.light.exposure = 1.0;
+        Sidecar {
+            line: greycard_edit::Line::of(edit, 0).unwrap(),
+            ..Default::default()
+        }
+    };
+    let cull = st.culling.cull.as_mut().unwrap();
+    cull.edits = false;
+    assert!(edit_tiles(&st).is_empty(), "the camera's, of two frames");
+    let cull = st.culling.cull.as_mut().unwrap();
+    cull.versions_of = Some(path);
+    cull.set = Some(tiles.clone());
+    assert_eq!(edit_tiles(&st), [tiles[0]], "the edited one");
+    st.views.near_rows = None;
+    let near = crate::panel::browser::near_cells(&st).expect("some are near");
+    assert!(near.contains(&tiles[0]));
+}
+
+/// Loupe and Compare keep the status line, hiding "decoding..." and
+/// "developing..." in Loupe on Developed. Pills sit above the status
+/// plate.
+#[test]
+fn the_status_line_shows_in_the_loupe_and_compare() {
+    use i_slint_backend_testing::ElementHandle;
+    let (app, state, _worker, _tiles) = compare_developed(2);
+    let find = |id: &str| ElementHandle::find_by_element_id(&app, id).next();
+    let plate = || {
+        let plate = find("Viewport::plate").expect("the plate");
+        (plate.absolute_position().y, plate.size().height)
+    };
+    let words = || {
+        let text = find("Viewport::status-text").expect("the status line");
+        text.accessible_label().unwrap_or_default().to_string()
+    };
+    app.set_status("a move is still under way".into());
+    assert_eq!(words(), "a move is still under way", "in Compare");
+    let clear = |id: &str| {
+        let pill = find(id).unwrap_or_else(|| panic!("{id} up"));
+        let foot = pill.absolute_position().y + pill.size().height;
+        assert!(foot <= plate().0, "{id} clear of the line");
+        foot
+    };
+    let tile = |developing| CompareTile {
+        w: 300.0,
+        h: app.get_view_height() as f32 / app.window().scale_factor(),
+        developing,
+        picture: if developing { "" } else { "Camera preview" }.into(),
+        ..Default::default()
+    };
+    for (developing, id) in [
+        (true, "Viewport::tile-developing"),
+        (false, "Viewport::tile-camera"),
+    ] {
+        app.set_compare_tiles(ModelRc::new(VecModel::from(vec![tile(developing)])));
+        app.set_status("a move is still under way".into());
+        let up = clear(id);
+        // Empty status lowers the pill back to the tile bottom.
+        app.set_status("".into());
+        let pill = find(id).unwrap();
+        assert!(pill.absolute_position().y + pill.size().height > up);
+    }
+    app.set_compare_tiles(ModelRc::default());
+    // Library Loupe on Developed.
+    state.borrow_mut().culling.cull = None;
+    app.set_culling(false);
+    app.set_cull_developed(true);
+    app.set_busy(true);
+    app.set_status("developing...".into());
+    assert_eq!(app.get_plate_status(), "", "the pill says it");
+    app.set_status("decoding...".into());
+    assert_eq!(app.get_plate_status(), "", "nor the open's");
+    assert!(find("Viewport::loupe-developing").is_some());
+    app.set_status("a move is still under way".into());
+    assert_eq!(words(), "a move is still under way");
+    clear("Viewport::loupe-developing");
+    // Develop keeps "developing..." on the status line.
+    app.set_cull_developed(false);
+    app.set_status("developing...".into());
+    assert_eq!(app.get_plate_status(), "developing...");
+}
+
+/// A frame read ahead as a neighbor holds the camera's picture. When it
+/// becomes a tile of Compare on Developed it is read again, since its
+/// developed picture may be kept already and then no develop ends to
+/// bring it.
+#[test]
+fn a_neighbor_that_becomes_a_tile_is_read_again() {
+    let app = window(6);
+    let (state, _worker) = state_for(&app, folder(6));
+    let mut st = state.borrow_mut();
+    st.current = Some(1);
+    st.culling.show_developed = true;
+    enter_cull(&mut st, &app, 2);
+    let tiles = developed_tiles(&st);
+    let neighbor = (0..st.cells.len())
+        .find(|c| !tiles.contains(c))
+        .expect("a frame beside the tiles");
+    let picture = || {
+        Arc::new(cull::Preview::new(
+            16,
+            12,
+            vec![0; 16 * 12 * 4],
+            (16, 12),
+            false,
+        ))
+    };
+    let row = cull::row_of_shown(&st.views.shown, neighbor).unwrap();
+    {
+        let cull = st.culling.cull.as_mut().unwrap();
+        cull.cache.insert(neighbor, picture());
+        cull.pair = None;
+        cull.anchor = row;
+    }
+    st.current = Some(neighbor);
+    st.culling.prefetch.record();
+    cull_refresh(&mut st);
+    assert!(developed_tiles(&st).contains(&neighbor), "a tile now");
+    let asked = st.culling.prefetch.asked();
+    assert!(
+        asked.iter().any(|w| w.file == neighbor && w.size > 0),
+        "read again: {asked:?}"
+    );
+}
+
+/// Compare of `count` on Developed in a window of its own, frame 1 open,
+/// with its tiles.
+fn compare_developed(count: usize) -> (App, Rc<Shared>, Rc<Worker>, Vec<usize>) {
+    let app = window(4);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 950.0));
+    let (state, worker) = state_for(&app, folder(4));
+    app.invoke_select(1);
+    let tiles = {
+        let mut st = state.borrow_mut();
+        st.culling.show_developed = true;
+        enter_cull(&mut st, &app, count);
+        developed_tiles(&st)
+    };
+    crate::testing::settle(&app);
+    (app, state, worker, tiles)
+}
+
+/// The camera's picture of a frame that became a tile between its read's
+/// last look and its landing is up, and the frame read again for its
+/// developed one; the camera's of a tile's own read is not.
+#[test]
+fn a_picture_read_before_its_frame_was_a_tile_is_read_again() {
+    let (app, state, _worker, tiles) = compare_developed(2);
+    let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+    for before_tile in [true, false] {
+        let loaded = {
+            let st = state.borrow();
+            st.culling.prefetch.record();
+            let mut p = cull::Preview::new(8, 6, vec![0; 192], (6000, 4000), false);
+            p.before_tile = before_tile;
+            cull::Loaded::Ok {
+                file: other,
+                frame: st.key_of(other).unwrap(),
+                size: 1024,
+                preview: Arc::new(p),
+            }
+        };
+        deliver_preview(&app, loaded);
+        let mut st = state.borrow_mut();
+        assert!(st.culling.cull.as_ref().unwrap().cache.get(other).is_some());
+        if !before_tile {
+            cull_refresh(&mut st);
+        }
+        let asked = st.culling.prefetch.asked();
+        assert_eq!(asked.iter().any(|w| w.file == other), before_tile);
+    }
+}
+
+/// The camera's picture of `cell`, as a read of its file brings it.
+fn camera_read(st: &State, cell: usize, before_tile: bool) -> cull::Loaded {
+    let mut p = cull::Preview::new(8, 6, vec![0; 192], (6000, 4000), false);
+    p.before_tile = before_tile;
+    cull::Loaded::Ok {
+        file: cell,
+        frame: st.key_of(cell).unwrap(),
+        size: 1024,
+        preview: Arc::new(p),
+    }
+}
+
+/// Whether `cell`'s file is on the list last asked for, at the view's size.
+fn wanted(st: &State, cell: usize) -> bool {
+    let asked = st.culling.prefetch.asked();
+    asked.iter().any(|w| w.file == cell && w.size > 0)
+}
+
+/// A filter that hides frames before Compare on Developed's tiles tells
+/// the worker of the rows they stood on, until the tiles stand on their
+/// new ones: the same frames, which the worker is told of again.
+#[test]
+fn a_filter_change_leaves_the_worker_with_the_tiles_on_screen() {
+    let app = window(10);
+    let (state, worker) = state_for(&app, folder(10));
+    crate::WORKER.with(|w| *w.borrow_mut() = Some(worker.clone()));
+    let mut st = state.borrow_mut();
+    st.current = Some(5);
+    st.culling.show_developed = true;
+    enter_cull(&mut st, &app, 2);
+    st.culling.cull.as_mut().unwrap().anchor = 5;
+    cull_refresh(&mut st);
+    assert_eq!(developed_tiles(&st), [5, 6]);
+    for c in [0, 1] {
+        st.sidecars[c].meta.flag = meta::Flag::Reject;
+    }
+    st.views.filter = filter::Filter::from_name("No rejects").expect("it parses");
+    rebuild_browser(&mut st, &app);
+    assert_eq!(st.views.shown, (2..10).collect::<Vec<_>>());
+    cull_select(&mut st, &app, 5);
+    let tiles = developed_tiles(&st);
+    assert!(tiles.contains(&5), "{tiles:?}");
+    for &t in &tiles {
+        let frame = st.key_of(t).unwrap();
+        assert!(worker.edited().tile_fresh(&frame).is_some(), "{t}");
+    }
+    crate::WORKER.with(|w| *w.borrow_mut() = None);
+}
+
+/// Reads that never find their frame a tile end: each develop's end has
+/// its tile read once, and the landings of all of them once more.
+#[test]
+fn a_tile_whose_develops_go_stale_is_not_read_without_end() {
+    let (app, state, worker, tiles) = compare_developed(2);
+    let tile = *tiles.iter().find(|&&t| t != 1).unwrap();
+    let mut reads = 0;
+    for _ in 0..3 {
+        let frame = state.borrow().key_of(tile).unwrap();
+        crate::edited::kept(&mut state.borrow_mut(), &worker, &frame);
+        while wanted(&state.borrow(), tile) {
+            reads += 1;
+            assert!(reads < 20, "read without end");
+            let loaded = camera_read(&state.borrow(), tile, true);
+            deliver_preview(&app, loaded);
+            cull_refresh(&mut state.borrow_mut());
+        }
+    }
+    assert_eq!(reads, 3 + 1);
+}
+
+/// A tile on the camera's picture whose develop ended with none kept
+/// stays on it while it is read again.
+#[test]
+fn a_stale_tile_keeps_its_picture_up_until_the_next_lands() {
+    let (app, state, worker, tiles) = compare_developed(2);
+    let tile = *tiles.iter().find(|&&t| t != 1).unwrap();
+    let loaded = camera_read(&state.borrow(), tile, false);
+    deliver_preview(&app, loaded);
+    let mut st = state.borrow_mut();
+    let frame = st.key_of(tile).unwrap();
+    crate::edited::kept(&mut st, &worker, &frame);
+    assert!(wanted(&st, tile), "read again");
+    let cull = st.culling.cull.as_ref().unwrap();
+    assert!(cull.cache.get(tile).is_some(), "not blank meanwhile");
+}
+
+/// A tile's second read fails (a share gone a moment): its picture stays
+/// and is no failure, and the next develop's end has it read as ever.
+#[test]
+fn a_tile_whose_second_read_fails_keeps_its_picture() {
+    let (app, state, worker, tiles) = compare_developed(2);
+    let tile = *tiles.iter().find(|&&t| t != 1).unwrap();
+    let loaded = camera_read(&state.borrow(), tile, true);
+    deliver_preview(&app, loaded);
+    assert!(wanted(&state.borrow(), tile), "read again");
+    let frame = state.borrow().key_of(tile).unwrap();
+    deliver_preview(
+        &app,
+        cull::Loaded::Failed {
+            file: tile,
+            frame: frame.clone(),
+            size: 1024,
+            message: "gone".into(),
+        },
+    );
+    let mut st = state.borrow_mut();
+    let cull = st.culling.cull.as_ref().unwrap();
+    assert!(cull.cache.get(tile).is_some() && !cull.failed.contains_key(&tile));
+    cull_refresh(&mut st);
+    assert!(!wanted(&st, tile), "let be");
+    crate::edited::kept(&mut st, &worker, &frame);
+    assert!(wanted(&st, tile), "its develop ended");
+}
+
+/// Another list's cells are not the tiles of the last one's.
+#[test]
+fn another_list_forgets_the_tiles_of_the_last() {
+    let (app, state, _worker, tiles) = compare_developed(2);
+    let tile = *tiles.iter().find(|&&t| t != 1).unwrap();
+    let loaded = camera_read(&state.borrow(), tile, true);
+    deliver_preview(&app, loaded);
+    let mut st = state.borrow_mut();
+    let cull = st.culling.cull.as_mut().unwrap();
+    assert!(!cull.edit_tiles.is_empty() && !cull.read_before_tile.is_empty());
+    cull.clear_failures();
+    assert!(cull.edit_tiles.is_empty() && cull.read_before_tile.is_empty());
+    assert!(cull.reread.is_empty());
 }
 
 /// Compare on Developed's tile of a frame never edited: the reducer
@@ -1253,7 +1718,7 @@ fn a_never_edited_tile_is_made_at_the_one_frame_view_s_edit() {
             st.sidecars[i] = crate::rows::from_disk_knowing(
                 &files[i],
                 st.window.sidecars(),
-                st.window.fresh(),
+                &st.window.fresh(),
                 crate::rows::Ask::NOTHING,
             )
             .sidecar;
@@ -1469,7 +1934,7 @@ fn a_new_list_forgets_the_full_asks_of_the_last() {
         .collect();
     let held = files
         .iter()
-        .map(|f| crate::rows::from_disk(f, None, Default::default()))
+        .map(|f| crate::rows::from_disk(f, None, &Default::default()))
         .collect();
     crate::panel::browser::open_loaded(&state, &app, &worker, files, held, true, 0);
     let mut st = state.borrow_mut();
@@ -1520,6 +1985,82 @@ fn a_versions_compare_at_one_to_one_holds_the_chosen_tile_alone_whole() {
     let st = state.borrow();
     let cull = st.culling.cull.as_ref().unwrap();
     assert!(cull.cache.full(1).is_some() && cull.cache.full(0).is_none());
+}
+
+/// In Compare versions zoomed in, the tiles that keep their edit
+/// pictures are the ones labeled as such.
+#[test]
+fn a_versions_tile_zoomed_on_its_edit_is_labeled() {
+    let mut cull = Cull::new("".into(), 1024);
+    let picture = |edited| {
+        let mut p = cull::Preview::new(8, 6, vec![0; 192], (8, 6), false);
+        p.edited = edited;
+        Arc::new(p)
+    };
+    cull.cache.insert(0, picture(true));
+    cull.cache.insert(1, picture(true));
+    cull.cache.insert(2, picture(false));
+    assert!(!cull.zoomed_on_edit(0, &[]), "before the first draw");
+    cull.magnified = Some(vec![0, 1, 2]);
+    assert!(cull.zoomed_on_edit(0, &[1]));
+    assert!(!cull.zoomed_on_edit(1, &[1]), "its camera JPEG is loaded");
+    assert!(!cull.zoomed_on_edit(2, &[1]), "the camera's picture");
+    cull.magnified = Some(Vec::new());
+    assert!(!cull.zoomed_on_edit(0, &[]), "at a fit");
+}
+
+/// The pill of each Compare tile zoomed in: in Compare versions the
+/// chosen tile names its camera JPEG and the others say they are on
+/// their edits, and in any other Compare no tile says so while its
+/// camera JPEG is on its way.
+#[test]
+fn the_tile_pill_says_which_tiles_stay_on_their_edits() {
+    let mut cull = Cull::new("".into(), 1024);
+    let picture = |edited| {
+        let mut p = cull::Preview::new(8, 6, vec![0; 192], (8, 6), false);
+        p.edited = edited;
+        Arc::new(p)
+    };
+    let raw = Path::new("a.nef");
+    let shown = [0, 1];
+    cull.compare = 2;
+    cull.edits = true;
+    cull.cache.insert(0, picture(true));
+    cull.cache.insert(1, picture(true));
+    cull.magnified = Some(vec![0, 1]);
+    // Compare on Developed: both tiles load their camera JPEG.
+    let whole = cull.whole(1, &shown);
+    assert_eq!(whole, [1, 0]);
+    assert_eq!(tile_pill(&cull, 0, raw, false, &whole), "");
+    assert_eq!(tile_pill(&cull, 1, raw, false, &whole), "");
+    // Compare versions: the chosen tile alone does.
+    cull.versions_of = Some(PathBuf::from("a.nef"));
+    cull.set = Some(vec![0, 1]);
+    let whole = cull.whole(1, &shown);
+    assert_eq!(whole, [1]);
+    assert_eq!(tile_pill(&cull, 0, raw, false, &whole), "Edit preview");
+    assert_eq!(tile_pill(&cull, 1, raw, false, &whole), "");
+    // A tile meant to show the camera's picture and still on an edit
+    // picture kept from Developed says what it is drawn from.
+    assert_eq!(tile_pill(&cull, 0, raw, true, &whole), "Edit preview");
+    // The other tile chosen: the label moves with it.
+    let whole = cull.whole(0, &shown);
+    assert_eq!(tile_pill(&cull, 0, raw, false, &whole), "");
+    assert_eq!(tile_pill(&cull, 1, raw, false, &whole), "Edit preview");
+    // A tile held at its fit is not labeled.
+    cull.magnified = Some(vec![0]);
+    let whole = cull.whole(0, &shown);
+    assert_eq!(tile_pill(&cull, 1, raw, false, &whole), "");
+    // On the camera's picture a tile names it, zoomed or not.
+    cull.cache.insert(1, picture(false));
+    cull.magnified = Some(vec![0, 1]);
+    let whole = cull.whole(0, &shown);
+    assert_eq!(
+        tile_pill(&cull, 1, raw, true, &whole),
+        "Small camera preview"
+    );
+    // No picture yet.
+    assert_eq!(tile_pill(&cull, 2, raw, false, &whole), "");
 }
 
 /// The frame's full-size copy held from 1:1 and no view-size one
@@ -5686,6 +6227,43 @@ fn move_on_advances_after_a_key_stops_at_the_end_and_undo_goes_back() {
     assert_eq!(crate::testing::toast(&app), "No label");
 }
 
+/// A frame the loupe is on before the index has its row says when it was
+/// taken once the pass reaches it, as it says its camera, with no step to
+/// another frame and back.
+#[test]
+fn the_time_fills_when_the_pass_reaches_the_frame_under_the_loupe() {
+    use greycard_library::fixture::{R6, write_frame};
+    let dir = crate::testing::scratch_dir("cull-late-time");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dunce::canonicalize(&dir).unwrap();
+    let file = dir.join("a.tif");
+    write_frame(&file, &R6, 1);
+    let db = dir.join("index").join("library.sqlite");
+    drop(greycard_library::Library::open(&db).unwrap());
+    let app = window(1);
+    let (state, _worker) = state_for(&app, vec![file]);
+    state.borrow_mut().views.index_reader =
+        Some(greycard_library::Library::open_read_only(&db).unwrap());
+    app.invoke_select(0);
+    enter_cull(&mut state.borrow_mut(), &app, 1);
+    cull_select(&mut state.borrow_mut(), &app, 0);
+    assert_eq!(app.get_shot_camera(), "", "not indexed yet");
+    assert_eq!(app.get_shot_time(), "");
+
+    let mut writer = greycard_library::Library::open(&db).unwrap();
+    writer.index_folder(&dir, &mut |_| {}).unwrap();
+    drop(writer);
+    crate::library::reread(&state, &app, false);
+    assert!(app.get_shot_camera().contains("EOS R6"), "the pass's");
+    assert_eq!(app.get_shot_time(), "2026-09-21 20:05:00");
+    assert_eq!(app.get_shot_when(), "Sep 21, 20:05");
+    // The window's callbacks hold the state, so the reader must
+    // be closed here or Windows keeps the folder locked.
+    state.borrow_mut().views.index_reader = None;
+    drop(state);
+    crate::testing::remove_dir_retry(&dir);
+}
+
 /// The camera and the exposure under the file's name follow the
 /// focus in culling, one compared frame to the next, from the
 /// index; a frame the index lacks reads empty.
@@ -5743,6 +6321,122 @@ fn the_shot_lines_follow_the_focus_in_culling() {
     assert!(app.get_shot_exposure().contains("ISO 6400"));
     // The window's callbacks hold the state, so the reader must
     // be closed here or Windows keeps the folder locked.
+    state.borrow_mut().views.index_reader = None;
+    drop(state);
+    crate::testing::remove_dir_retry(&dir);
+}
+
+/// How the camera was set, in words: only what the file says, a
+/// compensation only where one was set, a white balance by its light
+/// where one was named, and a flash only fired.
+#[test]
+fn how_the_camera_was_set_is_said_in_words() {
+    use greycard_core::raw::Taking;
+    let xt5 = Taking {
+        bias: Some(-4.0 / 3.0),
+        program: Some(3),
+        metering: Some(5),
+        flash: Some(0),
+        white_balance: Some(1),
+        light_source: Some(1),
+    };
+    assert_eq!(
+        taking_words(&xt5),
+        "Aperture priority \u{b7} Pattern metering \u{b7} -1.3 EV \u{b7} Daylight white balance"
+    );
+    let flash = Taking {
+        bias: Some(0.0),
+        program: Some(1),
+        flash: Some(9),
+        white_balance: Some(1),
+        light_source: Some(0),
+        ..Default::default()
+    };
+    assert_eq!(
+        taking_words(&flash),
+        "Manual exposure \u{b7} Manual white balance \u{b7} Flash fired"
+    );
+    let auto = Taking {
+        program: Some(77),
+        white_balance: Some(0),
+        light_source: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(taking_words(&auto), "Auto white balance");
+    let scene = Taking {
+        program: Some(8),
+        metering: Some(2),
+        ..Default::default()
+    };
+    assert_eq!(
+        taking_words(&scene),
+        "Landscape mode \u{b7} Center-weighted metering"
+    );
+    assert_eq!(taking_words(&Taking::default()), "");
+}
+
+/// The camera's style under the camera is the index's, without the
+/// maker, and the settings on top of it: in Develop, and following the focus in culling. A frame the
+/// index has no style for shows none, not the last one's, and a style
+/// the pass reads later fills in.
+#[test]
+fn the_camera_style_follows_the_frame() {
+    use greycard_library::fixture::{A7, R5, write_frame};
+    let dir = crate::testing::scratch_dir("cull-style");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dunce::canonicalize(&dir).unwrap();
+    let files: Vec<PathBuf> = ["a.tif", "b.tif"].iter().map(|n| dir.join(n)).collect();
+    write_frame(&files[0], &R5, 1);
+    write_frame(&files[1], &A7, 2);
+    let db = dir.join("index").join("library.sqlite");
+    let mut writer = greycard_library::Library::open(&db).unwrap();
+    writer.index_folder(&dir, &mut |_| {}).unwrap();
+    drop(writer);
+    let style = |name: &str, maker: &str, style: &str, settings: &str| {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute(
+                "UPDATE files SET maker = ?2, style = ?3, style_settings = NULLIF(?4, ''),
+                     program = 3, metering = 3 WHERE name = ?1",
+                [name, maker, style, settings],
+            )
+            .unwrap();
+    };
+    style(
+        "a.tif",
+        "Fujifilm",
+        "Fujifilm Classic Chrome",
+        "DR400, Color +2",
+    );
+    let app = window(files.len());
+    let (state, _worker) = state_for(&app, files);
+    state.borrow_mut().views.index_reader =
+        Some(greycard_library::Library::open_read_only(&db).unwrap());
+    app.invoke_select(0);
+    crate::library::refresh_ids(&mut state.borrow_mut());
+    assert!(state.borrow().culling.cull.is_none());
+    show_style(&state.borrow(), &app);
+    assert_eq!(app.get_shot_style(), "Classic Chrome", "in Develop");
+    assert_eq!(app.get_shot_settings(), "DR400, Color\u{a0}+2");
+    assert_eq!(
+        app.get_shot_taking(),
+        "Aperture priority \u{b7} Spot metering"
+    );
+
+    enter_cull(&mut state.borrow_mut(), &app, 1);
+    assert_eq!(app.get_shot_style(), "Classic Chrome", "in culling");
+    assert_eq!(app.get_shot_settings(), "DR400, Color\u{a0}+2");
+    assert_eq!(
+        app.get_shot_taking(),
+        "Aperture priority \u{b7} Spot metering"
+    );
+    cull_select(&mut state.borrow_mut(), &app, 1);
+    assert_eq!(app.get_shot_style(), "", "none read for this one");
+    assert_eq!(app.get_shot_settings(), "");
+    assert_eq!(app.get_shot_taking(), "");
+    style("b.tif", "Sony", "Sony Standard", "");
+    show_style(&state.borrow(), &app);
+    assert_eq!(app.get_shot_style(), "Standard");
     state.borrow_mut().views.index_reader = None;
     drop(state);
     crate::testing::remove_dir_retry(&dir);
@@ -7459,13 +8153,14 @@ fn a_timing_run_or_a_capture_opens_in_no_remembered_mode() {
         all.extend_from_slice(args);
         crate::Cli::try_parse_from(all).unwrap()
     };
-    let runs: [&[&str]; 9] = [
+    let runs: [&[&str]; 10] = [
         &["--snapshot", "a.png", "x"],
         &["--screenshot", "a.png", "x"],
         &["--time-sharpen", "3", "x"],
         &["--time-clarity", "3", "x"],
         &["--time-dehaze", "3", "x"],
         &["--time-texture", "3", "x"],
+        &["--time-drag", "exposure,clarity", "x"],
         &["--time-cull", "3", "x"],
         &["--time-select", "3", "x"],
         &["--time-scroll", "3", "x"],
@@ -8066,7 +8761,7 @@ fn a_point_read_late_in_cull_takes_an_untouched_key_zoom_there() {
 
 /// A head read that finds no point answers the press: the wait is
 /// dropped and the view stays about the middle. Leaving Cull drops
-/// a wait made in it, and a compare view never waits.
+/// a wait made in it, and Compare waits the same way.
 #[test]
 fn a_wait_in_cull_ends_with_its_answer_a_mode_switch_or_never_starts() {
     let not_a_raw: &[u8] = b"not a raw at all";
@@ -8118,17 +8813,857 @@ fn a_wait_in_cull_ends_with_its_answer_a_mode_switch_or_never_starts() {
         st.culling.cull = left;
     }
 
-    // A compare view never waits.
+    // Compare waits for the active frame's focus point.
     app.invoke_select(2);
     at_fit(2, false);
     state.borrow_mut().culling.cull.as_mut().unwrap().compare = 2;
     app.invoke_zoom_key(1.0);
-    assert!(pending().is_none());
+    assert!(pending().is_some());
     state.borrow_mut().culling.cull.as_mut().unwrap().compare = 1;
     // Let the reads started here land before the folder goes.
     read_landed(&state.borrow().path_of(1).clone());
+    read_landed(&state.borrow().path_of(2).clone());
     drop(state);
     crate::testing::remove_dir_retry(&dir);
+}
+
+/// In Compare, Space and Z zoom to the active frame's focus point on
+/// both Camera JPEG and Developed (when uncropped).
+#[test]
+fn in_compare_the_zoom_key_finds_the_open_frames_focus_point() {
+    let app = window(4);
+    let names = (0..4).map(|i| format!("/nowhere/focus-compare/P{i:04}.NEF").into());
+    let (state, _worker) = state_for(&app, names.collect());
+    let mut st = state.borrow_mut();
+    st.current = Some(1);
+    enter_cull(&mut st, &app, 2);
+    focus_frame(&mut st, 1, (6000, 4000), focused_at([0.7, 0.2, 0.1, 0.1]));
+    lay_out_current(&mut st, &app, 1, false);
+    let c = crate::panel::viewport::focus_target(&st, &app).unwrap();
+    assert!(near(c, (4500.0, 1000.0)), "the camera's picture: {c:?}");
+
+    // Developed preview: 2048 px copy of a 6000 px frame.
+    st.culling.show_developed = true;
+    cull_refresh(&mut st);
+    let mut edit = cull::Preview::new(8, 6, vec![0; 192], (2048, 1365), false);
+    edit.edited = true;
+    edit.frame = Some((6000, 4000));
+    let cull = st.culling.cull.as_mut().unwrap();
+    cull.cache.insert(1, Arc::new(edit));
+    st.develop.image_size = (0, 0);
+    lay_out_current(&mut st, &app, 1, false);
+    assert_eq!(st.develop.image_size, (6000, 4000));
+    let c = crate::panel::viewport::focus_target(&st, &app).unwrap();
+    assert!(near(c, (4500.0, 1000.0)), "the edit's picture: {c:?}");
+
+    let mut cropped = st.line(1).unwrap().current().clone();
+    cropped.geometry.crop = Some(greycard_edit::geometry::Crop {
+        x: 0.0,
+        y: 0.0,
+        w: 0.5,
+        h: 0.5,
+    });
+    st.line_mut(1).unwrap().record(cropped);
+    assert_eq!(crate::panel::viewport::focus_target(&st, &app), None);
+}
+
+/// Clicking an unselected tile in Compare selects it. Clicking the
+/// active tile's picture toggles click-to-zoom at that point.
+#[test]
+fn a_click_on_the_open_frame_in_compare_zooms_there_and_back() {
+    let app = window(4);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 950.0));
+    crate::testing::settle(&app);
+    let (state, _worker) = state_for(&app, folder(4));
+    app.invoke_select(1);
+    let (vw, vh) = (app.get_view_width() as u32, app.get_view_height() as u32);
+    let (open, other) = {
+        let mut st = state.borrow_mut();
+        enter_cull(&mut st, &app, 2);
+        for file in 0..4 {
+            focus_frame(&mut st, file, (6000, 4000), None);
+        }
+        lay_out_current(&mut st, &app, 1, false);
+        let rows = st.culling.cull.as_ref().unwrap().rows(&st.views.shown);
+        let rects = cull::tile_rects(vw, vh, rows.len());
+        let middle = |k: usize| {
+            let (x, y, w, h) = rects[k];
+            ((x + w / 2) as f32, (y + h / 2) as f32)
+        };
+        let k = rows.iter().position(|&r| st.views.shown[r] == 1).unwrap();
+        (middle(k), middle(1 - k))
+    };
+    app.set_click_zoom(2.0);
+    let scale = app.window().scale_factor();
+    let click = |(x, y): (f32, f32)| app.invoke_toggle_zoom(x / scale, y / scale);
+
+    // Upper-left of the active tile's picture.
+    click((open.0 - 40.0, open.1 - 20.0));
+    let (zoom, (cx, cy)) = view_of(&state);
+    assert_eq!(zoom, 2.0);
+    assert!(cx < 3000.0 && cy < 2000.0, "toward the click: {cx}, {cy}");
+    assert_eq!(state.borrow().current, Some(1));
+    click(open);
+    assert_eq!(view_of(&state).0, 0.0, "back to the fit");
+
+    // Clicking the other tile selects it without zooming.
+    click(other);
+    assert_ne!(state.borrow().current, Some(1));
+    assert_eq!(view_of(&state).0, 0.0);
+}
+
+/// Side by side on Developed, a tile zoomed in is the one that shows
+/// the camera's full picture. A tile held at its fit with Shift keeps
+/// its developed picture, and a view zoomed out past the fit asks for
+/// no full picture at all.
+#[test]
+fn only_the_tiles_zoomed_in_take_the_cameras_full_picture() {
+    let app = window(4);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 950.0));
+    let (state, _worker) = state_for(&app, folder(4));
+    let mut st = state.borrow_mut();
+    st.current = Some(1);
+    st.culling.show_developed = true;
+    enter_cull(&mut st, &app, 2);
+    let tiles = developed_tiles(&st);
+    let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+    for &t in &tiles {
+        let mut edit = cull::Preview::new(8, 6, vec![0; 192], (2048, 1365), false);
+        edit.edited = true;
+        edit.frame = Some((6000, 4000));
+        let cull = st.culling.cull.as_mut().unwrap();
+        cull.cache.insert(t, Arc::new(edit));
+    }
+    let plan = |st: &mut State, zoom: f32| {
+        st.develop.zoom = zoom;
+        let current = lay_out_current(st, &app, 1, false);
+        let rows = st.culling.cull.as_ref().unwrap().rows(&st.views.shown);
+        let rects = cull::tile_rects(1400, 900, rows.len().max(1));
+        plan_tiles(st, &app, 1, current, &rows, &rects, [0.0; 3]);
+        let cull = st.culling.cull.as_ref().unwrap();
+        let mut whole = cull.whole(1, &st.views.shown);
+        whole.sort_unstable();
+        whole
+    };
+    let mut both = tiles.clone();
+    both.sort_unstable();
+    assert_eq!(plan(&mut st, 1.0), both, "both zoomed to 1:1");
+    // The other tile let go with Shift at its fit.
+    st.culling
+        .cull
+        .as_mut()
+        .unwrap()
+        .held_views
+        .insert(other, (HeldZoom::Fit, (0.5, 0.5)));
+    assert_eq!(plan(&mut st, 1.0), vec![1], "the open frame alone");
+    st.culling.cull.as_mut().unwrap().held_views.clear();
+    // Zoomed out past the fit: smaller than the tile, no full picture.
+    assert_eq!(plan(&mut st, 0.02), Vec::<usize>::new(), "past the fit");
+    // A full copy that landed for a tile no longer zoomed in is let go.
+    let full = cull::Preview::new(16, 12, vec![0; 768], (6000, 4000), true);
+    let cull = st.culling.cull.as_mut().unwrap();
+    cull.cache.insert(1, Arc::new(full));
+    assert!(plan(&mut st, 0.02).is_empty());
+    assert!(st.culling.cull.as_ref().unwrap().cache.full(1).is_none());
+}
+
+/// A developed copy of `source` pixels for `file`, of a frame of `frame`
+/// when it says.
+fn developed_copy(st: &mut State, file: usize, source: (u32, u32), frame: Option<(u32, u32)>) {
+    let mut edit = cull::Preview::new(8, 6, vec![0; 192], source, false);
+    edit.edited = true;
+    edit.frame = frame;
+    let cull = st.culling.cull.as_mut().unwrap();
+    cull.cache.insert(file, Arc::new(edit));
+}
+
+/// The camera's full picture of `file`, of `source` pixels, landed.
+fn full_copy(st: &mut State, file: usize, source: (u32, u32)) {
+    let full = cull::Preview::new(16, 12, vec![0; 768], source, true);
+    let cull = st.culling.cull.as_mut().unwrap();
+    cull.cache.insert(file, Arc::new(full));
+}
+
+/// The view laid out and its tiles planned, as a draw does: the frames
+/// whose full pictures it wants, in order of number, and each tile's
+/// width on screen.
+fn drawn(st: &mut State, app: &App) -> (Vec<usize>, Vec<f32>) {
+    let view = (
+        app.get_view_width().max(1) as u32,
+        app.get_view_height().max(1) as u32,
+    );
+    let c = st.current.unwrap();
+    let current = lay_out_current(st, app, c, false);
+    let rows = st.culling.cull.as_ref().unwrap().rows(&st.views.shown);
+    let rects = cull::tile_rects(view.0, view.1, rows.len().max(1));
+    follow_view(st, app, c, current.map(|(_, full)| full), &rows, &rects);
+    let planned = plan_tiles(st, app, c, current, &rows, &rects, [0.0; 3]);
+    let widths = planned
+        .iter()
+        .flatten()
+        .map(|(view, _)| view.zoom * view.plane.0)
+        .collect();
+    let mut whole = st.culling.cull.as_ref().unwrap().whole(c, &st.views.shown);
+    whole.sort_unstable();
+    (whole, widths)
+}
+
+/// The view at `zoom`, chosen by the wheel on the open frame when
+/// `free`, else a level.
+fn zoomed(st: &mut State, zoom: f32, free: bool) {
+    st.develop.zoom = zoom;
+    st.develop.zoom_free = free;
+    st.develop.placed = st.current.and_then(|c| st.key_of(c));
+}
+
+/// The camera's full picture taking the place of a developed tile at a
+/// zoom leaves the view where it was. The developed copy is drawn as
+/// the frame it is of, so the zoom and the place are the same numbers
+/// on both. A copy that does not say its frame keeps its place, and 1:1
+/// stays 1:1, now of the camera's picture; a free zoom keeps its scale
+/// on screen.
+#[test]
+fn the_cameras_full_picture_takes_a_zoomed_tiles_place_without_a_jump() {
+    for frame in [Some((6000, 4000)), None] {
+        for (zoom, free) in [(1.0, false), (2.0, false), (0.7, true)] {
+            let said = format!("{frame:?} at {zoom}");
+            let (app, state, _worker, _) = compare_developed(2);
+            let mut st = state.borrow_mut();
+            developed_copy(&mut st, 1, (2048, 1365), frame);
+            drawn(&mut st, &app);
+            let (w, h) = st.develop.image_size;
+            assert_eq!((w, h), frame.unwrap_or((2048, 1365)));
+            zoomed(&mut st, zoom, free);
+            st.develop.center = (w as f32 * 0.25, h as f32 * 0.75);
+            drawn(&mut st, &app);
+            full_copy(&mut st, 1, (6000, 4000));
+            drawn(&mut st, &app);
+            assert_eq!(st.develop.image_size, (6000, 4000), "{said}");
+            let (cx, cy) = st.develop.center;
+            assert!(
+                (cx / 6000.0 - 0.25).abs() < 1e-3 && (cy / 4000.0 - 0.75).abs() < 1e-3,
+                "{said}: {cx} {cy}"
+            );
+            if free {
+                // The picture's size on screen: the zoom times its width.
+                let on_screen = st.develop.zoom * 6000.0;
+                assert!(
+                    (on_screen - w as f32 * zoom).abs() < 1.0,
+                    "{said}: {on_screen}"
+                );
+            } else {
+                assert_eq!(st.develop.zoom, zoom, "{said}: the level stays");
+            }
+        }
+    }
+}
+
+/// 1:1 on a crop of another shape is 1:1 of the camera's picture once
+/// that lands, and the tile that follows it keeps its size on screen.
+#[test]
+fn one_to_one_on_a_crop_stays_so_and_does_not_shrink_the_others() {
+    let (app, state, _worker, tiles) = compare_developed(2);
+    let mut st = state.borrow_mut();
+    let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+    developed_copy(&mut st, 1, (2048, 2048), None);
+    developed_copy(&mut st, other, (2048, 1365), Some((6000, 4000)));
+    drawn(&mut st, &app);
+    zoomed(&mut st, 1.0, false);
+    let k = tiles.iter().position(|&t| t == other).unwrap();
+    let before = drawn(&mut st, &app).1[k];
+    full_copy(&mut st, 1, (6000, 4000));
+    let after = drawn(&mut st, &app).1[k];
+    assert_eq!(st.develop.zoom, 1.0);
+    assert!((before - after).abs() < 1.0, "{before} then {after}");
+}
+
+/// A tile let go with Shift keeps its own zoom when the open frame's
+/// free zoom is taken into the pixels of the picture that lands.
+#[test]
+fn a_tile_let_go_keeps_its_zoom_as_the_open_ones_full_picture_lands() {
+    let (app, state, _worker, tiles) = compare_developed(2);
+    let mut st = state.borrow_mut();
+    let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+    developed_copy(&mut st, 1, (2048, 1365), None);
+    developed_copy(&mut st, other, (2048, 1365), Some((6000, 4000)));
+    drawn(&mut st, &app);
+    zoomed(&mut st, 0.9, true);
+    drawn(&mut st, &app);
+    let held = |st: &mut State| {
+        let cull = st.culling.cull.as_mut().unwrap();
+        let held = (HeldZoom::Free(1.3), (0.5, 0.5));
+        cull.held_views.entry(other).or_insert(held).0
+    };
+    held(&mut st);
+    drawn(&mut st, &app);
+    full_copy(&mut st, 1, (6000, 4000));
+    drawn(&mut st, &app);
+    assert!((st.develop.zoom - 0.9 * 2048.0 / 6000.0).abs() < 1e-3);
+    assert_eq!(held(&mut st), HeldZoom::Free(1.3));
+}
+
+/// The Loupe on a network share shows the small local preview first:
+/// 1:1 chosen on it is 1:1 of the camera's picture that follows, and a
+/// free zoom carried from the frame before keeps its number, or each
+/// frame stepped to would be smaller than the last.
+#[test]
+fn the_loupes_zoom_comes_through_a_smaller_local_preview() {
+    for (zoom, free) in [(1.0, false), (0.5, true)] {
+        let (app, state, _worker, _) = compare_developed(1);
+        let mut st = state.borrow_mut();
+        let small = cull::Preview::new(8, 6, vec![0; 192], (2048, 1365), false);
+        let camera = cull::Preview::new(8, 6, vec![0; 192], (6000, 4000), false);
+        let put = |st: &mut State, p: cull::Preview| {
+            let cull = st.culling.cull.as_mut().unwrap();
+            cull.cache.insert(1, Arc::new(p));
+        };
+        zoomed(&mut st, zoom, free);
+        if free {
+            st.develop.placed = None;
+        }
+        put(&mut st, small);
+        drawn(&mut st, &app);
+        put(&mut st, camera);
+        drawn(&mut st, &app);
+        assert_eq!(st.develop.image_size, (6000, 4000));
+        assert_eq!(st.develop.zoom, zoom, "free {free}");
+    }
+}
+
+/// The camera's picture landing while the view still glides to 1:1
+/// does not end the glide part way: it goes on from the same size on
+/// screen, and ends at 1:1.
+#[test]
+fn a_picture_landing_during_a_glide_leaves_it_ending_at_one_to_one() {
+    use crate::panel::viewport::{GLIDES, glide_step_at};
+    let (app, state, _worker, _) = compare_developed(2);
+    {
+        let mut st = state.borrow_mut();
+        developed_copy(&mut st, 1, (2048, 1365), None);
+        drawn(&mut st, &app);
+    }
+    GLIDES.with(|g| g.set(true));
+    app.invoke_zoom_to(1.0, 100.0, 100.0);
+    GLIDES.with(|g| g.set(false));
+    let mut st = state.borrow_mut();
+    let started = st.develop.zoom_glide.expect("gliding").started;
+    glide_step_at(&mut st, &app, started + crate::zoom::GLIDE / 2);
+    assert_eq!(drawn(&mut st, &app).0, vec![1], "asked for as it starts");
+    let before = st.develop.zoom * 2048.0;
+    full_copy(&mut st, 1, (6000, 4000));
+    assert_eq!(drawn(&mut st, &app).0, vec![1], "and kept");
+    let after = st.develop.zoom * 6000.0;
+    assert!((before - after).abs() < 1.0, "{before} then {after}");
+    let started = st.develop.zoom_glide.expect("still gliding").started;
+    glide_step_at(&mut st, &app, started + crate::zoom::GLIDE);
+    assert_eq!(st.develop.zoom, 1.0);
+}
+
+/// The frames zoomed in are the same whichever copy is up, so a full
+/// picture that lands is kept and not asked for again: a square crop of
+/// a wide frame just past its fit, and a camera whose full JPEG is
+/// smaller than the frame.
+#[test]
+fn a_full_picture_that_lands_is_kept_whatever_its_shape() {
+    for free in [true, false] {
+        for (copy, frame, full) in [
+            ((2048, 2048), None, (6000, 4000)),
+            ((2048, 1365), Some((6000, 4000)), (1620, 1080)),
+        ] {
+            for past in [1.05, 1.2, 1.45, 2.5] {
+                let said = format!("{copy:?} to {full:?} at {past} fits, free {free}");
+                let (app, state, _worker, _) = compare_developed(4);
+                let mut st = state.borrow_mut();
+                developed_copy(&mut st, 1, copy, frame);
+                drawn(&mut st, &app);
+                let (w, h) = st.develop.image_size;
+                let (vw, vh) = (app.get_view_width() as u32, app.get_view_height() as u32);
+                let (_, _, rw, rh) = cull::tile_rects(vw, vh, 4)[0];
+                let fit = (rw as f32 / w as f32).min(rh as f32 / h as f32);
+                zoomed(&mut st, fit * past, free);
+                assert!(drawn(&mut st, &app).0.contains(&1), "{said}: asked");
+                full_copy(&mut st, 1, full);
+                for _ in 0..3 {
+                    assert!(drawn(&mut st, &app).0.contains(&1), "{said}: wanted");
+                    let cull = st.culling.cull.as_ref().unwrap();
+                    assert!(cull.cache.full(1).is_some(), "{said}: kept");
+                }
+            }
+        }
+    }
+}
+
+/// Four up with only two frames shown draws two tiles side by side, not
+/// quarters: a portrait's wide crop wheeled in keeps the full picture
+/// that lands, at the zoom it was.
+#[test]
+fn four_up_with_two_frames_keeps_the_full_picture_that_lands() {
+    let app = window(2);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 950.0));
+    let (state, _worker) = state_for(&app, folder(2));
+    app.invoke_select(1);
+    {
+        let mut st = state.borrow_mut();
+        st.culling.show_developed = true;
+        enter_cull(&mut st, &app, 4);
+    }
+    crate::testing::settle(&app);
+    for clicks in 1..5 {
+        app.invoke_reset_view();
+        {
+            let mut st = state.borrow_mut();
+            assert_eq!(developed_tiles(&st).len(), 2);
+            drawn(&mut st, &app);
+            developed_copy(&mut st, 1, (2048, 1152), None);
+            drawn(&mut st, &app);
+        }
+        for _ in 0..clicks {
+            wheel(&app, 1.25);
+        }
+        let mut st = state.borrow_mut();
+        assert!(drawn(&mut st, &app).0.contains(&1), "{clicks}: asked");
+        full_copy(&mut st, 1, (4000, 6000));
+        for _ in 0..3 {
+            assert!(drawn(&mut st, &app).0.contains(&1), "{clicks}: wanted");
+            let cull = st.culling.cull.as_ref().unwrap();
+            assert!(cull.cache.full(1).is_some(), "{clicks}: kept");
+        }
+    }
+}
+
+/// A wheel's click over the middle of the view.
+fn wheel(app: &App, factor: f32) {
+    let scale = app.window().scale_factor();
+    app.invoke_zoom(
+        factor,
+        app.get_view_width() as f32 / 4.0 / scale,
+        app.get_view_height() as f32 / 2.0 / scale,
+    );
+}
+
+/// Each tile's height or width on screen over its room's, whichever is
+/// nearer it: 1 at the fit.
+fn filled(st: &mut State, app: &App) -> Vec<f32> {
+    let c = st.current.unwrap();
+    let current = lay_out_current(st, app, c, false);
+    let rows = st.culling.cull.as_ref().unwrap().rows(&st.views.shown);
+    let view = (app.get_view_width() as u32, app.get_view_height() as u32);
+    let rects = cull::tile_rects(view.0, view.1, rows.len());
+    follow_view(st, app, c, current.map(|(_, full)| full), &rows, &rects);
+    plan_tiles(st, app, c, current, &rows, &rects, [0.0; 3])
+        .iter()
+        .flatten()
+        .zip(&rects)
+        .map(|((view, size), rect)| {
+            // The copies are a few pixels, only nearly of their shape.
+            let w = view.zoom * view.plane.0;
+            let h = w * size.1 as f32 / size.0 as f32;
+            (w / rect.2 as f32).max(h / rect.3 as f32)
+        })
+        .collect()
+}
+
+fn near_fills(got: &[f32], want: &[f32], said: &str) {
+    assert_eq!(got.len(), want.len(), "{said}");
+    assert!(
+        got.iter()
+            .zip(want)
+            .all(|(a, b)| (a / b - 1.0).abs() < 0.01),
+        "{said}: {got:?} for {want:?}"
+    );
+}
+
+/// A crop beside an uncropped frame, whichever is open: the wheel zooms
+/// both by as much from their fits, both want their full pictures, and
+/// neither moves as either's lands, nor as the other is opened.
+#[test]
+fn a_wheel_zooms_a_crop_and_its_neighbor_alike() {
+    for open_is_crop in [false, true] {
+        for lands in [[true, false], [false, true]] {
+            let said = format!("crop open {open_is_crop}, {lands:?}");
+            let (app, state, _worker, tiles) = compare_developed(2);
+            let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+            let (crop, plain) = if open_is_crop { (1, other) } else { (other, 1) };
+            {
+                let mut st = state.borrow_mut();
+                developed_copy(&mut st, crop, (2048, 2048), None);
+                developed_copy(&mut st, plain, (2048, 1365), Some((6000, 4000)));
+                near_fills(&filled(&mut st, &app), &[1.0, 1.0], &said);
+            }
+            wheel(&app, 1.1);
+            {
+                let mut st = state.borrow_mut();
+                near_fills(&filled(&mut st, &app), &[1.1, 1.1], &said);
+                let mut both = tiles.clone();
+                both.sort_unstable();
+                assert_eq!(drawn(&mut st, &app).0, both, "{said}: both wanted");
+                // One lands, then the other.
+                for open in lands {
+                    let t = if open { 1 } else { other };
+                    full_copy(&mut st, t, (6000, 4000));
+                    near_fills(&filled(&mut st, &app), &[1.1, 1.1], &said);
+                    assert_eq!(drawn(&mut st, &app).0, both, "{said}: still wanted");
+                }
+            }
+            wheel(&app, 1.25);
+            let mut st = state.borrow_mut();
+            near_fills(&filled(&mut st, &app), &[1.375, 1.375], &said);
+        }
+    }
+}
+
+/// A crop wheeled in, then its neighbor opened before any full picture
+/// lands: nothing moves, then or as they land.
+#[test]
+fn opening_the_neighbor_of_a_wheeled_crop_moves_nothing() {
+    let (app, state, _worker, tiles) = compare_developed(2);
+    let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+    {
+        let mut st = state.borrow_mut();
+        developed_copy(&mut st, 1, (2048, 2048), None);
+        developed_copy(&mut st, other, (2048, 1365), Some((6000, 4000)));
+        filled(&mut st, &app);
+    }
+    wheel(&app, 1.25);
+    wheel(&app, 1.25);
+    let mut st = state.borrow_mut();
+    let before = filled(&mut st, &app);
+    near_fills(&before, &[1.5625, 1.5625], "wheeled");
+    st.current = Some(other);
+    near_fills(&filled(&mut st, &app), &before, "opened");
+    full_copy(&mut st, 1, (6000, 4000));
+    near_fills(&filled(&mut st, &app), &before, "the crop's landed");
+    full_copy(&mut st, other, (6000, 4000));
+    near_fills(&filled(&mut st, &app), &before, "the neighbor's landed");
+}
+
+/// A developed copy of a crop whose file says its frame is `whole`.
+fn crop_copy(st: &mut State, file: usize, source: (u32, u32), whole: (u32, u32)) {
+    let mut edit = cull::Preview::new(8, 6, vec![0; 192], source, false);
+    edit.edited = true;
+    edit.uncropped = Some(whole);
+    let cull = st.culling.cull.as_mut().unwrap();
+    cull.cache.insert(file, Arc::new(edit));
+}
+
+/// At a level the crop beside, or open, is as far in as the uncropped
+/// frame, before its full picture lands and after, and the neighbor
+/// opened moves nothing.
+#[test]
+fn a_level_under_one_to_one_keeps_the_tiles_alike() {
+    for (open_is_crop, count) in [(false, 2), (true, 2), (true, 4)] {
+        for level in UNDER.into_iter().chain([1.0]) {
+            let (app, state, _worker, tiles) = compare_developed(count);
+            wide(&app);
+            let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+            let (crop, plain) = if open_is_crop { (1, other) } else { (other, 1) };
+            {
+                let mut st = state.borrow_mut();
+                for &t in &tiles {
+                    developed_copy(&mut st, t, (2048, 1365), Some((6000, 4000)));
+                }
+                crop_copy(&mut st, crop, (2048, 2048), (6000, 4000));
+                filled(&mut st, &app);
+            }
+            app.invoke_zoom_to(level, 100.0, 100.0);
+            let mut st = state.borrow_mut();
+            let before = filled(&mut st, &app);
+            near_fills(&before, &vec![before[0]; count], "alike");
+            assert!(drawn(&mut st, &app).0.contains(&crop), "wanted");
+            full_copy(&mut st, crop, (6000, 4000));
+            near_fills(&filled(&mut st, &app), &before, "landed");
+            full_copy(&mut st, plain, (6000, 4000));
+            st.current = Some(other);
+            for _ in 0..2 {
+                near_fills(&filled(&mut st, &app), &before, "opened");
+                assert_eq!(st.develop.zoom, level);
+                let cull = st.culling.cull.as_ref().unwrap();
+                assert!(cull.cache.full(crop).is_some(), "kept");
+            }
+        }
+    }
+}
+
+/// A free zoom on a crop is the same zoom in a window of another size.
+#[test]
+fn a_free_zoom_on_a_crop_comes_through_a_resized_window() {
+    let (app, state, _worker, _) = compare_developed(2);
+    {
+        let mut st = state.borrow_mut();
+        crop_copy(&mut st, 1, (2048, 1024), (6000, 4000));
+        filled(&mut st, &app);
+    }
+    wheel(&app, 1.6);
+    let zoom = {
+        let mut st = state.borrow_mut();
+        filled(&mut st, &app);
+        st.develop.zoom
+    };
+    app.window()
+        .set_size(slint::LogicalSize::new(2200.0, 700.0));
+    crate::testing::settle(&app);
+    let mut st = state.borrow_mut();
+    filled(&mut st, &app);
+    assert_eq!(st.develop.zoom, zoom);
+}
+
+/// The window wide enough that a tile's fit of a 2048 px crop is over
+/// 25%.
+fn wide(app: &App) {
+    app.window()
+        .set_size(slint::LogicalSize::new(2200.0, 1300.0));
+    crate::testing::settle(app);
+    assert!(app.get_view_width() > 1400, "{}", app.get_view_width());
+}
+
+/// The levels of the zoom menu under 1:1.
+const UNDER: [f32; 4] = [0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0];
+
+/// At a level under 1:1 with both full pictures in, opening the crop
+/// beside moves nothing and lets no full picture go.
+#[test]
+fn opening_a_crop_at_a_level_under_one_to_one_moves_nothing() {
+    for level in UNDER {
+        let (app, state, _worker, tiles) = compare_developed(2);
+        wide(&app);
+        let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+        {
+            let mut st = state.borrow_mut();
+            developed_copy(&mut st, 1, (2048, 1365), Some((6000, 4000)));
+            developed_copy(&mut st, other, (2048, 2048), None);
+            filled(&mut st, &app);
+        }
+        app.invoke_zoom_to(level, 100.0, 100.0);
+        let mut st = state.borrow_mut();
+        filled(&mut st, &app);
+        full_copy(&mut st, 1, (6000, 4000));
+        full_copy(&mut st, other, (6000, 4000));
+        let before = filled(&mut st, &app);
+        st.current = Some(other);
+        for _ in 0..3 {
+            near_fills(&filled(&mut st, &app), &before, "opened");
+            assert_eq!(st.develop.zoom, level);
+            let cull = st.culling.cull.as_ref().unwrap();
+            assert!(tiles.iter().all(|&t| cull.cache.full(t).is_some()), "kept");
+        }
+    }
+}
+
+/// A level chosen on an open crop asks for its full picture and keeps
+/// it, though on the small copy the level is under its fit.
+#[test]
+fn a_level_on_an_open_crop_brings_its_full_picture() {
+    let (app, state, _worker, _) = compare_developed(2);
+    wide(&app);
+    {
+        let mut st = state.borrow_mut();
+        developed_copy(&mut st, 1, (2048, 2048), None);
+        filled(&mut st, &app);
+    }
+    app.invoke_zoom_to(0.25, 100.0, 100.0);
+    let mut st = state.borrow_mut();
+    assert!(drawn(&mut st, &app).0.contains(&1), "asked");
+    full_copy(&mut st, 1, (6000, 4000));
+    for _ in 0..3 {
+        assert!(drawn(&mut st, &app).0.contains(&1), "kept");
+    }
+    assert_eq!(
+        (st.develop.zoom, st.develop.image_size),
+        (0.25, (6000, 4000))
+    );
+}
+
+/// A level is the same pixel scale on a portrait beside a landscape,
+/// from the fit, from 1:1, and from a free zoom.
+#[test]
+fn a_level_is_one_pixel_scale_on_every_tile_from_anywhere() {
+    let (app, state, _worker, tiles) = compare_developed(2);
+    let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+    {
+        let mut st = state.borrow_mut();
+        developed_copy(&mut st, 1, (2048, 1365), Some((6000, 4000)));
+        developed_copy(&mut st, other, (1365, 2048), Some((4000, 6000)));
+        filled(&mut st, &app);
+    }
+    let k = tiles.iter().position(|&t| t == other).unwrap();
+    for level in UNDER.into_iter().chain([1.0, 2.0]) {
+        for from in 0..3 {
+            app.invoke_reset_view();
+            drawn(&mut state.borrow_mut(), &app);
+            match from {
+                1 => app.invoke_zoom_to(1.0, 100.0, 100.0),
+                2 => wheel(&app, 1.3),
+                _ => {}
+            }
+            drawn(&mut state.borrow_mut(), &app);
+            app.invoke_zoom_to(level, 100.0, 100.0);
+            let widths = drawn(&mut state.borrow_mut(), &app).1;
+            assert!(
+                (widths[k] / 4000.0 - level).abs() < 1e-3,
+                "{level}: {widths:?}"
+            );
+            assert!(
+                (widths[1 - k] / 6000.0 - level).abs() < 1e-3,
+                "{level}: {widths:?}"
+            );
+        }
+    }
+}
+
+/// With the actual pixels shown, the wheel's steps to whole zooms are
+/// whole on every tile, and a step under them is the free wheel's.
+#[test]
+fn the_wheels_whole_zooms_are_whole_on_every_tile() {
+    let (app, state, _worker, tiles) = compare_developed(2);
+    app.set_actual_pixels(true);
+    let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+    {
+        let mut st = state.borrow_mut();
+        developed_copy(&mut st, 1, (2048, 1365), Some((6000, 4000)));
+        developed_copy(&mut st, other, (1365, 2048), Some((4000, 6000)));
+        filled(&mut st, &app);
+    }
+    let k = tiles.iter().position(|&t| t == other).unwrap();
+    let mut whole = 0;
+    for _ in 0..22 {
+        wheel(&app, 1.25);
+        let widths = drawn(&mut state.borrow_mut(), &app).1;
+        let zoom = state.borrow().develop.zoom;
+        if zoom >= 2.0 {
+            whole += 1;
+            assert_eq!(zoom, zoom.round());
+            assert!(
+                (widths[k] / 4000.0 - zoom).abs() < 1e-3,
+                "{zoom}: {widths:?}"
+            );
+        }
+    }
+    assert!(whole > 2);
+    // Out again under them: free.
+    app.invoke_zoom_to(2.0, 100.0, 100.0);
+    wheel(&app, 0.8);
+    assert!(state.borrow().develop.zoom_free);
+}
+
+/// Frames of two sizes at 1:1 are both at 1:1, and a wheel's click out
+/// from there takes both by as much, no tile stepping aside from it.
+#[test]
+fn a_wheel_out_from_one_to_one_takes_every_tile_by_as_much() {
+    let (app, state, _worker, tiles) = compare_developed(2);
+    let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+    {
+        let mut st = state.borrow_mut();
+        developed_copy(&mut st, 1, (2048, 1365), Some((6000, 4000)));
+        developed_copy(&mut st, other, (1365, 2048), Some((5504, 8256)));
+        filled(&mut st, &app);
+    }
+    app.invoke_zoom_to(1.0, 100.0, 100.0);
+    let widths = drawn(&mut state.borrow_mut(), &app).1;
+    let of = |t: usize| tiles.iter().position(|&x| x == t).unwrap();
+    assert!((widths[of(1)] - 6000.0).abs() < 1.0, "{widths:?}");
+    assert!((widths[of(other)] - 5504.0).abs() < 1.0, "{widths:?}");
+    wheel(&app, 0.8);
+    let out = drawn(&mut state.borrow_mut(), &app).1;
+    for (a, b) in out.iter().zip(&widths) {
+        assert!((a / b - 0.8).abs() < 1e-3, "{out:?} from {widths:?}");
+    }
+}
+
+/// The glide to 1:1 starts with every tile at its own fit and ends with
+/// every tile at 1:1.
+#[test]
+fn a_glide_to_one_to_one_carries_each_tile_from_its_fit() {
+    use crate::panel::viewport::{GLIDES, glide_step_at};
+    let (app, state, _worker, tiles) = compare_developed(2);
+    let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+    {
+        let mut st = state.borrow_mut();
+        developed_copy(&mut st, 1, (2048, 1365), Some((6000, 4000)));
+        developed_copy(&mut st, other, (1365, 2048), Some((4000, 6000)));
+        filled(&mut st, &app);
+    }
+    GLIDES.with(|g| g.set(true));
+    app.invoke_zoom_to(1.0, 100.0, 100.0);
+    GLIDES.with(|g| g.set(false));
+    let mut st = state.borrow_mut();
+    near_fills(&filled(&mut st, &app), &[1.0, 1.0], "the start");
+    let started = st.develop.zoom_glide.unwrap().started;
+    glide_step_at(&mut st, &app, started + crate::zoom::GLIDE / 2);
+    let k = tiles.iter().position(|&t| t == other).unwrap();
+    let half = drawn(&mut st, &app).1[k];
+    assert!(half > 700.0 && half < 4000.0, "{half}");
+    // Just short of the end, just short of 1:1.
+    glide_step_at(&mut st, &app, started + crate::zoom::GLIDE * 99 / 100);
+    let near = drawn(&mut st, &app).1[k];
+    assert!((near / 4000.0 - 1.0).abs() < 0.05, "{near}");
+    glide_step_at(&mut st, &app, started + crate::zoom::GLIDE);
+    assert!((drawn(&mut st, &app).1[k] - 4000.0).abs() < 1.0);
+}
+
+/// Compare versions zoomed out below its fit asks for no full picture,
+/// since one that landed would be let go and asked for again.
+#[test]
+fn compare_versions_below_its_fit_wants_no_full_picture() {
+    let (app, state, _worker, tiles) = compare_developed(2);
+    let mut st = state.borrow_mut();
+    let path = st.path_of(1).clone();
+    let cull = st.culling.cull.as_mut().unwrap();
+    cull.versions_of = Some(path);
+    cull.set = Some(tiles.clone());
+    for &t in &tiles {
+        developed_copy(&mut st, t, (2048, 1365), Some((6000, 4000)));
+    }
+    zoomed(&mut st, 0.02, true);
+    assert_eq!(drawn(&mut st, &app).0, Vec::<usize>::new(), "below the fit");
+    zoomed(&mut st, 1.0, false);
+    assert_eq!(drawn(&mut st, &app).0, vec![1], "the open version at 1:1");
+}
+
+/// A touchpad's scroll over Compare at its fit moves nothing, also with
+/// a frame of another shape beside the open one; zoomed in it pans.
+#[test]
+fn a_scroll_at_the_fit_leaves_the_tiles_centered() {
+    let (app, state, _worker, tiles) = compare_developed(2);
+    let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+    for (own, beside) in [((4000, 6000), (6000, 4000)), ((6000, 4000), (4000, 6000))] {
+        {
+            let mut st = state.borrow_mut();
+            developed_copy(&mut st, 1, own, Some(own));
+            developed_copy(&mut st, other, beside, Some(beside));
+            st.develop.zoom = 0.0;
+            drawn(&mut st, &app);
+        }
+        let center = state.borrow().develop.center;
+        app.invoke_wheel_pan(40.0, 40.0);
+        let (x, y) = state.borrow().develop.center;
+        assert!(
+            (x - center.0).abs() < 0.1 && (y - center.1).abs() < 0.1,
+            "{own:?} at the fit: {x} {y}"
+        );
+        zoomed(&mut state.borrow_mut(), 1.0, false);
+        app.invoke_wheel_pan(40.0, 40.0);
+        assert_ne!(state.borrow().develop.center, center, "{own:?} at 1:1");
+    }
+}
+
+/// Every tile's read is one of a frame on screen, also at the fit where
+/// no tile wants its full picture, so none waits behind the work in the
+/// background.
+#[test]
+fn tiles_at_the_fit_are_read_as_frames_on_screen() {
+    let (app, state, _worker, tiles) = compare_developed(4);
+    let mut st = state.borrow_mut();
+    st.culling.prefetch.record();
+    assert_eq!(drawn(&mut st, &app).0, Vec::<usize>::new(), "at the fit");
+    cull_refresh(&mut st);
+    let asked = st.culling.prefetch.asked();
+    for t in tiles {
+        let want = asked.iter().find(|w| w.file == t).expect("the tile's");
+        assert!(want.on_screen(), "{t}");
+    }
 }
 
 /// The camera's cut: a frame the camera framed comes cut to its
@@ -8266,6 +9801,166 @@ fn an_unreject_that_will_not_save_is_noted() {
         .unwrap()
         .expect("written");
     assert_eq!(back.meta.flag, meta::Flag::None);
+    drop(st);
+    crate::testing::remove_scratch(state, &dir);
+}
+
+/// A reject standing in from its index row, its XMP written by another
+/// program since the `.gcd` was: the flag comes off, and the rating and
+/// keyword that program gave stay in the XMP and reach the `.gcd`.
+#[test]
+fn an_unreject_from_a_row_keeps_what_another_program_wrote_in_the_xmp() {
+    let dir = crate::testing::scratch_dir("unreject-newer-xmp");
+    let raw = dir.join("a.tif");
+    greycard_library::fixture::write_frame(&raw, &greycard_library::fixture::R5, 1);
+    let mut ours = Sidecar::default();
+    ours.meta.rating = 1;
+    ours.meta.flag = meta::Flag::Reject;
+    ours.xmp = xmp::save(&raw, &ours.meta, None).unwrap();
+    ours.save_unchecked(&raw, greycard_edit::Placement::Beside)
+        .unwrap();
+    // The other program's: a rating and a keyword, and the flag as we
+    // left it.
+    let mut theirs = ours.meta.clone();
+    theirs.rating = 4;
+    theirs.set_keywords(vec!["harbor".into()]);
+    xmp::save(&raw, &theirs, None).unwrap();
+    let packet = xmp::path_of(&raw).expect("the XMP");
+
+    let mut lib = greycard_library::Library::open_in_memory().unwrap();
+    lib.index_folder(&dir, &mut |_| {}).unwrap();
+    let row = lib
+        .rows_of_with(std::slice::from_ref(&raw), &mut |p| p.to_path_buf())
+        .unwrap()
+        .remove(0)
+        .unwrap();
+    assert_eq!((row.meta.rating, row.meta.flag), (4, meta::Flag::Reject));
+
+    let app = window(1);
+    let (state, _worker) = state_for(&app, vec![raw.clone()]);
+    let mut st = state.borrow_mut();
+    st.window.write_sidecars = true;
+    st.window.xmp_sidecars = true;
+    let held = crate::rows::from_row(&raw, &row, true, &Default::default());
+    st.sidecars[0] = held.sidecar;
+    st.from_row[0] = held.from_row;
+    assert!(!crate::sidecars::file_writable(&st, 0), "standing in");
+    unreject(&mut st, 0);
+
+    let said = xmp::read(&std::fs::read_to_string(&packet).unwrap()).unwrap();
+    assert_eq!((said.meta.rating, said.meta.flag), (4, meta::Flag::None));
+    assert_eq!(said.meta.keywords, ["harbor"]);
+    let mut back = Sidecar::load_as_file(&raw).unwrap().expect("the .gcd");
+    assert_eq!((back.meta.rating, back.meta.flag), (4, meta::Flag::None));
+    assert_eq!(back.meta.keywords, ["harbor"]);
+    // The mark is of the XMP as written, so nothing is left to take.
+    let mark = back.xmp.clone();
+    assert!(mark.is_some());
+    assert!(!xmp::adopt(&raw, &mut back, || None).moved());
+    assert_eq!(back.xmp, mark);
+    drop(st);
+    crate::testing::remove_scratch(state, &dir);
+}
+
+/// The same for a frame whose sidecar the window holds, its XMP written
+/// by another program since the window read it: the flag comes off, and
+/// what that program gave stays and is the window's. Culling's undo of a
+/// mark made before does not put the old rating back.
+#[test]
+fn an_unreject_keeps_what_another_program_wrote_in_the_xmp_since() {
+    let dir = crate::testing::scratch_dir("unreject-held-xmp");
+    let raw = dir.join("a.tif");
+    greycard_library::fixture::write_frame(&raw, &greycard_library::fixture::R5, 1);
+    let app = window(1);
+    let (state, _worker) = state_for(&app, vec![raw.clone()]);
+    {
+        let mut st = state.borrow_mut();
+        st.window.write_sidecars = true;
+        st.window.xmp_sidecars = true;
+    }
+    app.invoke_select(0);
+    app.invoke_meta_key("1".into());
+    app.invoke_meta_key("x".into());
+    let mut st = state.borrow_mut();
+    assert_eq!(st.sidecars[0].meta.rating, 1);
+    assert_eq!(st.sidecars[0].meta.flag, meta::Flag::Reject);
+    let packet = xmp::path_of(&raw).expect("the XMP");
+    let mut theirs = st.sidecars[0].meta.clone();
+    theirs.rating = 4;
+    theirs.set_keywords(vec!["harbor".into()]);
+    xmp::save(&raw, &theirs, None).unwrap();
+
+    assert!(crate::sidecars::file_writable(&st, 0), "held");
+    unreject(&mut st, 0);
+    let mut want = theirs;
+    want.flag = meta::Flag::None;
+    let said = |p: &Path| {
+        xmp::read(&std::fs::read_to_string(p).unwrap())
+            .unwrap()
+            .meta
+    };
+    assert_eq!(said(&packet), want);
+    assert_eq!(st.sidecars[0].meta, want);
+    let back = Sidecar::load_as_file(&raw).unwrap().expect("the .gcd");
+    assert_eq!(back.meta, want);
+    drop(st);
+    app.invoke_undo();
+    app.invoke_undo();
+    assert_eq!(state.borrow().sidecars[0].meta, want);
+    assert_eq!(said(&packet), want);
+    crate::testing::remove_scratch(state, &dir);
+}
+
+/// A reject only another program's XMP says, the `.gcd` beside it
+/// silent: the flag comes off a frame standing in from its row, and
+/// the XMP's -1 with it.
+#[test]
+fn an_unreject_from_a_row_takes_off_a_reject_only_the_xmp_says() {
+    let dir = crate::testing::scratch_dir("unreject-xmp-only");
+    let raw = dir.join("a.tif");
+    greycard_library::fixture::write_frame(&raw, &greycard_library::fixture::R5, 1);
+    let mut ours = Sidecar::default();
+    ours.meta.set_title("Low tide");
+    ours.save_unchecked(&raw, greycard_edit::Placement::Beside)
+        .unwrap();
+    let packet = raw.with_extension("xmp");
+    std::fs::write(
+        &packet,
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="-1"/>
+ </rdf:RDF>
+</x:xmpmeta>
+"#,
+    )
+    .unwrap();
+
+    let mut lib = greycard_library::Library::open_in_memory().unwrap();
+    lib.index_folder(&dir, &mut |_| {}).unwrap();
+    let row = lib
+        .rows_of_with(std::slice::from_ref(&raw), &mut |p| p.to_path_buf())
+        .unwrap()
+        .remove(0)
+        .unwrap();
+    assert_eq!(row.meta.flag, meta::Flag::Reject);
+
+    let app = window(1);
+    let (state, _worker) = state_for(&app, vec![raw.clone()]);
+    let mut st = state.borrow_mut();
+    st.window.write_sidecars = true;
+    st.window.xmp_sidecars = true;
+    let held = crate::rows::from_row(&raw, &row, true, &Default::default());
+    st.sidecars[0] = held.sidecar;
+    st.from_row[0] = held.from_row;
+    assert!(!crate::sidecars::file_writable(&st, 0), "standing in");
+    unreject(&mut st, 0);
+
+    let text = std::fs::read_to_string(&packet).unwrap();
+    assert!(!text.contains("-1"), "{text}");
+    assert_eq!(xmp::read(&text).unwrap().meta.flag, meta::Flag::None);
+    let back = Sidecar::load_as_file(&raw).unwrap().expect("the .gcd");
+    assert_eq!(back.meta.flag, meta::Flag::None);
+    assert_eq!(back.meta.title, "Low tide");
     drop(st);
     crate::testing::remove_scratch(state, &dir);
 }
@@ -8832,6 +10527,67 @@ fn click_left(app: &App) {
     app.invoke_toggle_zoom(w / scale / 4.0, h / scale / 2.0);
 }
 
+/// A right-click at a fraction of the view, and the frame the menu it
+/// opens is about.
+fn right_click_view(app: &App, state: &Rc<Shared>, (fx, fy): (f32, f32)) -> Option<usize> {
+    let scale = app.window().scale_factor();
+    let view = i_slint_backend_testing::ElementHandle::find_by_element_type_name(app, "Viewport")
+        .next()
+        .expect("the view");
+    let from = view.absolute_position();
+    let position = slint::LogicalPosition::new(
+        from.x + app.get_view_width() as f32 / scale * fx,
+        from.y + app.get_view_height() as f32 / scale * fy,
+    );
+    let button = slint::platform::PointerEventButton::Right;
+    for event in [
+        slint::platform::WindowEvent::PointerPressed { position, button },
+        slint::platform::WindowEvent::PointerReleased { position, button },
+    ] {
+        app.window().dispatch_event(event);
+    }
+    assert!(app.get_menu_up(), "the menu is up");
+    state.borrow().views.menu_file
+}
+
+/// A right-click in Compare is about the frame under the pointer: the
+/// pinned one opens as a click opens it, with the tiles where they
+/// were, and its menu is its own.
+#[test]
+fn a_right_click_in_compare_is_about_the_frame_under_it() {
+    for (at, frame) in [((0.25, 0.5), 1), ((0.75, 0.5), 2)] {
+        let (app, state, _worker) = culling_on(6, 1, 1);
+        press(&app, "c");
+        assert_eq!(tiles_and_open(&state), (vec![1, 2], Some(2)));
+        assert_eq!(right_click_view(&app, &state, at), Some(frame));
+        assert_eq!(tiles_and_open(&state), (vec![1, 2], Some(frame)));
+        let name = file_name(state.borrow().path_at(frame).expect("its path"));
+        assert_eq!(app.get_menu_file(), name.as_str());
+    }
+}
+
+/// On one of the frames chosen, a right-click keeps the set and the
+/// open frame, as in the filmstrip, and the menu's own frame is the one
+/// under the pointer.
+#[test]
+fn a_right_click_in_compare_on_a_chosen_frame_keeps_the_set() {
+    let (app, state, _worker) = culling_on(6, 1, 1);
+    press(&app, "c");
+    state.borrow_mut().views.picked = vec![1, 2];
+    assert_eq!(right_click_view(&app, &state, (0.25, 0.5)), Some(1));
+    assert_eq!(tiles_and_open(&state), (vec![1, 2], Some(2)));
+    assert_eq!(app.get_menu_count(), 2);
+}
+
+/// With one picture up the menu is the open frame's, wherever in the
+/// view the click is.
+#[test]
+fn a_right_click_in_the_loupe_is_about_the_open_frame() {
+    let (app, state, _worker) = culling_on(6, 1, 1);
+    assert_eq!(right_click_view(&app, &state, (0.25, 0.5)), Some(1));
+    assert_eq!(state.borrow().current, Some(1));
+}
+
 fn filter_to(app: &App, state: &Rc<Shared>, name: &str) {
     state.borrow_mut().views.filter = filter::Filter::from_name(name).expect("it parses");
     refilter(state, app, true);
@@ -9172,10 +10928,10 @@ fn a_kept_frame_follows_the_list() {
 }
 
 /// The word is on the kept frame's tile and no other, the rule round
-/// the open one's, and the status line names the kept frame. Skipped
+/// the open one's. Skipped
 /// without a GPU.
 #[test]
-fn the_kept_frame_wears_its_word_and_the_status_names_it() {
+fn the_kept_frame_wears_its_word() {
     let Some(kept) = Kept::new("kept-word", 4) else {
         return;
     };
@@ -9199,16 +10955,10 @@ fn the_kept_frame_wears_its_word_and_the_status_names_it() {
             ("IMG_0002.CR3".to_string(), false, true)
         ]
     );
-    assert!(
-        app.get_status()
-            .ends_with("IMG_0000.CR3 pinned on the left"),
-        "{}",
-        app.get_status()
-    );
+    assert_eq!(app.get_status(), "", "the tile's word is enough");
     app.invoke_keep_asked();
     kept.redraw();
     assert!(tiles().iter().all(|(_, k, _)| !k));
-    assert!(!app.get_status().contains("kept"), "{}", app.get_status());
 }
 
 /// VIEW's Picture choice moves nothing under the panel's head: the
@@ -9778,6 +11528,27 @@ fn compare_on_developed_draws_the_edits_and_goes_back_to_the_developed_loupe() {
     assert!(!app.get_compare_developed());
 }
 
+/// Back from Develop to Compare on Developed shows its two frames.
+#[test]
+fn back_from_develop_opens_compare_on_developed_again() {
+    let (app, state, _worker) = modes_window();
+    crate::panel::visited::placed(&mut state.borrow_mut(), "/photos");
+    crate::testing::open_loupe(&app);
+    pick_picture(&app, "developed");
+    press(&app, "c");
+    crate::testing::settle(&app);
+    assert_eq!(app.get_screen(), "library/compare");
+    app.invoke_workspace_asked("develop".into());
+    crate::testing::settle(&app);
+    assert_eq!(app.get_screen(), "develop/");
+    app.invoke_visit(true);
+    crate::testing::settle(&app);
+    assert_eq!(app.get_screen(), "library/compare");
+    assert_eq!(seen(&app, &state), Seen::CullCamera);
+    assert_eq!(tiles_and_open(&state).0.len(), 2);
+    assert!(app.get_compare_developed());
+}
+
 /// VIEW's Picture row says which picture the Loupe shows, and the
 /// other option shows the other one.
 #[test]
@@ -9912,6 +11683,132 @@ fn pin_in_developed_loupe_opens_compare_on_developed() {
     assert_eq!(picture_lit(&app), "developed");
 }
 
+/// Leaving Compare for Develop (via D or Return), navigating to another
+/// frame, and returning to Library under "Last view" restores Compare
+/// with the view selector and tile count in sync, in both Camera JPEG
+/// and Developed modes.
+#[test]
+fn compare_left_for_develop_comes_back_as_compare() {
+    for (picture, use_return) in [("camera", false), ("developed", false), ("developed", true)] {
+        let (app, state, _worker) = modes_window();
+        crate::testing::open_loupe(&app);
+        pick_picture(&app, picture);
+        press(&app, "c");
+        crate::testing::settle(&app);
+        assert_eq!(app.get_library_view(), "compare", "{picture}");
+        if use_return {
+            press(&app, Key::Return);
+        } else {
+            press(&app, "d");
+        }
+        crate::testing::settle(&app);
+        assert_eq!(app.get_workspace(), "develop", "{picture}/{use_return}");
+        assert_eq!(
+            app.get_compare(),
+            1,
+            "{picture}/{use_return}: one frame in Develop"
+        );
+        press(&app, "right");
+        crate::testing::settle(&app);
+        crate::testing::press_ctrl(&app, "1");
+        crate::testing::settle(&app);
+        assert_eq!(app.get_library_view(), "compare", "{picture}/{use_return}");
+        assert_eq!(app.get_compare(), 2, "{picture}/{use_return}");
+        let tiles = state
+            .borrow()
+            .culling
+            .cull
+            .as_ref()
+            .map_or(0, |c| c.compare);
+        assert_eq!(tiles, 2, "{picture}/{use_return}: the view is Compare too");
+        assert_eq!(app.get_compare_developed(), picture == "developed");
+    }
+}
+
+/// A failed reduced develop pushes an error toast only for a visible
+/// Compare tile, not off-screen or aside frames. A full develop failure
+/// in Library Loupe on Developed pushes a toast and sets the warning
+/// badge.
+#[test]
+fn develop_failure_toasts_visible_compare_tile_and_developed_loupe() {
+    let app = window(6);
+    let (state, _worker) = state_for(&app, folder(6));
+    {
+        let mut st = state.borrow_mut();
+        st.current = Some(1);
+        st.culling.show_developed = true;
+        enter_cull(&mut st, &app, 2);
+    }
+    let (visible, offscreen, visible_name) = {
+        let st = state.borrow();
+        let tiles = developed_tiles(&st);
+        let vis = tiles[0];
+        let off = (0..st.cells.len()).find(|c| !tiles.contains(c)).unwrap();
+        let name = crate::panel::browser::file_name(st.path_of(vis));
+        (st.key_of(vis).unwrap(), st.key_of(off).unwrap(), name)
+    };
+    // Off-screen failure: no toast.
+    crate::panel::deliver::deliver(
+        &app,
+        greycard_engine::worker::Outcome::EditedFailed {
+            frame: offscreen,
+            error: Some("unsupported raw".into()),
+        },
+    );
+    assert!(state.borrow().window.toasts.texts().is_empty());
+    // Visible tile left aside (error: None): no toast.
+    crate::panel::deliver::deliver(
+        &app,
+        greycard_engine::worker::Outcome::EditedFailed {
+            frame: visible.clone(),
+            error: None,
+        },
+    );
+    assert!(state.borrow().window.toasts.texts().is_empty());
+    // Visible tile error: toast names the file.
+    crate::panel::deliver::deliver(
+        &app,
+        greycard_engine::worker::Outcome::EditedFailed {
+            frame: visible,
+            error: Some("unsupported raw".into()),
+        },
+    );
+    assert_eq!(
+        state.borrow().window.toasts.texts(),
+        [format!("{visible_name}: could not render the edit")]
+    );
+    assert!(!app.get_edit_unmade());
+    // Developed Loupe failure: toast names the current file.
+    let (generation, loupe_name) = {
+        let mut st = state.borrow_mut();
+        st.culling.cull = None;
+        st.culling.developed = Some("edit".into());
+        st.current = Some(2);
+        let name = crate::panel::browser::file_name(st.path_of(2));
+        (st.develop.generation, name)
+    };
+    crate::panel::deliver::deliver(
+        &app,
+        greycard_engine::worker::Outcome::Failed {
+            generation,
+            message: "decode error".into(),
+        },
+    );
+    assert!(
+        state
+            .borrow()
+            .window
+            .toasts
+            .texts()
+            .iter()
+            .any(|t| t == &format!("{loupe_name}: could not render the edit"))
+    );
+    assert!(
+        app.get_edit_unmade(),
+        "the picture carries the warning mark"
+    );
+}
+
 #[test]
 fn lightbox_return_and_double_click_leave_lightbox_cleanly() {
     let (app, _state, _worker) = modes_window();
@@ -9976,7 +11873,7 @@ fn shift_lets_the_open_tile_move_alone() {
             .unwrap()
             .held_views
             .get(&other)
-            .copied()
+            .map(|&(zoom, at)| (zoom.zoom(0.5), at))
     };
     {
         let mut st = state.borrow_mut();
@@ -10013,7 +11910,7 @@ fn shift_lets_the_open_tile_move_alone() {
             .unwrap()
             .held_views
             .get(&open)
-            .copied();
+            .map(|&(zoom, at)| (zoom.zoom(0.5), at));
         assert_eq!(left, Some((2.0, (0.6, 0.6))));
     }
     // A fit joins them.
@@ -10083,7 +11980,7 @@ fn shift_held_views_survive_undecoded_frame_and_clamp() {
             .held_views
             .get(&other)
             .copied(),
-        Some((1.0, (0.5, 0.5)))
+        Some((HeldZoom::Level(1.0), (0.5, 0.5)))
     );
     // Releasing Shift and panning/zooming far clamps held tile values.
     app.set_shift_held(false);
@@ -10108,7 +12005,7 @@ fn shift_held_views_survive_undecoded_frame_and_clamp() {
         .unwrap()
         .held_views
         .get(&other)
-        .copied()
+        .map(|&(zoom, at)| (zoom.zoom(0.5), at))
         .expect("held view kept");
     assert!((0.02..=16.0).contains(&z), "zoom clamped: {z}");
     assert!(
@@ -10151,7 +12048,7 @@ fn shift_held_views_survive_undecoded_frame_and_clamp() {
             .held_views
             .get(&other)
             .map(|&(z, _)| z),
-        Some(0.0)
+        Some(HeldZoom::Fit)
     );
     app.set_shift_held(false);
     state.borrow_mut().develop.zoom = 2.0;
@@ -10172,7 +12069,7 @@ fn shift_held_views_survive_undecoded_frame_and_clamp() {
             .unwrap()
             .held_views
             .get(&other)
-            .map(|&(z, _)| z),
+            .map(|&(z, _)| z.zoom(0.5)),
         Some(1.0),
         "held tile zoomed 2x from its 0.5 fit zoom"
     );
@@ -10249,4 +12146,694 @@ fn opening_another_tile_keeps_the_shared_view() {
     let st = state.borrow();
     assert_eq!((st.develop.zoom, st.develop.center), (2.0, (600.0, 300.0)));
     assert!(st.culling.cull.as_ref().unwrap().held_views.is_empty());
+}
+
+/// A tile let go with Shift and zoomed in keeps its full picture while
+/// the open one is at its fit, and is asked for it there.
+#[test]
+fn a_tile_let_go_zoomed_in_keeps_its_full_picture_beside_one_at_the_fit() {
+    let (app, state, _worker, tiles) = compare_developed(2);
+    let mut st = state.borrow_mut();
+    let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+    for &t in &tiles {
+        developed_copy(&mut st, t, (2048, 1365), Some((6000, 4000)));
+    }
+    drawn(&mut st, &app);
+    let cull = st.culling.cull.as_mut().unwrap();
+    cull.held_views
+        .insert(other, (HeldZoom::Level(1.0), (0.5, 0.5)));
+    assert!(any_zoomed(&st));
+    drawn(&mut st, &app);
+    assert_eq!(drawn(&mut st, &app).0, vec![other], "asked for");
+    full_copy(&mut st, other, (6000, 4000));
+    for _ in 0..2 {
+        drawn(&mut st, &app);
+        let cull = st.culling.cull.as_ref().unwrap();
+        assert!(cull.cache.full(other).is_some(), "kept at the fit beside");
+    }
+    // At its own fit too, nothing is zoomed in and the full copy goes.
+    let cull = st.culling.cull.as_mut().unwrap();
+    cull.held_views.insert(other, (HeldZoom::Fit, (0.5, 0.5)));
+    assert!(!any_zoomed(&st));
+    drawn(&mut st, &app);
+    assert!(
+        st.culling
+            .cull
+            .as_ref()
+            .unwrap()
+            .cache
+            .full(other)
+            .is_none()
+    );
+}
+
+/// A tile let go with Shift at a free zoom is as large on screen when
+/// its full picture lands, of another size than the copy it was let go
+/// on, and keeps it.
+#[test]
+fn a_tile_let_go_at_a_free_zoom_is_as_large_when_its_full_picture_lands() {
+    let (app, state, _worker, tiles) = compare_developed(2);
+    let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+    let at = tiles.iter().position(|&t| t == other).unwrap();
+    {
+        let mut st = state.borrow_mut();
+        developed_copy(&mut st, 1, (2048, 1365), Some((6000, 4000)));
+        // A small crop, which does not say its frame's size.
+        developed_copy(&mut st, other, (1000, 1000), None);
+        drawn(&mut st, &app);
+    }
+    wheel(&app, 1.6);
+    let mut st = state.borrow_mut();
+    drawn(&mut st, &app);
+    let before = drawn(&mut st, &app).1[at];
+    // The open one moved alone: the other is let go on its small copy,
+    // and its full picture lands after.
+    app.set_shift_held(true);
+    st.develop.center.0 += 10.0;
+    assert!(drawn(&mut st, &app).0.contains(&other), "asked for");
+    full_copy(&mut st, other, (6000, 4000));
+    for _ in 0..2 {
+        let width = drawn(&mut st, &app).1[at];
+        assert!((width / before - 1.0).abs() < 0.01, "{width} of {before}");
+        let cull = st.culling.cull.as_ref().unwrap();
+        assert!(cull.cache.full(other).is_some(), "the full copy kept");
+    }
+    let held = st.culling.cull.as_ref().unwrap().held_views[&other].0;
+    assert!(
+        matches!(held, HeldZoom::Free(fill) if fill > 1.0),
+        "{held:?}"
+    );
+    app.set_shift_held(false);
+}
+
+/// A window of another size, or a panel shown or hidden, leaves the
+/// tiles at a free zoom as large on screen, a neighbor of another shape
+/// than the open one too.
+#[test]
+fn a_free_zoom_keeps_every_tile_as_large_in_a_resized_window() {
+    let (app, state, _worker, tiles) = compare_developed(2);
+    let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+    {
+        let mut st = state.borrow_mut();
+        developed_copy(&mut st, 1, (2048, 1365), Some((6000, 4000)));
+        developed_copy(&mut st, other, (1365, 2048), Some((4000, 6000)));
+        drawn(&mut st, &app);
+    }
+    wheel(&app, 1.6);
+    let before = drawn(&mut state.borrow_mut(), &app).1;
+    app.window()
+        .set_size(slint::LogicalSize::new(2200.0, 950.0));
+    crate::testing::settle(&app);
+    let mut st = state.borrow_mut();
+    for _ in 0..2 {
+        let after = drawn(&mut st, &app).1;
+        for (after, before) in after.iter().zip(&before) {
+            assert!((after / before - 1.0).abs() < 0.01, "{after} of {before}");
+        }
+    }
+}
+
+/// A raw's small camera picture landing on a tile at a level takes the
+/// developed copy's place at the same size.
+#[test]
+fn a_small_camera_picture_lands_as_large_as_the_copy_it_replaces() {
+    let (app, state, _worker, _) = compare_developed(2);
+    let mut st = state.borrow_mut();
+    developed_copy(&mut st, 1, (2048, 1365), Some((6000, 4000)));
+    drawn(&mut st, &app);
+    zoomed(&mut st, 1.0, false);
+    let before = drawn(&mut st, &app).1[0];
+    full_copy(&mut st, 1, (1620, 1080));
+    for _ in 0..2 {
+        let after = drawn(&mut st, &app).1[0];
+        assert!((after / before - 1.0).abs() < 0.01, "{after} of {before}");
+        assert_eq!(st.develop.zoom, 1.0);
+    }
+}
+
+/// The open crop's full picture let go at the fit: the tile is drawn
+/// from the copy left at once, as it is on every draw after.
+#[test]
+fn a_crop_back_at_the_fit_is_drawn_from_the_copy_left_at_once() {
+    let (app, state, _worker, _) = compare_developed(2);
+    let mut st = state.borrow_mut();
+    // Tall and narrow, so its fit is another width than the whole
+    // frame's in a tile's room.
+    crop_copy(&mut st, 1, (512, 2048), (6000, 4000));
+    drawn(&mut st, &app);
+    zoomed(&mut st, 1.0, false);
+    drawn(&mut st, &app);
+    full_copy(&mut st, 1, (6000, 4000));
+    drawn(&mut st, &app);
+    zoomed(&mut st, 0.0, false);
+    let first = drawn(&mut st, &app).1[0];
+    assert!(st.culling.cull.as_ref().unwrap().cache.full(1).is_none());
+    let after = drawn(&mut st, &app).1[0];
+    assert!((first / after - 1.0).abs() < 0.01, "{first} then {after}");
+}
+
+/// A scroll's reach with Shift held is the open tile's own, before the
+/// next draw lets the others go, and at a zoom changed since the last
+/// draw it is still the picture's own size.
+#[test]
+fn a_scroll_reaches_no_further_than_the_tiles_it_moves() {
+    let (app, state, _worker, tiles) = compare_developed(2);
+    let mut st = state.borrow_mut();
+    let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+    developed_copy(&mut st, 1, (1365, 2048), Some((4000, 6000)));
+    developed_copy(&mut st, other, (2048, 1365), Some((6000, 4000)));
+    drawn(&mut st, &app);
+    zoomed(&mut st, 1.0, false);
+    drawn(&mut st, &app);
+    assert_eq!(largest_following(&st, &app), Some((6000.0, 6000.0)));
+    app.set_shift_held(true);
+    assert_eq!(largest_following(&st, &app), Some((4000.0, 6000.0)));
+    app.set_shift_held(false);
+    // Another level, not drawn yet: each picture is still its own size.
+    zoomed(&mut st, 0.25, false);
+    assert_eq!(largest_following(&st, &app), Some((6000.0, 6000.0)));
+}
+
+/// A zoom begun with Shift held ends with the others where they were,
+/// though the key is let go before the glide is over; and a glide to
+/// the fit takes a tile let go to its own fit with it, not to a jump at
+/// the end.
+#[test]
+fn a_glide_ends_under_the_shift_it_began_with() {
+    let (app, state, _worker) = modes_window();
+    crate::testing::open_loupe(&app);
+    press(&app, "c");
+    crate::testing::settle(&app);
+    let (tiles, open) = tiles_and_open(&state);
+    let open = open.expect("a frame open");
+    let other = *tiles.iter().find(|&&t| t != open).unwrap();
+    let rows: Vec<usize> = {
+        let st = state.borrow();
+        st.culling.cull.as_ref().unwrap().rows(&st.views.shown)
+    };
+    let full = Some((1000.0, 500.0));
+    let rects = [(0, 0, 500, 500), (500, 0, 500, 500)];
+    let at = (500.0, 250.0);
+    // When the glide under way began.
+    let began = std::cell::Cell::new(std::time::Instant::now());
+    // One step of a glide to `asked`, or its landing with the glide over.
+    let step = |zoom: f32, asked: f32, over: bool| {
+        let mut st = state.borrow_mut();
+        st.develop.zoom = zoom;
+        st.develop.center = at;
+        st.develop.zoom_glide = (!over).then(|| crate::owners::ZoomGlide {
+            from: (0.5, at),
+            to: (asked, at),
+            asked,
+            started: began.get(),
+            last: (zoom, at),
+        });
+        follow_view(&mut st, &app, open, full, &rows, &rects);
+    };
+    let held = || {
+        let st = state.borrow();
+        let cull = st.culling.cull.as_ref().unwrap();
+        cull.held_views.get(&other).map(|&(zoom, _)| zoom)
+    };
+    step(0.0, 0.0, true);
+    app.set_shift_held(true);
+    step(0.6, 1.0, false);
+    assert_eq!(held(), Some(HeldZoom::Fit));
+    app.set_shift_held(false);
+    step(0.8, 1.0, false);
+    assert_eq!(held(), Some(HeldZoom::Fit), "let go mid-glide");
+    step(1.0, 1.0, true);
+    assert_eq!(held(), Some(HeldZoom::Fit), "the landing");
+    // To the fit: the tile let go, four times its fit and off to a
+    // corner, eases to its own fit and the middle as far along as the
+    // open one, which goes from twice its fit. Going in by as much as
+    // the open one would leave it at 2.8 and then 2.2.
+    {
+        let mut st = state.borrow_mut();
+        let cull = st.culling.cull.as_mut().unwrap();
+        cull.held_views
+            .insert(other, (HeldZoom::Free(4.0), (0.1, 0.1)));
+    }
+    let place = || {
+        let st = state.borrow();
+        st.culling.cull.as_ref().unwrap().held_views[&other].1
+    };
+    began.set(began.get() + std::time::Duration::from_millis(5));
+    step(0.7, 0.0, false);
+    let Some(HeldZoom::Free(part)) = held() else {
+        panic!("still let go: {:?}", held());
+    };
+    assert!(part > 1.0 && part < 2.5, "on its way to its fit: {part}");
+    let (x, y) = place();
+    assert!(x > 0.1 && x < 0.5 && y > 0.1 && y < 0.5, "{x} {y}");
+    step(0.55, 0.0, false);
+    let Some(HeldZoom::Free(nearer)) = held() else {
+        panic!("still let go: {:?}", held());
+    };
+    assert!(nearer > 1.0 && nearer < 1.6, "{nearer} after {part}");
+    assert!(place().0 > x, "nearer the middle");
+    step(0.0, 0.0, true);
+    assert_eq!(held(), None, "joined at the fit");
+}
+
+/// A tile opened from being let go takes its own kind of zoom with it:
+/// a free one stays free, a level a level.
+#[test]
+fn a_tile_let_go_opens_with_its_own_kind_of_zoom() {
+    let (app, state, _worker) = modes_window();
+    crate::testing::open_loupe(&app);
+    press(&app, "c");
+    crate::testing::settle(&app);
+    let (tiles, open) = tiles_and_open(&state);
+    let open = open.expect("a frame open");
+    let other = *tiles.iter().find(|&&t| t != open).unwrap();
+    let rows: Vec<usize> = {
+        let st = state.borrow();
+        st.culling.cull.as_ref().unwrap().rows(&st.views.shown)
+    };
+    let full = Some((1000.0, 500.0));
+    let rects = [(0, 0, 500, 500), (500, 0, 500, 500)];
+    for (held, zoom, free) in [
+        (HeldZoom::Free(1.5), 0.75, true),
+        (HeldZoom::Level(1.0), 1.0, false),
+    ] {
+        let mut st = state.borrow_mut();
+        st.develop.zoom = 2.0;
+        st.develop.zoom_free = !free;
+        st.develop.center = (500.0, 250.0);
+        let cull = st.culling.cull.as_mut().unwrap();
+        cull.drawn_view = None;
+        cull.held_views.clear();
+        follow_view(&mut st, &app, open, full, &rows, &rects);
+        let cull = st.culling.cull.as_mut().unwrap();
+        cull.held_views.insert(other, (held, (0.5, 0.5)));
+        follow_view(&mut st, &app, other, full, &rows, &rects);
+        assert_eq!(st.develop.zoom, zoom, "{held:?}");
+        assert_eq!(st.develop.zoom_free, free, "{held:?}");
+    }
+}
+
+/// The edit's picture found by its key alone says nothing of its
+/// frame, and its file is read all the same; one the file's read
+/// brought is not read again.
+#[test]
+fn an_edits_picture_found_unread_has_its_file_read_too() {
+    let (app, state, _worker, tiles) = compare_developed(2);
+    let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+    for unread in [true, false] {
+        let loaded = {
+            let st = state.borrow();
+            st.culling.prefetch.record();
+            let mut p = cull::Preview::new(8, 6, vec![0; 192], (2048, 1365), false);
+            p.edited = true;
+            p.unread = unread;
+            cull::Loaded::Ok {
+                file: other,
+                frame: st.key_of(other).unwrap(),
+                size: 1024,
+                preview: Arc::new(p),
+            }
+        };
+        deliver_preview(&app, loaded);
+        let mut st = state.borrow_mut();
+        cull_refresh(&mut st);
+        let asked = st.culling.prefetch.asked();
+        let read = asked.iter().any(|w| w.file == other && w.size > 0);
+        assert_eq!(read, unread, "unread: {unread}");
+    }
+}
+
+/// Library's Last view is the Loupe or Compare as it last stood,
+/// however it was left for Develop: by a paste, a reset, or a history
+/// step, which leave it without the module strip.
+#[test]
+fn last_view_follows_the_loupe_and_compare_however_they_are_left() {
+    let (app, state, worker) = modes_window();
+    crate::testing::open_loupe(&app);
+    press(&app, "c");
+    crate::testing::settle(&app);
+    assert_eq!(app.get_library_view(), "compare");
+    let leave = || {
+        leave_cull(&mut state.borrow_mut(), &app, &worker, None);
+        crate::testing::settle(&app);
+        assert_eq!(app.get_workspace(), "develop");
+    };
+    leave();
+    crate::testing::press_ctrl(&app, "1");
+    crate::testing::settle(&app);
+    assert_eq!(app.get_library_view(), "compare", "left from Compare");
+    assert_eq!(app.get_compare(), 2);
+    // Down to one frame, then left the same way: the Loupe comes back.
+    app.invoke_compare_changed(1);
+    crate::testing::settle(&app);
+    assert_eq!(app.get_library_view(), "loupe");
+    leave();
+    crate::testing::press_ctrl(&app, "1");
+    crate::testing::settle(&app);
+    assert_eq!(app.get_library_view(), "loupe", "left from the Loupe");
+    assert_eq!(app.get_compare(), 1);
+}
+
+/// A view moved out of a glide by the user is under the Shift held
+/// then, not the one the glide began with, though the zoom is the
+/// level the glide was going to.
+#[test]
+fn a_view_moved_out_of_a_glide_is_under_the_shift_held_now() {
+    let (app, state, _worker) = modes_window();
+    crate::testing::open_loupe(&app);
+    press(&app, "c");
+    crate::testing::settle(&app);
+    let (tiles, open) = tiles_and_open(&state);
+    let open = open.expect("a frame open");
+    let other = *tiles.iter().find(|&&t| t != open).unwrap();
+    let rows: Vec<usize> = {
+        let st = state.borrow();
+        st.culling.cull.as_ref().unwrap().rows(&st.views.shown)
+    };
+    let full = Some((1000.0, 500.0));
+    let rects = [(0, 0, 500, 500), (500, 0, 500, 500)];
+    let draw = |center: (f32, f32), to: Option<(f32, f32)>| {
+        let mut st = state.borrow_mut();
+        st.develop.zoom = 1.0;
+        st.develop.center = center;
+        st.develop.zoom_glide = to.map(|to| crate::owners::ZoomGlide {
+            from: (1.0, (500.0, 250.0)),
+            to: (1.0, to),
+            asked: 1.0,
+            started: std::time::Instant::now(),
+            last: (1.0, center),
+        });
+        follow_view(&mut st, &app, open, full, &rows, &rects);
+    };
+    let held = || {
+        let st = state.borrow();
+        let cull = st.culling.cull.as_ref().unwrap();
+        cull.held_views.contains_key(&other)
+    };
+    draw((500.0, 250.0), None);
+    // A glide across the picture at 1:1, begun without Shift.
+    draw((520.0, 250.0), Some((600.0, 250.0)));
+    assert!(!held());
+    // Shift, and a drag out of the glide: the open one moves alone.
+    app.set_shift_held(true);
+    draw((540.0, 300.0), None);
+    assert!(held(), "let go by the drag");
+    app.set_shift_held(false);
+}
+
+/// A window resized while a tile has no picture yet leaves its room to
+/// be taken up when the picture lands: the others are as large on
+/// screen then as before.
+#[test]
+fn a_resize_with_a_picture_still_to_land_is_taken_up_when_it_lands() {
+    let (app, state, _worker, tiles) = compare_developed(2);
+    let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+    let at = tiles.iter().position(|&t| t == other).unwrap();
+    {
+        let mut st = state.borrow_mut();
+        developed_copy(&mut st, 1, (2048, 1365), Some((6000, 4000)));
+        developed_copy(&mut st, other, (1365, 2048), Some((4000, 6000)));
+        drawn(&mut st, &app);
+    }
+    wheel(&app, 1.6);
+    let before = drawn(&mut state.borrow_mut(), &app).1[at];
+    // The open one's picture is gone for a draw, across the resize.
+    let kept = {
+        let mut st = state.borrow_mut();
+        let cull = st.culling.cull.as_mut().unwrap();
+        let kept = cull.cache.get(1).cloned().unwrap();
+        cull.cache.forget(1);
+        kept
+    };
+    app.window()
+        .set_size(slint::LogicalSize::new(2200.0, 950.0));
+    crate::testing::settle(&app);
+    let mut st = state.borrow_mut();
+    let c = st.current.unwrap();
+    let rows = st.culling.cull.as_ref().unwrap().rows(&st.views.shown);
+    let view = (app.get_view_width() as u32, app.get_view_height() as u32);
+    let rects = cull::tile_rects(view.0, view.1, rows.len());
+    follow_view(&mut st, &app, c, None, &rows, &rects);
+    st.culling.cull.as_mut().unwrap().cache.insert(1, kept);
+    for _ in 0..2 {
+        let after = drawn(&mut st, &app).1[at];
+        assert!((after / before - 1.0).abs() < 0.01, "{after} of {before}");
+    }
+}
+
+/// The file's read for an edit's picture found unread is asked once:
+/// when it brings the camera's picture, which does not take the edit's
+/// place, it is not asked again.
+#[test]
+fn an_unread_pictures_file_is_read_once() {
+    let (app, state, _worker, tiles) = compare_developed(2);
+    let other = *tiles.iter().find(|&&t| t != 1).unwrap();
+    let deliver = |edited: bool, unread: bool| {
+        let loaded = {
+            let st = state.borrow();
+            let mut p = cull::Preview::new(8, 6, vec![0; 192], (2048, 1365), false);
+            p.edited = edited;
+            p.unread = unread;
+            cull::Loaded::Ok {
+                file: other,
+                frame: st.key_of(other).unwrap(),
+                size: 1024,
+                preview: Arc::new(p),
+            }
+        };
+        deliver_preview(&app, loaded);
+    };
+    let asked = || {
+        let mut st = state.borrow_mut();
+        st.culling.prefetch.record();
+        cull_refresh(&mut st);
+        let asked = st.culling.prefetch.asked();
+        asked.iter().any(|w| w.file == other && w.size > 0)
+    };
+    deliver(true, true);
+    assert!(asked(), "the file read for it");
+    // The file's read brings the camera's picture: the edit's stays up.
+    deliver(false, false);
+    {
+        let st = state.borrow();
+        let cull = st.culling.cull.as_ref().unwrap();
+        assert!(cull.cache.get(other).is_some_and(|p| p.edited));
+    }
+    assert!(!asked(), "not read again");
+    // One found unread landing late does not take a read one's place.
+    deliver(true, false);
+    deliver(true, true);
+    let st = state.borrow();
+    let cull = st.culling.cull.as_ref().unwrap();
+    assert!(cull.cache.get(other).is_some_and(|p| !p.unread));
+}
+
+/// A raw's small camera picture up alone at a free zoom, its developed
+/// copy landing after and saying the frame: the tile is as large on
+/// screen, drawn as the frame now.
+#[test]
+fn a_small_camera_picture_is_as_large_when_its_frame_is_said_after() {
+    let (app, state, _worker, _) = compare_developed(2);
+    let mut st = state.borrow_mut();
+    zoomed(&mut st, 0.9, true);
+    full_copy(&mut st, 1, (1620, 1080));
+    drawn(&mut st, &app);
+    let before = drawn(&mut st, &app).1[0];
+    developed_copy(&mut st, 1, (2048, 1365), Some((6000, 4000)));
+    for _ in 0..2 {
+        let after = drawn(&mut st, &app).1[0];
+        assert!((after / before - 1.0).abs() < 0.01, "{after} of {before}");
+    }
+}
+
+/// Compare as it stands: its tiles, the open frame, and the pair kept.
+fn compare_stands(state: &Rc<Shared>) -> (Vec<usize>, Option<usize>, Option<Pair>) {
+    let (tiles, open) = tiles_and_open(state);
+    let st = state.borrow();
+    let cull = st.culling.cull.as_ref().unwrap();
+    (tiles, open, cull.pair_at(st.current))
+}
+
+/// Compare left for Develop and come back to by Last view stands as it
+/// was left: the same tiles, the same frame pinned or none, and the
+/// same frame open, on the camera's picture and on the developed one.
+#[test]
+fn compare_comes_back_from_develop_as_it_was_left() {
+    for (picture, pinned) in [
+        ("camera", true),
+        ("camera", false),
+        ("developed", true),
+        ("developed", false),
+    ] {
+        let said = format!("{picture}, pinned {pinned}");
+        let (app, state, _worker) = modes_window();
+        crate::testing::open_loupe(&app);
+        pick_picture(&app, picture);
+        press(&app, "c");
+        crate::testing::settle(&app);
+        if !pinned {
+            let mut st = state.borrow_mut();
+            let row = st.current.and_then(|c| row_of(&st, c)).unwrap();
+            let cull = st.culling.cull.as_mut().unwrap();
+            cull.keep_pair(&app, None);
+            cull.anchor = row.saturating_sub(1);
+        }
+        let before = compare_stands(&state);
+        assert_eq!(before.2.is_some(), pinned, "{said}");
+        press(&app, "d");
+        crate::testing::settle(&app);
+        assert_eq!(app.get_workspace(), "develop", "{said}");
+        crate::testing::press_ctrl(&app, "1");
+        crate::testing::settle(&app);
+        assert_eq!(app.get_library_view(), "compare", "{said}");
+        assert_eq!(compare_stands(&state), before, "{said}");
+        assert_eq!(app.get_frame_kept(), pinned, "{said}");
+        assert_eq!(app.get_compare(), 2, "{said}");
+    }
+}
+
+/// Three frames compared, and a set of three, come back from Develop as
+/// three, the set still the set.
+#[test]
+fn three_compared_come_back_from_develop_as_three() {
+    for set in [false, true] {
+        let (app, state, _worker) = modes_window();
+        press(&app, "g");
+        app.invoke_frame_clicked(4, true, false);
+        app.invoke_frame_clicked(0, true, false);
+        app.invoke_frame_clicked(2, true, false);
+        press(&app, "c");
+        crate::testing::settle(&app);
+        if set {
+            let mut st = state.borrow_mut();
+            let cull = st.culling.cull.as_mut().unwrap();
+            cull.keep_pair(&app, None);
+            cull.set = Some(vec![0, 2, 4]);
+            cull.stack_of = Some("a stack".to_string());
+        }
+        let before = compare_stands(&state);
+        assert_eq!(before.0.len(), 3, "set {set}");
+        press(&app, "d");
+        crate::testing::settle(&app);
+        assert_eq!(app.get_workspace(), "develop", "set {set}");
+        crate::testing::press_ctrl(&app, "1");
+        crate::testing::settle(&app);
+        assert_eq!(app.get_library_view(), "compare", "set {set}");
+        assert_eq!(app.get_compare(), 3, "set {set}");
+        assert_eq!(compare_stands(&state), before, "set {set}");
+        let st = state.borrow();
+        let cull = st.culling.cull.as_ref().unwrap();
+        assert_eq!(cull.set.is_some(), set);
+        assert_eq!(cull.stack_of.is_some(), set);
+    }
+}
+
+/// Another frame opened in the develop view: the pinned frame stays
+/// pinned on the way back, with the frame now open beside it.
+#[test]
+fn a_pinned_frame_stays_pinned_with_another_frame_opened_in_develop() {
+    let (app, state, _worker) = modes_window();
+    crate::testing::open_loupe(&app);
+    press(&app, "c");
+    crate::testing::settle(&app);
+    let (_, _, pair) = compare_stands(&state);
+    let kept = pair.expect("a frame pinned").kept;
+    press(&app, "d");
+    crate::testing::settle(&app);
+    press(&app, "right");
+    crate::testing::settle(&app);
+    let now = state.borrow().current.unwrap();
+    assert_ne!(now, kept);
+    crate::testing::press_ctrl(&app, "1");
+    crate::testing::settle(&app);
+    let (tiles, open, pair) = compare_stands(&state);
+    assert_eq!(open, Some(now), "the open frame left where it is");
+    assert_eq!(pair, Some(Pair { kept, beside: now }));
+    assert_eq!(tiles, vec![kept, now]);
+}
+
+/// `LineFor` changes on zoom, decode state, picture size, or tile
+/// count, and stays equal across redraws.
+#[test]
+fn a_message_stays_until_the_view_changes() {
+    let mut cull = Cull::new("".into(), 1024);
+    let named = |size| {
+        [Named {
+            file: 0,
+            size,
+            small: false,
+            own: true,
+            local: cull::Origin::Camera,
+            version: None,
+        }]
+    };
+    let names = named((6000, 4000));
+    let line =
+        |cull: &Cull, zoom, shown, names: &[Named]| LineFor::new(cull, 0, zoom, shown, names);
+    let was = line(&cull, 0.0, true, &names);
+    assert_eq!(was, line(&cull, 0.0, true, &names), "a redraw");
+    assert_ne!(was, line(&cull, 1.0, true, &names), "a zoom");
+    assert_ne!(was, line(&cull, 0.0, false, &[]), "a frame still decoding");
+    assert_ne!(was, line(&cull, 0.0, true, &named((4000, 6000))));
+    cull.compare = 2;
+    assert_ne!(was, line(&cull, 0.0, true, &names), "more frames");
+    assert_eq!(cull_status(&cull, 0), "", "nothing at rest");
+    assert_eq!(camera_pill(&cull, 0, Path::new("/x/a.CR3")), "Decoding...");
+    cull.failed
+        .insert(0, "no camera preview in the file".into());
+    assert_eq!(camera_pill(&cull, 0, Path::new("/x/a.CR3")), "");
+    assert!(cull_status(&cull, 0).starts_with("no camera preview ("));
+}
+
+/// The pill names the drawn picture in the Loupe, clears with an empty
+/// filter, and stays off a developed picture. Skipped without a GPU.
+#[test]
+fn the_pill_follows_the_picture_drawn() {
+    let Some(kept) = Kept::new("picture-pill", 3) else {
+        return;
+    };
+    let (app, state) = (&kept.app, &kept.state);
+    kept.redraw();
+    assert_eq!(app.get_picture_pill(), "Decoding...");
+    kept.show(1, [90, 90, 90]);
+    assert_eq!(app.get_picture_pill(), "Small camera preview");
+    let shown = std::mem::take(&mut state.borrow_mut().views.shown);
+    app.set_status("no frame passes the filter".into());
+    kept.redraw();
+    assert_eq!(app.get_picture_pill(), "", "no frame shown");
+    assert_eq!(app.get_status(), "no frame passes the filter");
+    state.borrow_mut().views.shown = shown;
+    kept.redraw();
+    assert_eq!(app.get_picture_pill(), "Small camera preview");
+    assert_eq!(app.get_status(), "", "a frame shown again");
+    clear_placeholder_words(app);
+    assert_eq!(app.get_picture_pill(), "");
+}
+
+/// Compare on Developed with one frame left to show keeps its tile, so
+/// its develop is still reported. Skipped without a GPU.
+#[test]
+fn one_frame_left_in_compare_on_developed_keeps_its_tile() {
+    let Some(kept) = Kept::new("one-tile", 1) else {
+        return;
+    };
+    let (app, state) = (&kept.app, &kept.state);
+    {
+        let mut st = state.borrow_mut();
+        let cull = st.culling.cull.as_mut().unwrap();
+        cull.compare = 2;
+        cull.edits = true;
+        let picture = |edited| {
+            let mut p = cull::Preview::new(8, 6, vec![0; 8 * 6 * 4], (8, 6), false);
+            p.edited = edited;
+            Arc::new(p)
+        };
+        cull.cache.insert(0, picture(false));
+        assert!(camera_pill(cull, 0, Path::new("/x/a.CR3")).starts_with("Small"));
+        cull.cache.insert(0, picture(true));
+        assert_eq!(camera_pill(cull, 0, Path::new("/x/a.CR3")), "");
+    }
+    kept.redraw();
+    assert_eq!(state.borrow().culling.compare_tiles.iter().count(), 1);
+    assert_eq!(app.get_picture_pill(), "", "the tile has its own");
 }

@@ -197,6 +197,16 @@ impl Worker {
         self.edited.clone()
     }
 
+    /// Status of `frame`'s reduced develop for Compare tile indicators.
+    /// Returns `None` when the thumbnail cache is off and no develop can
+    /// be stored.
+    pub fn edit_standing(&self, frame: &Frame) -> Option<crate::reduced::Standing> {
+        self.thumb_caps().filter(|(cap, _)| *cap > 0)?;
+        self.background
+            .as_ref()
+            .map(|b| b.reducer.standing(&self.edited, frame))
+    }
+
     /// The frame open in the editor, or none: culling, the grid, or no
     /// frame. While there is one, the reduced develops run one at a
     /// time and the learned masks for them wait (`Job::MasksFor`); the
@@ -366,6 +376,8 @@ impl Worker {
                 "worker: still busy after {:.1} s; leaving it",
                 limit.as_secs_f64()
             );
+            // A fill left in the making is no crash.
+            crate::ai::let_go_of_fill_marks();
             *self.thread.lock().expect("worker thread") = Some(thread);
             false
         }
@@ -615,6 +627,7 @@ impl Worker {
             }
             job @ Job::ExportFrame { .. } => q.exports.push_back(job),
             Job::ExportSet { set, frames } => {
+                set.plan(&frames);
                 for (index, frame) in frames.into_iter().enumerate() {
                     q.exports.push_back(Job::ExportFrame {
                         set: set.clone(),
@@ -633,12 +646,14 @@ impl Worker {
             Job::People => q.people = true,
             Job::Landscape => q.landscape = true,
             job @ Job::MaskPicture { .. } => q.mask_picture = Some(job),
+            job @ Job::Edges { .. } => q.edges = Some(job),
             job @ Job::PersonOn(_) => q.people_on.push_back(job),
             Job::Keep {
                 frame,
                 edit,
                 turn,
                 iso,
+                start,
             } => {
                 q.keeps
                     .retain(|k| !matches!(k, Job::Keep { frame: f, .. } if *f == frame));
@@ -647,6 +662,7 @@ impl Worker {
                     edit,
                     turn,
                     iso,
+                    start,
                 });
             }
             job => {
@@ -988,6 +1004,37 @@ impl Worker {
         cv.notify_one();
     }
 
+    /// The learned denoiser the neighbors' prefetches ask from now on.
+    #[cfg(test)]
+    pub(super) fn denoises_by_test(&self, learned: Box<dyn super::DenoisesByTest>) {
+        let (lock, cv) = &*self.queue;
+        lock.lock().expect("worker queue").denoises_by_test = Some(learned);
+        cv.notify_one();
+    }
+
+    /// The learned denoiser the open frame's models load from now on, at
+    /// `tiling`, and the disk cache.
+    #[cfg(test)]
+    pub(super) fn denoiser_by_test(
+        &self,
+        load: crate::ai::DenoiserByTest,
+        tiling: greycard_ai::denoise::Tiling,
+        cache: greycard_ai::DenoiseCache,
+    ) {
+        let (lock, cv) = &*self.queue;
+        lock.lock().expect("worker queue").denoiser_by_test = Some((load, tiling, cache));
+        cv.notify_one();
+    }
+
+    /// The worker's other models held or let go: those of a person looked
+    /// for, of a set, and of the masks of frames not open.
+    #[cfg(test)]
+    pub(super) fn others_by_test(&self, held: [bool; 3]) {
+        let (lock, cv) = &*self.queue;
+        lock.lock().expect("worker queue").others_by_test = Some(held);
+        cv.notify_one();
+    }
+
     /// Bytes of the card held by the test's window, taken off the
     /// test's free figure at every read.
     #[cfg(test)]
@@ -1125,6 +1172,15 @@ impl Worker {
     pub(crate) fn models_by_test(&self, store: greycard_ai::Store) {
         let (lock, cv) = &*self.queue;
         lock.lock().expect("worker queue").models_by_test = Some(store);
+        cv.notify_one();
+    }
+
+    /// The fills made as LaMa answering `v` everywhere would, with no
+    /// model run.
+    #[cfg(test)]
+    pub(super) fn lama_by_test(&self, v: f32) {
+        let (lock, cv) = &*self.queue;
+        lock.lock().expect("worker queue").lama_by_test = Some(v);
         cv.notify_one();
     }
 
@@ -1455,10 +1511,13 @@ fn fetch(model: &'static greycard_ai::Model, warm: bool, deliver: &dyn Fn(Outcom
     fetched
 }
 
-/// Fetch Microsoft's CPU-only ONNX Runtime into the store, saying how
-/// it goes as a model's fetch does, then decide again and load it, so
-/// a library that will not load here is said now; whether it is
-/// loaded.
+/// Fetch a runtime into the store, saying how it goes as a model's
+/// fetch does. Microsoft's CPU-only ONNX Runtime is then decided on
+/// again and loaded, so a library that will not load here is said now.
+/// Intel's provider for the NPU is a plugin, not ONNX Runtime, and is
+/// not loaded here: the learned denoiser registers it at its next load
+/// (`greycard_ai::npu::look_again`). Whether the AI features came on
+/// with it, which only the CPU-only runtime's loading does.
 fn fetch_runtime(runtime: &'static greycard_ai::Runtime, deliver: &dyn Fn(Outcome)) -> bool {
     let failed = |message: String| {
         deliver(Outcome::FetchFailed {
@@ -1488,6 +1547,15 @@ fn fetch_runtime(runtime: &'static greycard_ai::Runtime, deliver: &dyn Fn(Outcom
     });
     if let Err(e) = fetched {
         failed(e.to_string());
+        return false;
+    }
+    if greycard_ai::registry::runtime(runtime.id).is_none() {
+        greycard_ai::npu::look_again();
+        tracing::info!(
+            "{} fetched; the denoiser is timed on the NPU at its next develop",
+            runtime.name
+        );
+        deliver(Outcome::RuntimeFetched { runtime });
         return false;
     }
     match greycard_ai::runtime::load_fetched(&store, runtime) {

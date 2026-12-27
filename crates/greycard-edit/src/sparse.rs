@@ -156,10 +156,12 @@ pub(crate) fn written_value(edit: &Edit) -> Value {
 }
 
 /// [`written_value`] as compact text, keys in order ([`canonical`]):
-/// what a state's id is made from.
+/// what a state's id is made from. A Quick Brush's settings are not in
+/// it: they change under a state ([`crate::Line::keep_brush_settings`]),
+/// whose id stands.
 pub(crate) fn written_text(edit: &Edit) -> String {
     let mut out = String::new();
-    canonical(&written_value(edit), &mut out);
+    canonical(&written_value(&edit.with_bare_brushes()), &mut out);
     out
 }
 
@@ -222,6 +224,7 @@ impl Cache {
         let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(made) = slot.as_ref()
             && made.0 == *edit
+            && made.0.same_brush_settings(edit)
         {
             return made.clone();
         }

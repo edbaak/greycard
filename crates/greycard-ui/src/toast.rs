@@ -6,7 +6,8 @@
 //! of IMG_0001") are a [`Kind::Info`] toast, and `panel::plate`
 //! decides which words those are. So is a rating, flag, or label key's
 //! word out of Cull, and a mark's undo or redo there. A key that took
-//! frames out of the filtered list says so in a [`Kind::Warning`].
+//! frames out of the filtered list says so in a [`Kind::Warning`], as
+//! does a user-requested mask model that finds nothing.
 //! Progress, the other warnings, and failures stay on the status line
 //! until something replaces them.
 //!

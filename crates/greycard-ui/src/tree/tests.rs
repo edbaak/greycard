@@ -886,6 +886,55 @@ fn an_offline_roots_tree_comes_from_the_index() {
     crate::testing::remove_dir_retry(&dir);
 }
 
+/// An offline root offers no new folder: its rows' New folder... is
+/// greyed, and asked all the same, it puts up no sheet and makes
+/// nothing.
+#[test]
+fn an_offline_root_makes_no_folder() {
+    let dir = scratch("make-offline");
+    let (app, state, worker) = archive(&dir, None);
+    let root = dir.join("archive");
+    greycard_core::testing::rename_retry(&root, dir.join("away"));
+    {
+        let mut st = state.borrow_mut();
+        st.views.tree.stale = true;
+        want(&mut st, &app);
+    }
+    land_sent(&state, &app, &worker);
+    pick(&app, "day");
+    land_sent(&state, &app, &worker);
+    assert!(state.borrow().views.library.offline.contains(&root));
+    let row = rows(&app).iter().position(|r| r.0 == "day").unwrap();
+    assert!(app.get_folder_tree_offline(), "New folder... greyed");
+    app.invoke_folder_tree_new_folder(row as i32);
+    assert!(!app.get_folder_sheet_open());
+    assert!(state.borrow().views.tree.making.is_none());
+    state.borrow_mut().views.index_reader = None;
+    drop(state);
+    crate::testing::remove_dir_retry(&dir);
+}
+
+/// An archive root offers no new folder, since frames cannot be moved
+/// into it: New folder... is greyed, and asked all the same, it puts
+/// up no sheet.
+#[test]
+fn an_archive_root_makes_no_folder() {
+    let dir = scratch("make-archive");
+    let (app, state, _worker) = archive(&dir, None);
+    let root = dir.join("archive");
+    assert!(!app.get_folder_tree_archive());
+    {
+        let mut st = state.borrow_mut();
+        assert!(st.views.library.roots.set_archive(&root, true));
+        show(&st, &app);
+    }
+    assert!(app.get_folder_tree_archive(), "New folder... greyed");
+    app.invoke_folder_tree_new_folder(0);
+    assert!(!app.get_folder_sheet_open());
+    assert!(state.borrow().views.tree.making.is_none());
+    crate::testing::remove_scratch(state, &dir);
+}
+
 /// The two ways an archive lays out a client: `cedar` with its raws
 /// in it and an export folder beside them, and `birch` with nothing
 /// of its own, a same-named folder of raws under it and an export
@@ -2153,4 +2202,140 @@ fn a_folders_menu_offers_its_local_previews() {
         "cedar has export under it"
     );
     done(&dir, state);
+}
+
+/// A right-click on a folder's row offers a new folder in it and
+/// opens nothing; the folder named on the sheet is made on the disk
+/// and shown in the tree, empty, under its folder unfolded, though
+/// the index has nothing in it. Once a frame is found in it, the tree
+/// keeps it of its own accord and it is no longer held apart.
+#[test]
+fn a_folder_made_from_a_rows_menu_shows_in_the_tree_until_it_fills() {
+    let dir = scratch("make");
+    let (app, state, worker) = archive(&dir, Some((1200.0, 800.0)));
+    let root = dir.join("archive");
+    let day = root.join("day");
+    let made = day.join("new");
+    slint::platform::update_timers_and_animations();
+    let before = listed(&state);
+    let view = state.borrow().views.view.clone();
+    let (x, y) = middle_key(&app, FOLDER_LINE, &key(&day));
+    crate::testing::click_with(&app, slint::platform::PointerEventButton::Right, x, y);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(crate::testing::menu_entries_starting(&app, "New folder"), 1);
+    land_sent(&state, &app, &worker);
+    assert_eq!(listed(&state), before, "the right-click opened nothing");
+    assert_eq!(state.borrow().views.view, view);
+    crate::testing::press(&app, slint::platform::Key::Escape);
+    slint::platform::update_timers_and_animations();
+
+    let row = rows(&app).iter().position(|r| r.0 == "day").unwrap();
+    app.invoke_folder_tree_new_folder(row as i32);
+    assert!(app.get_folder_sheet_open());
+    assert_eq!(app.get_folder_sheet_note(), day.to_string_lossy().as_ref());
+    app.invoke_folder_sheet_edited("more".into());
+    assert_ne!(app.get_folder_sheet_error(), "", "more is already there");
+    app.set_folder_sheet_name("new".into());
+    app.invoke_folder_sheet_edited("new".into());
+    assert_eq!(app.get_folder_sheet_error(), "");
+    app.invoke_folder_sheet_done();
+    assert!(!app.get_folder_sheet_open());
+    assert!(made.is_dir());
+    land_sent(&state, &app, &worker);
+    assert_eq!(
+        &rows(&app)[1..],
+        [
+            ("day".into(), 1, 2, false),
+            ("more".into(), 2, 1, false),
+            ("new".into(), 2, 0, false),
+        ]
+    );
+    assert!(state.borrow().views.tree.made.contains(&made));
+
+    // A frame in it, indexed: in the tree as any folder, and let go.
+    frames(&made, &["n.tif"]);
+    greycard_library::Library::open(&dir.join("index").join("library.sqlite"))
+        .unwrap()
+        .index_tree(&root, &mut |_| {})
+        .unwrap();
+    {
+        let mut st = state.borrow_mut();
+        crate::roots::recount(&mut st);
+        passed(&mut st, &made);
+        want(&mut st, &app);
+    }
+    land_sent(&state, &app, &worker);
+    assert_eq!(rows(&app)[3], ("new".into(), 2, 1, false));
+    assert!(state.borrow().views.tree.made.is_empty());
+    crate::testing::remove_scratch(state, &dir);
+}
+
+/// An offline root's made folders stay in its tree and are not let
+/// go, before the window has heard that it is offline too.
+#[test]
+fn a_made_folder_is_kept_while_its_root_is_offline() {
+    let dir = scratch("made-offline");
+    let (app, state, worker) = archive(&dir, None);
+    let root = dir.join("archive");
+    let day = root.join("day");
+    let empty = day.join("new");
+    std::fs::create_dir(&empty).unwrap();
+    made(&mut state.borrow_mut(), &app, &day, empty.clone());
+    land_sent(&state, &app, &worker);
+    let away = dir.join("away");
+    for (from, to) in [(&root, &away), (&away, &root)] {
+        greycard_core::testing::rename_retry(from, to);
+        {
+            let mut st = state.borrow_mut();
+            st.views.tree.stale = true;
+            want(&mut st, &app);
+        }
+        land_sent(&state, &app, &worker);
+        assert_eq!(rows(&app)[3], ("new".into(), 2, 0, false));
+        assert!(state.borrow().views.tree.made.contains(&empty));
+    }
+    crate::testing::remove_scratch(state, &dir);
+}
+
+/// A root that never answers keeps its made folders, one that would
+/// not be found among them, until it answers again.
+#[test]
+fn a_made_folder_is_kept_while_its_root_does_not_answer() {
+    let dir = scratch("made-silent");
+    let (app, state, worker) = archive(&dir, None);
+    let root = dir.join("archive");
+    let day = root.join("day");
+    let gone = day.join("new");
+    crate::roots::tests::NOT_ANSWERING.with(|n| n.borrow_mut().push(root.clone()));
+    made(&mut state.borrow_mut(), &app, &day, gone.clone());
+    land_sent(&state, &app, &worker);
+    crate::roots::tests::NOT_ANSWERING.with(|n| n.borrow_mut().clear());
+    assert_eq!(rows(&app)[3], ("new".into(), 2, 0, false));
+    assert!(state.borrow().views.tree.made.contains(&gone));
+    {
+        let mut st = state.borrow_mut();
+        st.views.tree.stale = true;
+        want(&mut st, &app);
+    }
+    land_sent(&state, &app, &worker);
+    assert!(state.borrow().views.tree.made.is_empty());
+    crate::testing::remove_scratch(state, &dir);
+}
+
+/// A folder made from the tree that has gone from the disk is not
+/// shown, and is let go.
+#[test]
+fn a_made_folder_gone_from_the_disk_is_let_go() {
+    let dir = scratch("made-gone");
+    let (app, state, worker) = archive(&dir, None);
+    let day = dir.join("archive").join("day");
+    let gone = day.join("gone");
+    {
+        let mut st = state.borrow_mut();
+        made(&mut st, &app, &day, gone.clone());
+    }
+    land_sent(&state, &app, &worker);
+    assert!(!rows(&app).iter().any(|r| r.0 == "gone"));
+    assert!(state.borrow().views.tree.made.is_empty());
+    crate::testing::remove_scratch(state, &dir);
 }

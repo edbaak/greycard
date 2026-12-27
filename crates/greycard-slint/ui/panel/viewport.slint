@@ -151,6 +151,74 @@ component Curve inherits Rectangle {
     }
 }
 
+// Animated Developing pill for Library Loupe and Compare on Developed.
+component DevelopingPlate inherits Rectangle {
+    in property <brush> ground;
+    width: developing-word.preferred-width + 24px + 3 * Theme.space-2;
+    height: 20px;
+    border-radius: Theme.radius-sm;
+    background: root.ground;
+    accessible-role: progress-indicator;
+    accessible-label: developing-word.text;
+    Meter {
+        x: Theme.space-2;
+        y: (parent.height - self.height) / 2;
+        width: 24px;
+        height: 3px;
+        ground: Theme.over-track;
+        sliding: true;
+        slide-share: 0.4;
+    }
+    developing-word := Text {
+        x: Theme.space-2 + 24px + Theme.space-2;
+        accessible-role: none;
+        // On the picture while it is developed
+        text: @tr("Developing");
+        color: Theme.over-text;
+        font-size: Theme.font-xs;
+        vertical-alignment: center;
+        height: 100%;
+    }
+}
+
+// Pill naming the picture on screen in Loupe, Compare, and Develop.
+component PicturePill inherits Rectangle {
+    in property <brush> ground;
+    in property <length> pad: Theme.space-2;
+    in property <string> words;
+    width: camera-word.preferred-width + 2 * root.pad;
+    height: 20px;
+    border-radius: Theme.radius-sm;
+    background: root.ground;
+    camera-word := Text {
+        text: root.words;
+        color: Theme.over-text;
+        font-size: Theme.font-xs;
+        vertical-alignment: center;
+    }
+}
+
+// Warning badge shown when rendering a frame's edit fails.
+component UnmadeMark inherits Rectangle {
+    in property <brush> ground;
+    width: self.height;
+    height: 20px;
+    border-radius: Theme.radius-sm;
+    background: root.ground;
+    Image {
+        source: @image-url("../icons/triangle-alert.svg");
+        colorize: Theme.over-warning;
+        width: 12px;
+        height: 12px;
+        accessible-role: image;
+        accessible-label: tip.words;
+    }
+    tip := TipArea {
+        // A picture's badge and tip: making the picture from the edit failed
+        words: @tr("Could not render the edit");
+    }
+}
+
 export component Viewport inherits Rectangle {
     in property <[RgbReadout]> rgb-readouts;
     callback readout-move(int, length, length);
@@ -167,6 +235,51 @@ export component Viewport inherits Rectangle {
     /// at its edges, and still where it fits the view.
     callback wheel-pan(length, length);
     callback toggle-zoom(length, length);
+    /// Whether Alt and the wheel step the frames here: the Loupe,
+    /// Compare, and Develop (`frame-steps-here`).
+    in property <bool> alt-steps: false;
+    // A part of a click left from another view steps nothing here,
+    // nor does one left from the Loupe in Develop.
+    changed alt-steps => { root.step-acc = 0; }
+    changed culling => { root.step-acc = 0; }
+    /// Alt and a wheel's click over the picture: the previous frame
+    /// (true) or the next, with Shift added to the selection.
+    callback alt-step(bool, bool);
+    // The wheel's delta toward Alt's next frame, in px, and when the
+    // last of it came.
+    property <float> step-acc: 0;
+    property <duration> step-at: -1s;
+    // Alt and the wheel over the picture, or over the Original beside
+    // it, `held` with a button down there: true when it was ours.
+    // A frame a click: up the previous, down the next, as a list
+    // scrolls, so natural scrolling is not turned back as a value's is.
+    // A touchpad's small deltas add up to a click, and a turn starts
+    // over. One event steps one frame at most, so Shift adds each frame
+    // it passes, and the clicks past the first are dropped. A Mac sends
+    // Shift and the wheel sideways, so with Shift the larger delta
+    // counts. What is left of a click is forgotten after a pause, so a
+    // nudge long after a touchpad's swipe does not step. While the
+    // picture is dragged, with either button, the wheel steps nothing.
+    public function alt-wheel(e: PointerScrollEvent, held: bool) -> bool {
+        if (!e.modifiers.alt || !root.alt-steps) { return false; }
+        if (held || root.mid-down) {
+            root.step-acc = 0;
+            return true;
+        }
+        let d = e.modifiers.shift && abs(e.delta-x) > abs(e.delta-y) ? e.delta-x : e.delta-y;
+        let dy = d / 1px;
+        if (root.step-acc * dy < 0 || animation-tick() - root.step-at > 300ms) {
+            root.step-acc = 0;
+        }
+        root.step-at = animation-tick();
+        root.step-acc += dy;
+        if (abs(root.step-acc) >= 60) {
+            let back = root.step-acc > 0;
+            root.step-acc -= (back ? 60 : -60) * floor(abs(root.step-acc) / 60);
+            root.alt-step(back, e.modifiers.shift);
+        }
+        return true;
+    }
     /// A middle click on the picture: 200% there, or back to the zoom
     /// it came from.
     callback toggle-zoom-200(length, length);
@@ -177,6 +290,10 @@ export component Viewport inherits Rectangle {
     /// icon is missing, and then the cursor stays a crosshair.
     property <image> dropper: @image-url("../icons/pipette.svg");
     in property <bool> placeholder;
+    /// True while Library Loupe on Developed is developing the active frame.
+    in property <bool> developing: false;
+    /// True when the active frame's develop failed in Library Loupe on Developed.
+    in property <bool> unmade: false;
     // The frame's Original shows in place of the edit: the tools'
     // overlays are hidden, as over the placeholder, and a press with
     // a tool in hand turns the edit back rather than act on a picture
@@ -327,6 +444,8 @@ export component Viewport inherits Rectangle {
     // each side on the picture, its start and end as fractions of the
     // side: top, bottom (left to right), left, right (top to bottom).
     in property <bool> crop-past-edge;
+    // What is past it is filled on the view, and has no mark.
+    in property <bool> corners-filled;
     in property <[bool]> crop-handles-out;
     in property <[float]> crop-sides-on;
     in property <length> crop-top;
@@ -373,6 +492,14 @@ export component Viewport inherits Rectangle {
     in property <string> sync-note;
     callback sync-retry();
     in property <string> placeholder-status;
+    in property <string> picture-pill;
+    /// Status plate busy meter, excluding develops covered by the Developing pill.
+    in property <bool> plate-busy: root.busy;
+    property <string> plate-words: root.placeholder && root.placeholder-status != "" ? root.placeholder-status : root.status;
+    property <bool> plate-up: !root.plate-hidden
+        && (root.plate-words != "" || root.plate-busy || root.filling || root.sync-note != "");
+    /// Top edge of the status plate.
+    property <length> plate-top: root.height - 24px - Theme.space-3;
     /// The plate put away with the panels, by Tab.
     in property <bool> plate-hidden: false;
     // How far the status line's plate starts in from the left: past the
@@ -422,6 +549,18 @@ export component Viewport inherits Rectangle {
     /// Set when such a drag panned, for Space's release: a tap still
     /// zooms, a hold that panned does not.
     in-out property <bool> hand-panned;
+    /// Space alone, the hand over the crop, the level, and a guide:
+    /// Shift there is the finer turn's.
+    in property <bool> hand-space;
+    /// A press of the crop's, the level's, or a guide's under way.
+    out property <bool> crop-dragging: root.crop-handle-down || (root.crop-mode && ta.held)
+        || (root.line-dragging && !root.bare && (root.level-mode || root.guide-mode != ""));
+    // The level's or a guide's stroke being drawn.
+    property <bool> line-dragging;
+    // The hand's area over those tools (`crop-hand`) has a left press,
+    // or a middle one: it stays up for the release, Space let go or not.
+    property <bool> crop-hand-down;
+    property <bool> crop-hand-mid;
     // A tool that acts on a press on the picture.
     property <bool> tool-held: root.placing != "" || root.picking != "" || root.retouch-mode != ""
         || root.crop-mode || root.level-mode || root.guide-mode != "" || root.crop-draw-armed;
@@ -923,6 +1062,9 @@ export component Viewport inherits Rectangle {
                 }
                 return accept;
             }
+            // Alt and the wheel step the frames. Ctrl and a tool in
+            // hand keep the wheel.
+            if (root.alt-wheel(e, self.pressed)) { return accept; }
             // A mouse wheel's click is a single vertical delta of whole
             // clicks (Slint makes a line 60 px) and zooms a step.
             // Anything else, or with a sideways part, is a touchpad's,
@@ -978,23 +1120,30 @@ export component Viewport inherits Rectangle {
             ry: self.rx;
         }
     }
-    // The word for the camera's JPEG standing in for a
-    // develop, in the corner of the picture it is over:
-    // the status line says the rest, and both go the
-    // moment the develop lands.
-    if root.placeholder: Rectangle {
+    // Developing pill in Library Loupe on Developed, lifted above the status plate.
+    if root.developing: loupe-developing := DevelopingPlate {
+        x: Theme.space-3 + root.plate-inset;
+        y: root.plate-up ? root.plate-top - self.height - Theme.space-1 : root.plate-top;
+        height: 24px;
+        ground: root.plate-ground;
+    }
+    // Picture pill and warning badge in the top-left corner.
+    HorizontalLayout {
         x: Theme.space-3;
         y: Theme.space-3;
-        width: placeholder-word.width + 2 * Theme.space-3;
+        width: self.preferred-width;
         height: 24px;
-        border-radius: Theme.radius-sm;
-        background: root.plate-ground;
-        placeholder-word := Text {
-            // The word over the stand-in picture while the frame develops
-            text: @tr("camera preview");
-            color: Theme.over-text;
-            font-size: Theme.font-xs;
-            vertical-alignment: center;
+        spacing: Theme.space-1;
+        if (root.placeholder || (root.culling && root.compare-tiles.length == 0))
+            && root.picture-pill != "": picture-pill-plate := PicturePill {
+            words: root.picture-pill;
+            height: 24px;
+            pad: Theme.space-3;
+            ground: root.plate-ground;
+        }
+        if root.unmade && root.compare-tiles.length == 0: UnmadeMark {
+            height: 24px;
+            ground: root.plate-ground;
         }
     }
     // Culling's answer to a key, where the culler is looking: the
@@ -1073,6 +1222,10 @@ export component Viewport inherits Rectangle {
         height: t.h * 1px;
         border-width: t.on ? 2px : 0;
         border-color: Theme.overlay;
+        // Bottom edge for tile pills, lifted above the status plate when it is visible.
+        property <length> pill-foot: root.plate-up
+            ? min(self.height - Theme.space-2, root.plate-top - self.y - Theme.space-1)
+            : self.height - Theme.space-2;
         name-plate := Rectangle {
             x: Theme.space-2;
             y: Theme.space-2;
@@ -1087,9 +1240,16 @@ export component Viewport inherits Rectangle {
                 vertical-alignment: center;
             }
         }
+        if t.unmade: UnmadeMark {
+            x: name-plate.x + name-plate.width + Theme.space-1;
+            y: name-plate.y;
+            height: name-plate.height;
+            ground: root.plate-ground;
+        }
         // The frame that stays while the arrows change the other.
         if t.kept: Rectangle {
-            x: name-plate.x + name-plate.width + Theme.space-1;
+            x: name-plate.x + name-plate.width + Theme.space-1
+                + (t.unmade ? name-plate.height + Theme.space-1 : 0px);
             y: name-plate.y;
             width: kept-word.width + 2 * Theme.space-2;
             height: name-plate.height;
@@ -1102,6 +1262,21 @@ export component Viewport inherits Rectangle {
                 font-size: Theme.font-xs;
                 vertical-alignment: center;
             }
+        }
+        // Developing pill while the tile's developed picture is being generated.
+        if t.developing: tile-developing := DevelopingPlate {
+            x: Theme.space-2;
+            y: parent.pill-foot - self.height;
+            ground: root.plate-ground;
+        }
+        // Picture pill on Compare tiles. On Developed, shown only when no
+        // develop is coming, while zoomed onto the full camera JPEG, or on a
+        // Compare versions tile zoomed in on its edit.
+        if t.picture != "": tile-camera := PicturePill {
+            words: t.picture;
+            x: Theme.space-2;
+            y: parent.pill-foot - self.height;
+            ground: root.plate-ground;
         }
         ThumbBadges {
             x: parent.width - self.width - Theme.space-2;
@@ -1408,6 +1583,11 @@ export component Viewport inherits Rectangle {
             dropped => { root.crop-dropped(); }
             middle(e, x, y) => { root.middle-at(e, x, y); }
             double-clicked => { root.crop-done(); }
+            // The keys are the picture's here as outside the crop, so
+            // Space is heard with the crop filling the view.
+            changed has-hover => {
+                if (self.has-hover && !root.typing) { root.focus-keys(); }
+            }
         }
         if !root.crop-past-edge: Rectangle { x: cl; y: ct; width: cw; height: ch; border-width: 1px; border-color: #ffffffcc; }
         // Let past the edge, each side is solid where it lies on the
@@ -1574,7 +1754,7 @@ export component Viewport inherits Rectangle {
     // Out of crop mode, a frame let past the picture's edge: the
     // stretches of its edge the picture does not reach, in the
     // warning's red, just inside the frame.
-    if !root.crop-mode && root.crop-past-edge && !root.bare && root.crop-sides-on.length == 8: Rectangle {
+    if !root.crop-mode && root.crop-past-edge && !root.corners-filled && !root.bare && root.crop-sides-on.length == 8: Rectangle {
         property <length> cl: root.crop-left;
         property <length> ct: root.crop-top;
         property <length> cw: root.crop-width;
@@ -1687,6 +1867,7 @@ export component Viewport inherits Rectangle {
                     : p.icon == PinIcon.luminance ? @image-url("../icons/sun.svg")
                     : p.icon == PinIcon.color ? @image-url("../icons/palette.svg")
                     : p.icon == PinIcon.landscape ? @image-url("../icons/mountain.svg")
+                    : p.icon == PinIcon.fill-frame ? @image-url("../icons/mask-fill-frame.svg")
                     : @image-url("../icons/users-round.svg");
             }
             pin-ta := TouchArea {
@@ -1878,9 +2059,13 @@ export component Viewport inherits Rectangle {
         property <length> y0;
         property <length> x1;
         property <length> y1;
-        property <bool> dragging: false;
+        property <bool> dragging <=> root.line-dragging;
+        init => { root.line-dragging = false; }
         level := TouchArea {
             mouse-cursor: root.mid-down ? MouseCursor.grabbing : MouseCursor.crosshair;
+            changed has-hover => {
+                if (self.has-hover && !root.typing) { root.focus-keys(); }
+            }
             pointer-event(e) => {
                 // The middle button's pan, as on the picture.
                 if ((e.button == PointerEventButton.middle && !self.pressed) || root.mid-down) {
@@ -1941,7 +2126,8 @@ export component Viewport inherits Rectangle {
         property <length> y0;
         property <length> x1;
         property <length> y1;
-        property <bool> dragging: false;
+        property <bool> dragging <=> root.line-dragging;
+        init => { root.line-dragging = false; }
         guide := TouchArea {
             mouse-cursor: root.mid-down ? MouseCursor.grabbing : MouseCursor.crosshair;
             changed has-hover => {
@@ -2031,19 +2217,54 @@ export component Viewport inherits Rectangle {
             }
         }
     }
+    // The hand over the crop, its handles, Draw, the level, and a
+    // guide: over them all while Space is held, so a left drag pans
+    // from anywhere and none of them hears it. A drag of theirs under
+    // way keeps the pointer until its release.
+    if root.crop-hand-down || root.crop-hand-mid || (root.hand-space && !root.placeholder
+            && (root.crop-mode || root.level-mode || root.guide-mode != "")): crop-hand := CropHandle {
+        property <length> last-x;
+        property <length> last-y;
+        property <bool> moved-off;
+        property <bool> on-canvas;
+        width: 100%;
+        height: 100%;
+        cursor: root.crop-hand-down ? MouseCursor.grabbing : MouseCursor.grab;
+        // The keys stay where they are, a slider's of the tab too.
+        grabbed(_) => {
+            root.crop-hand-down = true;
+            self.last-x = 0;
+            self.last-y = 0;
+            self.moved-off = false;
+            self.on-canvas = !root.picture-at(self.mouse-x, self.mouse-y);
+        }
+        dragged(_, dx, dy) => {
+            if (abs(dx) > 4px || abs(dy) > 4px) { self.moved-off = true; }
+            if (self.moved-off && !self.on-canvas) {
+                root.pan(dx - self.last-x, dy - self.last-y);
+                root.hand-panned = true;
+            }
+            self.last-x = dx;
+            self.last-y = dy;
+        }
+        dropped => { root.crop-hand-down = false; }
+        middle(e, x, y) => {
+            root.middle-at(e, x, y);
+            root.crop-hand-mid = root.mid-down;
+        }
+    }
     // Status, bottom left, on a soft plate; a bar runs while
     // a develop is on its way. Nothing to say, no plate.
     plate := Rectangle {
-        visible: !root.plate-hidden
-            && (status-text.text != "" || root.busy || root.filling || root.sync-note != "");
+        visible: root.plate-up;
         x: Theme.space-3 + root.plate-inset;
-        y: parent.height - self.height - Theme.space-3;
-        width: status-text.width + 2 * Theme.space-3 + (root.busy || root.filling ? 72px : 0)
+        y: root.plate-top;
+        width: status-text.width + 2 * Theme.space-3 + (root.plate-busy || root.filling ? 72px : 0)
             + (root.sync-note != "" ? sync-text.width + Theme.space-3 : 0);
         height: 24px;
         border-radius: Theme.radius-md;
         background: root.plate-ground;
-        if root.busy: busy-bar := Meter {
+        if root.plate-busy: busy-bar := Meter {
             x: Theme.space-3;
             y: (parent.height - self.height) / 2;
             width: 60px;
@@ -2063,11 +2284,11 @@ export component Viewport inherits Rectangle {
             dot: false;
         }
         status-text := Text {
-            text: root.placeholder && root.placeholder-status != "" ? root.placeholder-status : root.status;
+            text: root.plate-words;
             color: Theme.over-text-secondary;
             font-size: Theme.font-xs;
             vertical-alignment: center;
-            x: Theme.space-3 + (root.busy || root.filling ? 72px : 0);
+            x: Theme.space-3 + (root.plate-busy || root.filling ? 72px : 0);
             height: 100%;
         }
         sync-text := Text {

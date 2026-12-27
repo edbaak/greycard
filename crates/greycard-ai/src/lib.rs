@@ -10,6 +10,7 @@
 //! The one exception is the learned highlight fill's small network,
 //! greycard's own, whose weights are built in ([`highlight`], §719).
 
+pub mod borrow;
 pub mod cache;
 pub mod denoise;
 pub mod depth;
@@ -19,6 +20,8 @@ pub mod image;
 pub mod landscape;
 pub mod matte;
 pub mod moving;
+pub mod npu;
+pub mod peaks;
 pub mod ram;
 pub mod refine;
 pub mod registry;
@@ -42,7 +45,7 @@ pub use registry::{
     DENOISE_BALANCED, DENOISE_BEST, DENOISE_FAST, DENOISE_XTRANS_BALANCED, DENOISE_XTRANS_BEST,
     DENOISE_XTRANS_FAST, DENOISERS, DEPTH, FILL, Kind, MODELS, Model, REMOVE, REMOVE_FAST, RETIRED,
     Retired, Runtime, SAM, SAM3, SKY, SUBJECT, SUBJECT_WEBGPU, UNLISTED, XTRANS_DENOISERS,
-    cpu_runtime, denoiser, denoiser_for, for_mosaic, model, takes_xtrans, tier_of,
+    cpu_runtime, denoiser, denoiser_for, for_mosaic, model, openvino_npu, takes_xtrans, tier_of,
 };
 pub use remove::Remove;
 pub use runtime::Provider;

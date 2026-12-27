@@ -397,6 +397,13 @@ fn write_container<W: Write + Seek>(
         }
     }
     let root = dng.root_ifd_mut();
+    // The body as the camera wrote it, as an Adobe DNG has it. rawler
+    // wrote the tidied names, which stay in UniqueCameraModel, what a
+    // profile is matched by; its reader looks a DNG's Make and Model up
+    // in its table of cameras, and tidies them to the same ones.
+    if let Some(camera) = &frame.shot.camera {
+        crate::exif::put_camera(root, &camera.make, &camera.model);
+    }
     root.add_tag(ExifTag::Orientation, orientation_code(frame.orientation));
     root.add_tag(
         TiffCommonTag::Software,
@@ -628,6 +635,69 @@ mod tests {
             for px in developed.image.pixels() {
                 assert!(px.iter().all(|v| (v - 1.0).abs() < 2e-2), "{px:?}");
             }
+        }
+    }
+
+    /// A DNG names the body as the camera wrote it, for every camera the
+    /// decoder knows, and reads back as the same body: the tidied names
+    /// the index, the lens database, and the baselines go by, from the
+    /// frame and from the header alone. `UniqueCameraModel`, what a
+    /// profile is matched by, stays the tidied names.
+    #[test]
+    fn a_dng_names_the_body_as_the_camera_wrote_it_and_reads_back_as_the_same_one() {
+        use crate::raw::CameraTags;
+        use ::rawler::formats::tiff::GenericTiffReader;
+        use ::rawler::formats::tiff::reader::TiffReader;
+        let mut bodies: Vec<[String; 4]> = ::rawler::global_loader()
+            .get_cameras()
+            .values()
+            .map(|c| [&c.make, &c.model, &c.clean_make, &c.clean_model].map(String::clone))
+            .filter(|b| b.iter().all(|s| !s.is_empty()))
+            .collect();
+        bodies.sort();
+        bodies.dedup();
+        for named in [
+            ["NIKON CORPORATION", "NIKON Z 8", "Nikon", "Z 8"],
+            ["SONY", "ILCE-7M4", "Sony", "ILCE-7M4"],
+        ] {
+            assert!(bodies.iter().any(|b| b == &named), "{named:?}");
+        }
+        // One the decoder does not know keeps the file's names.
+        bodies.push(["ACME CORP.", "ACME 1", "ACME CORP.", "ACME 1"].map(String::from));
+        let mut frame = flat_frame();
+        let image = demosaic(&frame, &DevelopSettings::default()).unwrap().image;
+        for [make, model, clean_make, clean_model] in &bodies {
+            frame.make.clone_from(clean_make);
+            frame.model.clone_from(clean_model);
+            frame.shot.camera = CameraTags::new(make, model);
+            let mut buf = Cursor::new(Vec::new());
+            let options = LinearDngOptions::default();
+            write_linear_dng(&mut buf, &frame, &image, [2.0, 1.0, 4.0], &options).unwrap();
+            let bytes = buf.into_inner();
+
+            let reader = GenericTiffReader::new_with_buffer(&bytes, 0, 0, None).unwrap();
+            let text = |tag: u16| {
+                reader
+                    .root_ifd()
+                    .get_entry(tag)
+                    .and_then(|e| e.value.as_string().cloned())
+                    .unwrap_or_default()
+            };
+            assert_eq!(&text(TiffCommonTag::Make.into()), make);
+            assert_eq!(&text(TiffCommonTag::Model.into()), model);
+            assert_eq!(
+                text(DngTag::UniqueCameraModel.into()),
+                format!("{clean_make} {clean_model}")
+            );
+
+            let back = RawlerDecoder.decode_bytes(&bytes).unwrap();
+            assert_eq!((&back.make, &back.model), (clean_make, clean_model));
+            assert_eq!(back.shot.camera, frame.shot.camera);
+            let probe = crate::decode::rawler_backend::probe_source(
+                &::rawler::rawsource::RawSource::new_from_slice(&bytes),
+            )
+            .unwrap();
+            assert_eq!((&probe.make, &probe.model), (clean_make, clean_model));
         }
     }
 

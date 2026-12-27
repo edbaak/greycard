@@ -118,7 +118,10 @@ impl Held {
 /// The CA correction, the lens correction, and the defringe on the
 /// device make their working sets for a run inside the making and let
 /// them go before the next stage, as the demosaic does; none asks the
-/// card for room. The X-Trans CA's is the one with a figure of its own
+/// card for room. Two lens corrections or more in a row hold a second
+/// picture there, 24 a pixel, and beside the picture in memory 36,
+/// under the making's 45 and under the demosaic's on the card. The
+/// X-Trans CA's is the one with a figure of its own
 /// (`ca_xtrans`): the mosaic, two corrected planes, the green, the
 /// stand-in's padded green and the factors at a ninth, 21.3 a pixel,
 /// and 33.3 with the follower of a frame with headroom (its mosaic and
@@ -182,6 +185,7 @@ impl Held {
 /// | a mask's Sharpen: `DetailPlanes::sharpen` (f16), and the viewport's "sharpen delta" (R16Float) | both | 2 + 2 |
 /// | a range mask under the Detail section: `DetailPlanes::sample` (three f32), and the viewport's "range sample" (Rgba16Float) | both | 12 + 8 |
 /// | a refined mask: the refined masks' picture (`MaskPicture`, three f16) | memory | 6 |
+/// | a film: its whole print, the half floats sent to the window, held for a save's pictures (`FrameKept::printed`, four f16) | memory | 8 |
 ///
 /// A mask's own raster ("brushes", R8Unorm, and its strokes in memory)
 /// is at most 4096 wide whatever the frame, and is not counted.
@@ -218,11 +222,12 @@ pub struct Cost {
     pub after_local_contrast: u64,
     pub after_dehaze: u64,
     /// A mask's Detail bands, its sharpen's delta, the range masks'
-    /// sample, and the refined masks' picture.
+    /// sample, the refined masks' picture, and a film's print.
     pub bands: Held,
     pub delta: Held,
     pub sample: Held,
     pub refined: Held,
+    pub printed: Held,
 }
 
 /// The figures of [`Cost`].
@@ -255,6 +260,10 @@ pub const COST: Cost = Cost {
         memory: 6,
         device: 0,
     },
+    printed: Held {
+        memory: 8,
+        device: 0,
+    },
 };
 
 /// What of an edit changes what the open frame holds: the Detail
@@ -270,6 +279,9 @@ pub struct Uses {
     /// The X-Trans blend into the demosaic at the making's end: an
     /// X-Trans frame whose method blends ([`Cost::xtrans_blend`]).
     pub xtrans_blend: bool,
+    /// A film, whose print is held for a save's pictures
+    /// ([`Cost::printed`]).
+    pub film: bool,
 }
 
 impl Uses {
@@ -282,6 +294,7 @@ impl Uses {
         sample: false,
         refined: false,
         xtrans_blend: false,
+        film: false,
     };
 
     /// What `edit` asks for, as the window's walk keeps it
@@ -297,6 +310,7 @@ impl Uses {
             sample: edit.samples_before_detail(),
             refined: greycard_render::refine::refines(edit),
             xtrans_blend: false,
+            film: edit.film.acts(),
         }
     }
 
@@ -339,6 +353,7 @@ impl Cost {
             on(uses.delta, self.delta),
             on(uses.sample, self.sample),
             on(uses.refined, self.refined),
+            on(uses.film, self.printed),
         ];
         let memory: u64 = beside.iter().map(|h| h.memory).sum();
         match gpu {
@@ -679,6 +694,7 @@ mod tests {
             sample: true,
             refined: true,
             xtrans_blend: false,
+            film: false,
         };
         let held = |gpu, uses| COST.charged(px, gpu, uses).0;
         assert_eq!(held(Gpu::Unified, Uses::NONE), 53 * px);
@@ -695,5 +711,29 @@ mod tests {
         edit.detail.dehaze = 0.2;
         let uses = Uses::of(&edit);
         assert!(uses.local_contrast && uses.dehaze && !uses.bands);
+    }
+
+    /// A film's print, held for a save's pictures, is eight bytes a
+    /// pixel of memory on every path while the film acts, and nothing
+    /// with it off.
+    #[test]
+    fn a_film_adds_its_print_in_memory() {
+        let px = 1000;
+        let film = Uses {
+            film: true,
+            ..Uses::NONE
+        };
+        for gpu in [Gpu::Unified, Gpu::Discrete, Gpu::None] {
+            let held = |uses| COST.charged(px, gpu, uses).0;
+            assert_eq!(held(film), held(Uses::NONE) + 8 * px, "{gpu:?}");
+        }
+        let mut edit = greycard_edit::Edit::default();
+        edit.film.enabled = true;
+        edit.film.negative = "kodak_portra_400".into();
+        edit.film.paper = "kodak_portra_endura".into();
+        assert!(edit.film.acts());
+        assert!(Uses::of(&edit).film);
+        edit.film.enabled = false;
+        assert!(!Uses::of(&edit).film);
     }
 }

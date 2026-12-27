@@ -99,10 +99,14 @@ export component JobLine inherits Rectangle {
                 color: root.job.waiting ? Theme.text-secondary : Theme.text;
                 overflow: elide;
             }
-            Text {
+            // A failure's reason wraps, onto six lines at most, so it
+            // can be read; any other line stays one, cut at its end.
+            line-text := Text {
                 text: root.job.line;
                 font-size: Theme.font-xs;
                 color: root.job.phase == "failed" ? Theme.warn-red : Theme.text-secondary;
+                wrap: root.job.phase == "failed" ? word-wrap : no-wrap;
+                max-lines: root.job.phase == "failed" ? 6 : 0;
                 overflow: elide;
             }
             Meter {

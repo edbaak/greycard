@@ -470,6 +470,7 @@ fn ids_made_at_schema_10_are_made_alike_by_every_build() {
         );
         let back: Edit = serde_json::from_str(text).unwrap();
         assert_eq!(back, *edit, "{name}: reads back as written");
+        assert!(back.same_brush_settings(edit), "{name}: its brushes");
     }
 }
 
@@ -644,7 +645,9 @@ fn quick_brush_defaults_are_sparse_and_read_back() {
         written["adjustments"][0]["masking_brush"],
         serde_json::json!({"id": "midtones-minus", "radius": 0.1})
     );
-    assert_eq!(serde_json::from_value::<Edit>(written).unwrap(), edit);
+    let back = serde_json::from_value::<Edit>(written).unwrap();
+    assert_eq!(back, edit);
+    assert!(back.same_brush_settings(&edit));
 }
 
 /// A number reads as written: an f32's shortest text reads into the
@@ -724,6 +727,7 @@ mask.rs: enum Shape: struct variant Background
 mask.rs: enum Shape: struct variant Brush
 mask.rs: enum Shape: struct variant Color
 mask.rs: enum Shape: struct variant Depth
+mask.rs: enum Shape: struct variant FillFrame
 mask.rs: enum Shape: struct variant Landscape
 mask.rs: enum Shape: struct variant Linear
 mask.rs: enum Shape: struct variant Luminance

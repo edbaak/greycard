@@ -15,7 +15,7 @@
 //! Every operation has a CPU reference implementation here. GPU
 //! implementations, when they arrive, are tested against these.
 //!
-//! A picture that is not a raw (a JPEG, PNG or TIFF) enters at the end
+//! A picture that is not a raw (a JPEG, PNG, TIFF, or JPEG XL) enters at the end
 //! of that list through [`picture`]: its samples taken through the
 //! file's own curve and primaries into the working space, upright.
 //!
@@ -55,6 +55,7 @@ pub mod image;
 pub mod kept;
 pub mod lut;
 pub mod merge;
+pub mod network;
 pub mod opcodes;
 pub mod output;
 pub mod picture;

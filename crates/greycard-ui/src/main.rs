@@ -132,7 +132,7 @@ pub(crate) use greycard_slint::*;
     about = "RAW editor: open a file or a folder, develop it, export it"
 )]
 struct Cli {
-    /// A RAW, JPEG, PNG or TIFF file to open, or a directory of them.
+    /// A RAW, JPEG, PNG, TIFF, or JPEG XL file to open, or a directory of them.
     /// Without one: the last file's folder if the settings remember
     /// one that still exists, else the desktop's folder chooser.
     path: Option<PathBuf>,
@@ -549,6 +549,12 @@ struct Cli {
     /// to its frame, then quit with the mean
     #[arg(long, value_name = "N", hide = true)]
     time_texture: Option<u32>,
+    /// Once the first develop is at rest, drag each of these sliders as
+    /// a hand does, logging the pictures the drag showed, the gap
+    /// between its frames, and the time from its release to the picture
+    /// at rest, then quit
+    #[arg(long, value_name = "SLIDERS", value_delimiter = ',', hide = true)]
+    time_drag: Vec<panel::time_drag::Slider>,
     /// Open with the before and after view on (Y), side by side, or
     /// split: for the timing runs, a slider timed with the view open
     /// against the same run without it
@@ -719,6 +725,11 @@ enum Fetch {
     /// Every model this machine runs, at once, asked once unprompted
     /// (`panel::models::offer_once`).
     Every,
+    /// Intel's OpenVINO provider, for the learned denoiser on this
+    /// machine's NPU, offered after a develop that ran the denoiser
+    /// (`panel::assets::offer_npu_once`): declined, the denoiser stays
+    /// where it ran, and it is not offered again this session.
+    Npu(&'static greycard_ai::Runtime),
 }
 
 /// A change to one frame's sidecar, by its number in the list, made
@@ -852,6 +863,8 @@ impl State {
                 xmp_sidecars: false,
                 placement: greycard_edit::Placement::Beside,
                 lens_on_new: true,
+                default_preset: String::new(),
+                starts: Default::default(),
                 author: String::new(),
                 copyright: String::new(),
                 deletes_allowed: false,
@@ -940,6 +953,7 @@ impl State {
                 badge_timer: slint::Timer::default(),
                 tags: tags::History::default(),
                 hold: None,
+                left: None,
                 placeholder: None,
                 // Previews come back to the UI thread as the worker's do.
                 prefetch: {
@@ -1056,14 +1070,17 @@ impl State {
                 drawn_generation: 0,
                 drawn_planes: None,
                 picture_asked: None,
+                corners: Default::default(),
                 as_shot_white: None,
                 before_as_shot: None,
                 white_cache: None,
                 shown_white: None,
                 debounce: slint::Timer::default(),
+                held_pause: slint::Timer::default(),
                 live: None,
                 send_now: false,
                 held_reduced: Default::default(),
+                held_in_full: false,
                 save_timer: slint::Timer::default(),
                 moving: None,
                 checked: Vec::new(),
@@ -1112,6 +1129,7 @@ impl State {
                 crop_turn: None,
                 crop_start: Default::default(),
                 crop_last: "Free".into(),
+                crop_last_portrait: None,
                 crop_start_due: false,
                 crop_fit_due: None,
                 fill_choice: None,
@@ -1123,12 +1141,15 @@ impl State {
                 choosing: None,
                 part_pending: None,
                 landscape_pending: None,
+                people_asked: false,
+                landscape_asked: false,
                 landscape_offer: None,
                 part_asks: HashMap::new(),
                 part_dismissed: Default::default(),
                 people_all: Default::default(),
                 picking: None,
                 wheel_rest: None,
+                curve_rest: RefCell::new(None),
                 mask_drag: None,
                 rasters: HashMap::new(),
                 refined: HashMap::new(),
@@ -1157,6 +1178,8 @@ impl State {
                 lens_depth_pending: false,
                 focus_shown: None,
                 asked: HashMap::new(),
+                sent_from: HashMap::new(),
+                tried: HashMap::new(),
                 masks_failed: HashMap::new(),
                 mask_tries: HashMap::new(),
                 retries: HashMap::new(),
@@ -1251,6 +1274,7 @@ pub(crate) fn install_callbacks(app: &App, state: Rc<Shared>, worker: Rc<Worker>
     sidebars::show(app);
     keys::install_sheet(app, &state);
     window_fit::full_screen::install(app);
+    window_fit::title_bar::install(app);
     window_fit::menu_bar::install(app, &state);
     window_fit::install_quit(app);
     panel::cull::install(app, &state, &worker);
@@ -1295,6 +1319,7 @@ pub(crate) fn install_callbacks(app: &App, state: Rc<Shared>, worker: Rc<Worker>
     panel::sync::install(app, &state, &worker);
     panel::menu::install(app, &state, &worker);
     panel::strip_bar::install(app, &state, &worker);
+    panel::strip_look::install(app, &state);
     panel::pop_menu::install(app);
     picture_tip::install(app, &state);
     toast::install(app, &state.borrow().window.toasts);

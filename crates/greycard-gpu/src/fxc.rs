@@ -24,8 +24,10 @@
 //! We hold every shader to having no nested write of the kind, in or
 //! out of a loop, and no component write but inside loops that all
 //! count from a constant to a constant, those around the calls that
-//! reach it included. The variable is a function's, a private one, or
-//! one a pointer argument points to.
+//! reach it included, and by an index made of their counters and
+//! constants alone: unrolling makes no other index a constant. The
+//! variable is a function's, a private one, or one a pointer argument
+//! points to.
 //!
 //! FXC also drops a loop it reckons runs no times, with a warning
 //! (X3557) and no error, so the pipeline is made and the shader runs
@@ -56,6 +58,10 @@ pub struct Write {
     /// It writes a vector's component or a matrix's column: FXC writes
     /// one only by unrolling a counted loop around it.
     pub component: bool,
+    /// Where it is a component write, its index is made only of
+    /// constants and the counters of the counted loops around it, so
+    /// unrolling them makes it a constant. True of any other write.
+    pub by_counter: bool,
     /// It is inside a loop.
     pub in_loop: bool,
     /// The innermost loop around it counts from a constant to a
@@ -108,6 +114,7 @@ pub fn dynamic_array_writes(source: &str) -> Vec<Write> {
                 line: call.line,
                 nested: false,
                 component: false,
+                by_counter: true,
                 in_loop: true,
                 constant_bound: call.loops.last().copied().unwrap_or(false),
                 every_bound: call.loops.iter().all(|&b| b),
@@ -119,14 +126,17 @@ pub fn dynamic_array_writes(source: &str) -> Vec<Write> {
 }
 
 /// The writes in `source` FXC cannot compile: every
-/// [`Write::nested`], and a [`Write::component`] or a call
+/// [`Write::nested`], a [`Write::component`] or a call
 /// [`Write::through`] one not inside loops that are all
-/// [`Write::every_bound`].
+/// [`Write::every_bound`], and a component write not
+/// [`Write::by_counter`].
 pub fn unaddressable_writes(source: &str) -> Vec<Write> {
     dynamic_array_writes(source)
         .into_iter()
         .filter(|w| {
-            w.nested || ((w.component || w.through.is_some()) && !(w.in_loop && w.every_bound))
+            w.nested
+                || !w.by_counter
+                || ((w.component || w.through.is_some()) && !(w.in_loop && w.every_bound))
         })
         .collect()
 }
@@ -194,14 +204,24 @@ struct Call {
     loops: Vec<bool>,
 }
 
+/// What a store's pointer indexes by a non-constant index.
+struct Index {
+    /// [`Write::nested`].
+    nested: bool,
+    /// [`Write::component`].
+    component: bool,
+    /// [`Write::by_counter`].
+    by_counter: bool,
+}
+
 struct Walk<'a> {
     module: &'a naga::Module,
     function: &'a naga::Function,
     handle: Option<naga::Handle<naga::Function>>,
     source: &'a str,
-    /// For each loop around the statement, whether it has a constant
-    /// bound.
-    loops: Vec<bool>,
+    /// For each loop around the statement, its counter where it has a
+    /// constant bound.
+    loops: Vec<Option<naga::Handle<naga::LocalVariable>>>,
     found: &'a mut Found,
 }
 
@@ -248,15 +268,21 @@ impl Walk<'_> {
                             set.push(v);
                         }
                     }
-                    if let Some((nested, component)) = self.dynamic_index(*pointer) {
+                    if let Some(Index {
+                        nested,
+                        component,
+                        by_counter,
+                    }) = self.dynamic_index(*pointer)
+                    {
                         self.found.out.push(Write {
                             function: self.function.name.clone().unwrap_or_default(),
                             line: span.location(self.source).line_number,
                             nested,
                             component,
+                            by_counter,
                             in_loop: !self.loops.is_empty(),
-                            constant_bound: self.loops.last().copied().unwrap_or(false),
-                            every_bound: self.loops.iter().all(|&b| b),
+                            constant_bound: self.loops.last().is_some_and(Option::is_some),
+                            every_bound: self.loops.iter().all(Option::is_some),
                             through: None,
                         });
                     }
@@ -266,19 +292,16 @@ impl Walk<'_> {
                     caller: self.handle,
                     callee: *function,
                     line: span.location(self.source).line_number,
-                    loops: self.loops.clone(),
+                    loops: self.loops.iter().map(Option::is_some).collect(),
                 }),
                 _ => {}
             }
         }
     }
 
-    /// Where `pointer` indexes a function's, a private, or a pointer
-    /// argument's variable by a non-constant index: whether an array so
-    /// indexed is nested (reached through a member or another array),
-    /// and whether a vector or a matrix is so indexed. None where
-    /// neither.
-    fn dynamic_index(&self, pointer: naga::Handle<naga::Expression>) -> Option<(bool, bool)> {
+    /// What `pointer` indexes in a function's, a private, or a pointer
+    /// argument's variable by a non-constant index. None where nothing.
+    fn dynamic_index(&self, pointer: naga::Handle<naga::Expression>) -> Option<Index> {
         use naga::Expression as E;
         let pointee = |ty: naga::Handle<naga::Type>| match self.module.types[ty].inner {
             naga::TypeInner::Pointer {
@@ -320,6 +343,7 @@ impl Walk<'_> {
         let types = &self.module.types;
         let mut ty = Some(&types[root_ty].inner);
         let (mut nested, mut component, mut found) = (false, false, false);
+        let mut by_counter = true;
         for (depth, step) in chain.into_iter().rev().enumerate() {
             use naga::TypeInner as T;
             let dynamic = step.is_err_and(|i| !self.is_constant(i));
@@ -340,13 +364,33 @@ impl Walk<'_> {
                     if dynamic {
                         found = true;
                         component = true;
+                        by_counter &= step.is_err_and(|i| self.of_counters(i));
                     }
                     None
                 }
                 _ => break,
             };
         }
-        found.then_some((nested, component))
+        found.then_some(Index {
+            nested,
+            component,
+            by_counter,
+        })
+    }
+
+    /// Whether `e` is made only of constants and the counters of the
+    /// counted loops around the statement: `k`, `k + 1`, `u32(3 - k)`.
+    fn of_counters(&self, e: naga::Handle<naga::Expression>) -> bool {
+        use naga::Expression as E;
+        match self.function.expressions[e] {
+            E::Load { pointer } => match self.function.expressions[pointer] {
+                E::LocalVariable(v) => self.loops.contains(&Some(v)),
+                _ => false,
+            },
+            E::Unary { expr, .. } | E::As { expr, .. } => self.of_counters(expr),
+            E::Binary { left, right, .. } => self.of_counters(left) && self.of_counters(right),
+            _ => self.is_constant(e),
+        }
     }
 
     /// Whether `e` is a constant: a literal, a named constant, or a
@@ -360,36 +404,40 @@ impl Walk<'_> {
         )
     }
 
-    /// Whether a loop with `body` counts from a constant to a constant:
-    /// its first test (`if cond {} else { break }`, as naga lowers a
-    /// `for`) compares a variable whose start is a constant with a
-    /// constant, its start the variable's initializer or a store in
-    /// `set` (the locals set to a constant before the loop).
+    /// The counter of a loop with `body` that counts from a constant to
+    /// a constant, None where it does not: its first test
+    /// (`if cond {} else { break }`, as naga lowers a `for`) compares a
+    /// variable whose start is a constant with a constant, its start the
+    /// variable's initializer or a store in `set` (the locals set to a
+    /// constant before the loop).
     fn constant_bound(
         &self,
         body: &naga::Block,
         set: &[naga::Handle<naga::LocalVariable>],
-    ) -> bool {
+    ) -> Option<naga::Handle<naga::LocalVariable>> {
         use naga::Expression as E;
-        let Some(condition) = break_test(body) else {
-            return false;
-        };
+        let condition = break_test(body)?;
         let E::Binary { left, right, .. } = self.function.expressions[condition] else {
-            return false;
+            return None;
         };
         let counter = |e: naga::Handle<naga::Expression>| match self.function.expressions[e] {
             E::Load { pointer } => match self.function.expressions[pointer] {
-                E::LocalVariable(v) => {
-                    set.contains(&v)
-                        || self.function.local_variables[v]
-                            .init
-                            .is_some_and(|i| self.is_constant(i))
-                }
-                _ => false,
+                E::LocalVariable(v) => (set.contains(&v)
+                    || self.function.local_variables[v]
+                        .init
+                        .is_some_and(|i| self.is_constant(i)))
+                .then_some(v),
+                _ => None,
             },
-            _ => false,
+            _ => None,
         };
-        (counter(left) && self.is_constant(right)) || (counter(right) && self.is_constant(left))
+        if self.is_constant(right) {
+            counter(left)
+        } else if self.is_constant(left) {
+            counter(right)
+        } else {
+            None
+        }
     }
 
     /// Whether FXC drops a loop with `body` as one of no iterations
@@ -700,6 +748,53 @@ fn frame(@builtin(global_invocation_id) id: vec3<u32>) {
         let inner = at(27).expect("avg[c]");
         assert!(inner.constant_bound && !inner.every_bound && flagged(27));
         assert_eq!(bad.len(), 2, "{bad:?}");
+    }
+
+    /// Component writes in counted loops, by indices that are their
+    /// counters and indices that are not.
+    const INDICES: &str = "
+@group(0) @binding(0) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    var v = vec4<f32>(0.0);
+    var m = mat4x4<f32>();
+    var own: array<vec4<f32>, 8>;
+    let n = i32(id.x);
+    var j = 0;
+    for (var k = 0; k < 4; k++) {
+        v[k] = 1.0;
+        v[n] = 1.0;
+        v[k + n] = 1.0;
+        v[j] = 1.0;
+        own[n][k] = 1.0;
+    }
+    for (var k = 0; k < 3; k++) {
+        v[k + 1] = 1.0;
+        v[u32(3 - k)] = 1.0;
+        for (var l = 0; l < 4; l++) {
+            v[k] = 1.0;
+            v[l] = 1.0;
+            m[k][l] = 1.0;
+            m[k][n] = 1.0;
+            m[n][l] = 1.0;
+        }
+    }
+    out[0] = v.x + m[0].x + own[0].x;
+}
+";
+
+    #[test]
+    fn a_component_write_is_by_the_loops_own_counter() {
+        let found = dynamic_array_writes(INDICES);
+        let lines: Vec<u32> = unaddressable_writes(INDICES)
+            .iter()
+            .map(|w| w.line)
+            .collect();
+        // `n`, `n` added to the counter, a variable no loop counts, and
+        // a column or a component by `n` beside a counter. Not either
+        // counter of two loops, nor a counter with constants, nor an
+        // array of its own by `n`, which FXC addresses.
+        assert_eq!(lines, [12, 13, 14, 24, 25], "{found:#?}");
     }
 
     /// The loops FXC was seen to drop (X3557, a constant 0 stored for

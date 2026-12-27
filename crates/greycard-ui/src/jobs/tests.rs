@@ -13,6 +13,28 @@ fn export_of(n: usize) -> (Arc<queue::Set>, Of) {
     (set.clone(), Of::Export(set))
 }
 
+/// An export's job says where its frames go, in the words the log has
+/// (`queue::place`).
+#[test]
+fn an_exports_name_says_the_place_the_log_does() {
+    crate::i18n::select_on_this_thread(Some(""));
+    let out = || Some(PathBuf::from("/out"));
+    let sub = || Some(PathBuf::from("export"));
+    for n in [1, 3] {
+        for (folder, sub) in [(out(), None), (out(), sub()), (None, sub()), (None, None)] {
+            let set = queue::Set::new(
+                n,
+                folder,
+                crate::export::Settings::default(),
+                crate::export::OnExists::Increment,
+            )
+            .with_sub(sub);
+            let want = format!("Export {} {}", queue::frames(n), set.place());
+            assert_eq!(export_name(&set), want);
+        }
+    }
+}
+
 /// A job runs, says how far it has got, and ends done; the button's
 /// count and ring follow it, and once it has lingered it goes.
 #[test]
@@ -431,4 +453,195 @@ fn the_jobs_button_shows_only_with_jobs_and_says_the_first() {
         1,
         "the list is open"
     );
+}
+
+/// A failed job's reason is on the list whole: it wraps and its row
+/// grows with it, a word too long for a line breaks inside the row, and
+/// six lines are the most it takes. A short reason, and the line of a
+/// job still running, keep their one line. Rows past the list's height
+/// scroll to the last. At 100% and 200%.
+#[test]
+fn a_failed_jobs_reason_wraps_on_the_list() {
+    use crate::testing::{all_by_id, bounds_of, by_id, settle};
+    // A renderer's own measure of the words, which wraps them.
+    crate::testing::drawing_backend();
+    let app = crate::testing::window(0);
+    let _language = crate::testing::in_language("");
+    let short = "not merged: no room on the disk";
+    let long = "not merged: Ridge_0001.dng and Ridge_0002.dng share no matches: \
+                a panorama wants frames that overlap";
+    let path = format!("not merged: /{}.dng", "a_path_with_no_spaces_".repeat(6));
+    let endless = "the next frame did not go either; ".repeat(40);
+    // The list with these jobs on it: a line each, and whether it failed.
+    let put = |lines: &[(&str, bool)]| {
+        let mut jobs = Jobs::default();
+        for (line, failed) in lines {
+            let id = jobs.start_work("Merge panorama".into(), 0, Kind::Merge, true);
+            if *failed {
+                jobs.mark_failed(id);
+                jobs.finish(id, false, line.to_string());
+            } else {
+                jobs.progress(id, 0, line.to_string());
+            }
+        }
+        jobs.show(&app);
+        settle(&app);
+        if crate::testing::count_id(&app, "TopBar::jobs-rows") == 0 {
+            crate::testing::click_id(&app, "TopBar::jobs-button");
+            settle(&app);
+        }
+    };
+    let capture = |name: &str, scale: f32| {
+        if let Some(dir) = std::env::var_os("GREYCARD_JOBS_CAPTURES") {
+            let shot = app.window().take_snapshot().expect("a drawing backend");
+            image::RgbaImage::from_raw(shot.width(), shot.height(), shot.as_bytes().to_vec())
+                .unwrap()
+                .save(PathBuf::from(dir).join(format!("{name}-{}.png", scale * 100.0)))
+                .unwrap();
+        }
+    };
+    for scale in [1.0, 2.0] {
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+                scale_factor: scale,
+            });
+        // The testing window takes a size as physical and logical both;
+        // the snapshot's buffer is the physical, the layout the logical.
+        app.window().set_size(slint::PhysicalSize::new(
+            (1200.0 * scale) as u32,
+            (700.0 * scale) as u32,
+        ));
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::Resized {
+                size: slint::LogicalSize::new(1200.0, 700.0),
+            });
+        put(&[("merging", false), (long, true), (&path, true)]);
+        capture("wrapped", scale);
+        // One job alone: its line's height and its row's.
+        let lay = |line: &str, failed: bool| {
+            put(&[(line, failed)]);
+            let row = bounds_of(&all_by_id(&app, "TopBar::job-line")[0]);
+            let words = bounds_of(&all_by_id(&app, "JobLine::line-text")[0]);
+            let (at, pane) = by_id(&app, "TopBar::jobs-scroll");
+            let button = app.global::<crate::Theme>().get_control_height();
+            assert!(
+                words.0.x + words.1.width <= row.0.x + row.1.width - button,
+                "at {scale}: the words {words:?} clear of the button of {row:?}"
+            );
+            assert!(
+                words.0.y + words.1.height < row.0.y + row.1.height,
+                "at {scale}: the words {words:?} inside {row:?}"
+            );
+            assert!(
+                row.0.y + row.1.height <= at.y + pane.height + 0.5,
+                "at {scale}: the row {row:?} whole in the list {at:?} {pane:?}"
+            );
+            (words.1.height, row.1.height)
+        };
+        let (line, row) = lay(short, true);
+        let lines = |h: f32| (h / line).round();
+        assert_eq!(
+            lay(long, false),
+            (line, row),
+            "at {scale}: a running job's line stays one"
+        );
+        for (what, words, least, most) in [
+            ("a long reason", long, 2.0, 3.0),
+            ("a path with no spaces", path.as_str(), 3.0, 5.0),
+            ("a reason without end", endless.as_str(), 6.0, 6.0),
+        ] {
+            let (h, tall) = lay(words, true);
+            assert!(
+                (least..=most).contains(&lines(h)),
+                "at {scale}: {what} takes {} lines ({h} of {line})",
+                lines(h)
+            );
+            assert!(
+                (tall - row - (h - line)).abs() <= 1.0,
+                "at {scale}: {what}: the row grows by its lines, {row} to {tall}"
+            );
+        }
+        // Four of the tallest pass the list's height: the wheel brings
+        // the last one's foot in.
+        put(&[(endless.as_str(), true); 4]);
+        let (at, pane) = by_id(&app, "TopBar::jobs-scroll");
+        let (_, rows) = by_id(&app, "TopBar::jobs-rows");
+        assert!(rows.height > pane.height, "at {scale}: more than fits");
+        for _ in 0..20 {
+            app.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                    // In the window: the list's parts are placed in
+                    // the list, which is under the bar's right end.
+                    position: slint::LogicalPosition::new(1000.0, app.get_top_h() + 60.0),
+                    delta_x: 0.0,
+                    delta_y: -120.0,
+                });
+            settle(&app);
+        }
+        capture("scrolled", scale);
+        let (top, rows) = by_id(&app, "TopBar::jobs-rows");
+        assert!(
+            (top.y + rows.height - (at.y + pane.height)).abs() <= 1.0,
+            "at {scale}: scrolled to the last row's foot: {top:?} {rows:?} in {at:?} {pane:?}"
+        );
+    }
+}
+
+/// The masks of frames not open are one row: it counts down as they
+/// are made, grows by the frames queued since, waits while a frame is
+/// open, and ends with the last.
+#[test]
+fn the_masks_of_other_frames_are_one_row_that_counts_them() {
+    let app = crate::testing::window(0);
+    let (state, _worker) = crate::testing::state_for(&app, Vec::new());
+    let mut st = state.borrow_mut();
+    let row = || app.get_jobs().row_data(0).expect("a row");
+    // Nothing waiting and nothing running: no row.
+    masks_waiting(&mut st, &app, 0, false);
+    assert_eq!(app.get_jobs().row_count(), 0);
+    masks_waiting(&mut st, &app, 3, false);
+    assert_eq!(row().name, "Find masks on other frames");
+    assert_eq!(row().line, "0 of 3 frames");
+    masks_waiting(&mut st, &app, 2, false);
+    assert_eq!(row().line, "1 of 3 frames");
+    // Two more queued: the total grows, what is done stays.
+    masks_waiting(&mut st, &app, 4, false);
+    assert_eq!(row().line, "1 of 5 frames");
+    assert_eq!(row().progress, 0.2);
+    assert!(!row().waiting);
+    // Held back by an open frame: the row waits, and says why.
+    masks_waiting(&mut st, &app, 4, true);
+    assert!(row().waiting);
+    assert_eq!(row().line, "1 of 5 frames · waiting while a frame is open");
+    // Still counted: the button counts every job not finished.
+    assert_eq!(app.get_jobs_running(), 1);
+    assert_eq!(app.get_jobs_label_more(), "1 pending");
+    masks_waiting(&mut st, &app, 1, false);
+    assert!(!row().waiting);
+    assert_eq!(row().line, "4 of 5 frames");
+    assert_eq!(app.get_jobs_running(), 1);
+    assert_eq!(app.get_jobs().row_count(), 1, "one row throughout");
+    // The last made: the row ends, done.
+    masks_waiting(&mut st, &app, 0, false);
+    assert_eq!(app.get_jobs_running(), 0);
+    assert_eq!(row().progress, 1.0);
+    assert!(!app.get_jobs_failed());
+    assert!(st.work.jobs.running_of(Kind::Masks).is_none());
+}
+
+/// A row held back as its last frame is made ends all the same.
+#[test]
+fn a_held_masks_row_ends_with_its_last_frame() {
+    let app = crate::testing::window(0);
+    let (state, _worker) = crate::testing::state_for(&app, Vec::new());
+    let mut st = state.borrow_mut();
+    masks_waiting(&mut st, &app, 1, true);
+    assert_eq!(
+        app.get_jobs().row_data(0).expect("a row").line,
+        "0 of 1 frame · waiting while a frame is open"
+    );
+    masks_waiting(&mut st, &app, 0, false);
+    let row = app.get_jobs().row_data(0).expect("a row");
+    assert!(!row.waiting, "ended, not waiting");
+    assert_eq!(app.get_jobs_running(), 0);
 }

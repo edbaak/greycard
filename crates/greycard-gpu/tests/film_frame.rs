@@ -184,11 +184,12 @@ fn the_halation_meets_the_reference() {
     let pack = pack();
     let (w, h) = (160, 107);
     let raw = planes(w, h, 0.5, 0.0);
-    for px in [2.0, 6.0] {
+    // At the film's own amount, and at half and twice it.
+    for (px, amount) in [(2.0, 1.0), (6.0, 1.0), (6.0, 0.5), (6.0, 2.0)] {
         let mut sp = SpatialParams::off(px);
         let mut hal = greycard_film::frame::Halation::for_film(&pack.profiles["test_film"]);
         hal.strength = [0.3, 0.1, 0.02];
-        sp.halation = Some(hal);
+        sp.halation = Some(hal.at(amount));
         let f = film(&pack, "test_film", &Params::new(), &sp);
         let passes = ctx.film_passes(&f).unwrap();
         let gpu = on_gpu(&ctx, &raw, |i| {
@@ -196,8 +197,8 @@ fn the_halation_meets_the_reference() {
         });
         let cpu = f.halation(&raw, w, h, Rect::new(0, 0, w, h), 2);
         let (d, at, peak) = worst(&gpu, &cpu);
-        println!("halation at {px} µm: {d:.2e} of {peak:.1} at {at:?}");
-        assert!(d <= 2e-6 * peak, "{px} µm: {d:.2e} at {at:?}");
+        println!("halation at {amount}, {px} µm: {d:.2e} of {peak:.1} at {at:?}");
+        assert!(d <= 2e-6 * peak, "{amount}, {px} µm: {d:.2e} at {at:?}");
     }
 }
 
@@ -500,6 +501,58 @@ fn black_and_white_grain_and_halation_are_one_channels() {
     }
 }
 
+/// The grain at half and twice the film's own amount, the blend and the
+/// wider swing: the reference's field, by the bounds of
+/// [`the_grain_is_the_references_field`]; and at 1 the film's own print
+/// on the device to the bit.
+#[test]
+fn the_grains_amounts_are_the_references_field() {
+    let Some(ctx) = context() else { return };
+    let pack = pack();
+    let (w, h) = (240, 180);
+    let d = density(w, h);
+    let own = greycard_film::grain::GrainParams::default();
+    let at = |px: f64, grain| {
+        let sp = SpatialParams {
+            grain: Some(grain),
+            seed: 9,
+            ..SpatialParams::off(px)
+        };
+        let f = film(&pack, "test_film", &Params::new(), &sp);
+        let passes = ctx.film_passes(&f).unwrap();
+        let gpu = on_gpu(&ctx, &d, |i| ctx.film_stage(i, &passes, FilmStage::Grain));
+        (f, gpu)
+    };
+    for px in [6.0, 2.0] {
+        for amount in [0.5, 2.0] {
+            let (f, gpu) = at(px, own.at(amount));
+            let rect = Rect::new(0, 0, w, h);
+            let cpu = f.grain(&d, w, h, rect, 2);
+            let m = compare_grain(&gpu, &cpu, 2e-5);
+            let again = greycard_film::testing::with_seed(&f, 10).grain(&d, w, h, rect, 2);
+            let fresh = compare_grain(&again, &cpu, 0.0).worst;
+            let line = planes_most_in_a_line(&gpu, &cpu, 2e-5);
+            println!(
+                "grain at {amount}, {px} µm: {:.3}% tipped, the worst {:.2e} against {fresh:.2e}, \
+                 {:.1}% at most in a line",
+                100.0 * m.tipped,
+                m.worst,
+                100.0 * line
+            );
+            assert!(m.tipped < 0.01, "{amount}, {px} µm: {}", m.tipped);
+            assert!(m.worst <= fresh, "{amount}, {px} µm: {}", m.worst);
+            assert!(line <= 0.5, "{amount}, {px} µm: {line}");
+            assert!((m.means.0 - m.means.1).abs() < 1e-4, "{amount}, {px} µm");
+            assert!((m.vars.0 / m.vars.1 - 1.0).abs() < 0.005, "{amount}");
+        }
+        let (_, plain) = at(px, own);
+        let (_, one) = at(px, own.at(1.0));
+        for c in 0..3 {
+            assert!(plain[c].data == one[c].data, "{px} µm");
+        }
+    }
+}
+
 /// Printing and the folded scan with the glare and the unsharp mask,
 /// printed and scanned, and a slide scanned.
 ///
@@ -734,12 +787,9 @@ fn banded_prints_are_the_whole_to_the_bit() {
     assert_eq!(bits(&banded), bits(&whole));
 }
 
-/// The bytes a print asks the card's room for cover what it makes:
-/// its input and output pictures and every plane its pool makes, the
-/// grain and the halation on and off, at sizes whose coarse grids round
-/// differently (60 to 67 bytes a pixel measured at the smaller three,
-/// 77 at 2400 by 1600, 79.4 at 3500 by 2333, the most seen, and 71 at
-/// 24 MP in `print_timing`, against 96 asked).
+/// The bytes a print asks the card's room for cover the most it holds
+/// at once, its pictures and its planes, the grain and the halation on
+/// and off, at sizes whose coarse grids round differently.
 #[test]
 fn a_print_holds_no_more_than_it_asks_room_for() {
     let Some(ctx) = context() else { return };
@@ -752,21 +802,29 @@ fn a_print_holds_no_more_than_it_asks_room_for() {
         (3500, 2333),
     ] {
         let img = scene(w, h);
-        let every = [(true, true), (false, true), (true, false), (false, false)];
-        let cases = if w > 1000 { &every[..1] } else { &every[..] };
+        // The grain blended (under its own amount) keeps the density
+        // before it a while longer.
+        let every = [
+            (0.5, true),
+            (1.0, true),
+            (2.0, true),
+            (0.0, true),
+            (1.0, false),
+            (0.5, false),
+            (0.0, false),
+        ];
+        let cases = if w > 1000 { &every[..2] } else { &every[..] };
         for &(grain, halation) in cases {
             let mut sp =
                 SpatialParams::for_film(&pack.profiles["test_film"], pixel_um(35.0, w, h), 1);
-            if !grain {
-                sp.grain = None;
-            }
+            sp.grain = sp.grain.filter(|_| grain > 0.0).map(|g| g.at(grain));
             if !halation {
                 sp.halation = None;
             }
             let f = film(&pack, "test_film", &Params::new(), &sp);
             let _ = print_on_gpu(&ctx, &f, &img);
             let px = (w * h) as u64;
-            let held = ctx.film_print_made() + 2 * 12 * px;
+            let held = ctx.film_print_held();
             let asked = Context::film_print_bytes(w, h);
             println!(
                 "{w}x{h}, grain {grain}, halation {halation}: {:.1} bytes a pixel held, {:.1} asked",
@@ -774,6 +832,8 @@ fn a_print_holds_no_more_than_it_asks_room_for() {
                 asked as f64 / px as f64
             );
             assert!(held <= asked, "{w}x{h}: {held} held, {asked} asked");
+            // Nine planes, and a small frame's grids: not the input too.
+            assert!(held <= 38 * px, "{w}x{h}: {held} held");
         }
     }
 }
@@ -857,7 +917,9 @@ fn the_whole_print_meets_the_reference_on_the_real_pack() {
 /// frame at the editor's defaults, three runs in one context (the first
 /// builds the pipelines and learns the kernels' rates), each run's wall
 /// time with the upload and the read back, its submissions, and its
-/// longest, which is held to [`PACED_LONGEST`]. Run on a card:
+/// longest, which is held to [`PACED_LONGEST`]. A hash of each print
+/// says whether two builds print the same to the bit, and
+/// `GREYCARD_PRINT_SIZE` (`8736x11648`) another size. Run on a card:
 /// `cargo test --release -p greycard-gpu --test film_frame print_timing
 /// -- --ignored --nocapture`.
 #[test]
@@ -865,7 +927,13 @@ fn the_whole_print_meets_the_reference_on_the_real_pack() {
 fn print_timing() {
     let Some(ctx) = context() else { return };
     let pack = pack();
-    let (w, h) = (6000, 4000);
+    let (w, h) = std::env::var("GREYCARD_PRINT_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((6000, 4000));
     let img = scene(w, h);
     let sp = SpatialParams::for_film(&pack.profiles["test_film"], pixel_um(35.0, w, h), 1);
     let f = film(&pack, "test_film", &Params::new(), &sp);
@@ -876,19 +944,22 @@ fn print_timing() {
     for round in 0..3 {
         let t = std::time::Instant::now();
         let up = ctx.upload(&work).unwrap();
-        let out = ctx.film_print(&up, &passes).unwrap();
-        let _ = ctx.download(&out).unwrap();
+        let out = ctx.film_print(up, &passes).unwrap();
+        let print = ctx.download(&out).unwrap();
+        let took = t.elapsed().as_secs_f64();
+        let hash = print.data.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, v| {
+            (h ^ u64::from(v.to_bits())).wrapping_mul(0x0100_0000_01b3)
+        });
         let run = ctx.take_film_print_run();
         println!(
-            "{} run {round}: {:.2} s, {} submissions, the longest {:.0} ms, {:.1} bytes a pixel made",
+            "{} run {round}: {took:.2} s, print {hash:016x}, {} submissions, the longest {:.0} ms, {:.1} bytes a pixel held",
             ctx.name(),
-            t.elapsed().as_secs_f64(),
             run.submits,
             run.longest.as_secs_f64() * 1e3,
-            ctx.film_print_made() as f64 / (w * h) as f64
+            ctx.film_print_held() as f64 / (w * h) as f64
         );
-        let held = ctx.film_print_made() + 24 * (w * h) as u64;
-        assert!(held <= Context::film_print_bytes(w, h), "{held}");
+        let held = ctx.film_print_held();
+        assert!(held <= 38 * (w * h) as u64, "{held}");
         assert!(run.submits > 1, "{run:?}");
         assert!(run.longest <= PACED_LONGEST, "{run:?}");
     }

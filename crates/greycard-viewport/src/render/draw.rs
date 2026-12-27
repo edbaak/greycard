@@ -26,8 +26,8 @@ struct Params {
     /// (`Through::Nothing`), or stops where the curves take it in
     /// (`Through::Tap`).
     cubic: [f32; 4],
-    /// Its x: which clipping warnings to paint, 1 the shadows, 2 the
-    /// highlights, 3 both (`Warn::bits`).
+    /// x: clipping warning bitmask (`Warn::bits`, 1 = shadows, 2 = highlights, 3 = both).
+    /// y: Alt+drag clipping view (`View::clipping`, 0 = off, 1 = highlights, 2 = shadows).
     clip: [f32; 4],
     zoom: f32,
     exposure: f32,
@@ -93,7 +93,8 @@ struct Params {
     /// mid grey (`Guide::range`), in x and y: where the highlights ramp
     /// sits (`finish::highlights_span`). A typical frame's when there
     /// is no plane, as the CPU has it. In z a merge's headroom
-    /// (`finish::Kept`).
+    /// (`finish::Kept`). In w the stops a film took of the scene, which
+    /// the regions are read at (`Source::region_stops`).
     frame_range: [f32; 4],
     /// The target pixel this view's top left corner sits at, for a
     /// view drawn into part of the target (the compare view's tiles);
@@ -146,7 +147,8 @@ struct Params {
     /// In x the midtones (`Tone::midtones`): stops of shift by the
     /// guide plane's region, as the highlights and shadows are. In y
     /// the picture's acting grain Amount, which the masks' Amounts add
-    /// to (`Grain::drawn`).
+    /// to (`Grain::drawn`). Over a film's print, 1 in w and in z
+    /// where the white point pivots (`Source::whites_pivot`).
     tone: [f32; 4],
     /// The output sharpen: the picture's amount in x, and the draw's
     /// part in it in w (0 none, 1 the luminance, 2 the sharpened
@@ -188,6 +190,10 @@ struct Params {
     /// The picture pixels the grain past 1:1 was drawn ahead for
     /// ([`grain_field::area`]), or [`grain_field::NOWHERE`].
     grain_box: [f32; 4],
+    /// What is read past the picture's edge ([`edges::Drawn`]).
+    edge_size: [f32; 4],
+    edge_reach: [f32; 4],
+    edge_within: [f32; 4],
 }
 
 impl Params {
@@ -222,6 +228,7 @@ impl Params {
             .with(Features::GAMUT, !(self.curve > 1.5 && self.curve < 2.5))
             .with(Features::OSHARP, self.osharp[3] > 0.5)
             .with(Features::GRAIN, self.grain0[0] > 0.0)
+            .with(Features::EDGE, self.edge_size[3] > 0.5)
     }
 }
 
@@ -268,6 +275,17 @@ enum Through {
     /// The developed picture stopped where the curves take it in: the
     /// encoded working-space values `tap` names, through no table.
     Tap(Tap),
+}
+
+/// The part of `rect` (x, y, width, height) inside a target of `size`;
+/// none where that is empty.
+pub(super) fn cut_to(rect: (u32, u32, u32, u32), size: (u32, u32)) -> Option<(u32, u32, u32, u32)> {
+    let (x, y, w, h) = rect;
+    let (w, h) = (
+        w.min(size.0.saturating_sub(x)),
+        h.min(size.1.saturating_sub(y)),
+    );
+    (w > 0 && h > 0).then_some((x, y, w, h))
 }
 
 impl Renderer {
@@ -464,6 +482,9 @@ impl Renderer {
                 }
             })
             .unwrap_or([1.0, 1.0]);
+        // What is past its edge, of this renderer's own picture alone.
+        let own = source.map(|(s, _)| s) == self.source.as_ref() && !encoded && !self.encoded;
+        let past = self.edges.for_draw(v, own);
         let (ox, oy, tw, th) = rect.unwrap_or((0, 0, target.width(), target.height()));
         let m = self.output;
         let rail = greycard_render::agx::rail_weights_for(&m);
@@ -514,7 +535,11 @@ impl Renderer {
             persp: [
                 v.persp[0],
                 v.persp[1],
-                if v.empty_black { 1.0 } else { 0.0 },
+                if v.empty_black && !past.shown() {
+                    1.0
+                } else {
+                    0.0
+                },
                 if v.weigh_share { 1.0 } else { 0.0 },
             ],
             cubic: [
@@ -529,7 +554,16 @@ impl Renderer {
                     Through::Monitor | Through::Encoded => 0.0,
                 },
             ],
-            clip: [v.warn.bits() as f32, 0.0, 0.0, 0.0],
+            clip: [
+                v.warn.bits() as f32,
+                match v.clipping {
+                    None => 0.0,
+                    Some(ClipEnd::Highlights) => 1.0,
+                    Some(ClipEnd::Shadows) => 2.0,
+                },
+                0.0,
+                0.0,
+            ],
             zoom: v.zoom,
             exposure: v.source.baseline(&v.light) + v.light.exposure,
             // The shape, then 0 the display curve per channel, 1 a
@@ -538,7 +572,7 @@ impl Renderer {
             curve: match (v.source, v.display_curve) {
                 (Source::Scene(_), _) if profile.is_some() => 3.0,
                 (Source::Scene(_), greycard_edit::DisplayCurve::Channels) => 0.0,
-                (Source::Display | Source::Film, _) => 1.0,
+                (Source::Display | Source::Film(_), _) => 1.0,
                 (Source::Scene(_), greycard_edit::DisplayCurve::Agx) => 2.0,
             },
             contrast: v.light.tone.contrast,
@@ -610,7 +644,7 @@ impl Renderer {
                 self.frame_range[0],
                 self.frame_range[1],
                 v.source.headroom(),
-                0.0,
+                v.source.region_stops(),
             ],
             tile: [
                 ox as f32,
@@ -659,7 +693,22 @@ impl Renderer {
                     0.0
                 },
             ],
-            tone: [v.light.tone.midtones, grain_base, 0.0, 0.0],
+            // The whites' pivot, on a film's print where the print has it.
+            tone: {
+                let exposure = v.source.baseline(&v.light) + v.light.exposure;
+                let span = greycard_render::finish::highlights_span(
+                    [self.frame_range[0], self.frame_range[1]],
+                    exposure + v.source.region_stops(),
+                    v.light.tone.contrast,
+                );
+                let pivot = v.source.whites_pivot(span, v.light.tone.contrast);
+                [
+                    v.light.tone.midtones,
+                    grain_base,
+                    pivot,
+                    f32::from(v.source.is_film()),
+                ]
+            },
             osharp: [0.0; 4],
             osharp_taps: [0.0; 4],
             osharp_sigma: [0.0; 4],
@@ -694,6 +743,9 @@ impl Renderer {
                 wide_mean::NOWHERE
             },
             grain_box: grain_field::NOWHERE,
+            edge_size: past.size,
+            edge_reach: past.reach,
+            edge_within: past.within,
         };
         // The output sharpen on the developed picture drawn whole: not
         // on the camera's JPEG, nor a compare view's tile.
@@ -714,6 +766,7 @@ impl Renderer {
         let taps = taps.filter(|_| {
             layer != Layer::Overlays
                 || v.warn != Warn::default()
+                || v.clipping.is_some()
                 || self.gamut_marks
                 || v.show_output_sharpen
         });
@@ -845,6 +898,7 @@ impl Renderer {
             let across_view = osharp::OutputSharpen::layers_view(across);
             let wide_mean_view = wide_texture.create_view(&Default::default());
             let grain_view = grain_texture.create_view(&Default::default());
+            let edge_view = past.strips.create_view(&Default::default());
             let texture = |binding: u32, view| gpu::BindGroupEntry {
                 binding,
                 resource: gpu::BindingResource::TextureView(view),
@@ -897,6 +951,7 @@ impl Renderer {
                     },
                     texture(18, &wide_mean_view),
                     texture(19, &grain_view),
+                    texture(20, &edge_view),
                 ],
             });
             pass.set_pipeline(pipeline);
@@ -1045,7 +1100,7 @@ impl Renderer {
         // and no analysis taken of the last one is shown.
         self.scopes.pixels = None;
         self.scopes.new_source();
-        self.redraw = true;
+        self.changed();
     }
 
     /// A picture of encoded sRGB bytes, RGBA, on the GPU: the camera's
@@ -1113,6 +1168,7 @@ impl Renderer {
         tiles: &[Tile],
         peaking: Option<[f32; 3]>,
     ) -> gpu::Texture {
+        let (width, height) = self.held(width, height);
         let target = match &self.target {
             Some(t) if t.width() == width && t.height() == height => t.clone(),
             _ => {
@@ -1140,7 +1196,14 @@ impl Renderer {
             Through::Encoded,
             Part::WHOLE,
         );
-        for tile in tiles {
+        // A tile laid out for a view past the target (`held`) is cut to
+        // it, and one wholly past it not drawn: wgpu refuses a viewport
+        // outside its target.
+        let tiles: Vec<_> = tiles
+            .iter()
+            .filter_map(|t| cut_to(t.rect, (width, height)).map(|rect| (t, rect)))
+            .collect();
+        for &(tile, rect) in &tiles {
             self.draw_source(
                 &mut encoder,
                 &target,
@@ -1148,7 +1211,7 @@ impl Renderer {
                 Some((tile.texture, tile.full)),
                 Through::Encoded,
                 Part {
-                    rect: Some(tile.rect),
+                    rect: Some(rect),
                     layer: Layer::Both,
                 },
             );
@@ -1159,10 +1222,10 @@ impl Renderer {
             // texels over its factor times the zoom.
             let planes: Vec<_> = tiles
                 .iter()
-                .filter_map(|t| {
+                .filter_map(|&(t, rect)| {
                     let zoom = t.view.zoom * self.factor_of(t.texture, t.full) as f32;
                     let blocks = magnify::blocked(t.view.zoom, t.view.pixel, t.view.blocks);
-                    shown_rect(&t.view, t.rect).map(|r| (r, zoom, blocks))
+                    shown_rect(&t.view, rect).map(|r| (r, zoom, blocks))
                 })
                 .take(MOST_RECTS)
                 .collect();
@@ -1210,7 +1273,7 @@ impl Renderer {
     /// before is taken down too, since the window's geometry is the new
     /// picture's from here.
     fn put_up(&mut self, image: &Halves, shared: Option<&Arc<Halves>>) -> bool {
-        self.redraw = true;
+        self.changed();
         let full = (image.width, image.height);
         let fits = reduce::factor(full.0, full.1, self.most_side);
         if self.lent.is_some() {
@@ -1494,7 +1557,7 @@ impl Renderer {
         // and no analysis taken of the last one is shown.
         self.scopes.pixels = None;
         self.scopes.new_source();
-        self.redraw = true;
+        self.changed();
     }
 
     /// Make the card refuse an upload of `texels` or more, its texture
@@ -1514,11 +1577,22 @@ impl Renderer {
         }
     }
 
+    /// A view's size held to the device's largest texture: a window
+    /// past it (a runaway size on Windows, issue 839) would have us ask
+    /// for a target the device refuses, which ends the process. The
+    /// view is then drawn short and stretched over its place.
+    fn held(&self, width: u32, height: u32) -> (u32, u32) {
+        (width.min(self.most_target), height.min(self.most_target))
+    }
+
     /// Draw the view: `width` by `height` display pixels, `zoom` display
     /// pixels per image pixel, the image pixel `center` in the middle.
     pub fn render(&mut self, width: u32, height: u32, v: &View) -> (gpu::Texture, bool) {
+        let (width, height) = self.held(width, height);
+        self.sync_edges(v);
         self.sync_sample(v);
         self.sync_wide(v);
+        let v = &*v.as_drawn();
         let same = !self.redraw
             && self
                 .drawn
@@ -1565,6 +1639,7 @@ impl Renderer {
                         grain,
                         output_sharpen,
                         warn,
+                        clipping,
                         peaking,
                         canvas,
                         source,
@@ -1625,6 +1700,7 @@ impl Renderer {
             // the picture run on over its empty part, which this draw
             // then writes black.
             let overlays = v.warn != Warn::default()
+                || v.clipping.is_some()
                 || v.show_mask.is_some()
                 || v.show_sharpen
                 || v.show_output_sharpen

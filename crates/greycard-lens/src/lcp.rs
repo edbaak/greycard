@@ -1223,6 +1223,7 @@ pub fn load(path: &Path) -> Option<Arc<Lcp>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use greycard_core::testing::Scratch;
 
     /// A profile written by hand in the element form Camera Raw
     /// writes: two focal lengths, two apertures at the first, and the
@@ -1544,8 +1545,7 @@ mod tests {
     /// knows this body's sensor; one made on this body always is.
     #[test]
     fn a_profile_for_another_body_wants_the_bodys_size() {
-        let dir = std::env::temp_dir().join(format!("greycard-lcp-body-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Scratch::new("lcp-body");
         let path = dir.join("hand.lcp");
         std::fs::write(&path, HAND).unwrap();
         let p = Lcp::read(&path).unwrap();
@@ -1567,13 +1567,11 @@ mod tests {
         db.read_xml(crate::db::SAMPLE).unwrap();
         let c = picked("Canon", "EOS R7", Some(&db)).unwrap();
         assert!(close(c.radius_scale, 1.0 / 1.6, 1e-5));
-        greycard_core::testing::remove_dir_retry(&dir);
     }
 
     #[test]
     fn a_folder_lists_its_profiles_and_keeps_what_it_read() {
-        let dir = std::env::temp_dir().join(format!("greycard-lcp-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Scratch::new("lcp");
         std::fs::write(dir.join("b.LCP"), HAND).unwrap();
         std::fs::write(dir.join("a.lcp"), "not a profile").unwrap();
         std::fs::write(dir.join("c.dcp"), HAND).unwrap();
@@ -1585,7 +1583,6 @@ mod tests {
         assert!(Arc::ptr_eq(&load(&path).unwrap(), &load(&path).unwrap()));
         assert!(path_in(&dir, "../b.LCP").is_none());
         assert!(load(&dir.join("gone.lcp")).is_none());
-        greycard_core::testing::remove_dir_retry(&dir);
     }
 
     /// Adobe's LensProfiles tree, one folder a maker, is read whole: a
@@ -1594,7 +1591,7 @@ mod tests {
     /// folders is two profiles, and a hidden folder is passed over.
     #[test]
     fn the_subfolders_are_read() {
-        let dir = std::env::temp_dir().join(format!("greycard-lcp-tree-{}", std::process::id()));
+        let dir = Scratch::new("lcp-tree");
         for sub in ["Canon", "Sigma/Art", "Nikon", ".Trash"] {
             std::fs::create_dir_all(dir.join(sub)).unwrap();
         }
@@ -1626,7 +1623,6 @@ mod tests {
         ] {
             assert!(path_in(&dir, bad).is_none(), "{bad:?} is refused");
         }
-        greycard_core::testing::remove_dir_retry(&dir);
     }
 
     /// A link back up the tree is walked once; a link to a folder
@@ -1634,19 +1630,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_link_loop_is_walked_once() {
-        let tag = std::process::id();
-        let dir = std::env::temp_dir().join(format!("greycard-lcp-loop-{tag}"));
-        let outside = std::env::temp_dir().join(format!("greycard-lcp-loop-outside-{tag}"));
+        let dir = Scratch::new("lcp-loop");
+        let outside = Scratch::new("lcp-loop-outside");
         std::fs::create_dir_all(dir.join("Canon")).unwrap();
-        std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(dir.join("Canon/A.lcp"), HAND).unwrap();
         std::fs::write(outside.join("B.lcp"), HAND).unwrap();
         std::os::unix::fs::symlink(&dir, dir.join("Canon/up")).unwrap();
         std::os::unix::fs::symlink(&outside, dir.join("Linked")).unwrap();
         let names: Vec<String> = list_in(&dir).into_iter().map(|l| l.file).collect();
         assert_eq!(names, ["Canon/A.lcp", "Linked/B.lcp"]);
-        greycard_core::testing::remove_dir_retry(&dir);
-        greycard_core::testing::remove_dir_retry(&outside);
     }
 
     /// The head of a profile names its row as the whole file does, in
@@ -1690,8 +1682,7 @@ mod tests {
     /// it loads by its name.
     #[test]
     fn a_listing_reads_only_the_head() {
-        let dir = std::env::temp_dir().join(format!("greycard-lcp-head-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Scratch::new("lcp-head");
         let cut = &HAND[..HAND.find("<stCamera:PerspectiveModel").unwrap()];
         std::fs::write(dir.join("Cut.lcp"), cut).unwrap();
         let late = HAND.replacen(
@@ -1710,7 +1701,6 @@ mod tests {
         assert!(load(&listed[0].path).is_none(), "its samples are cut off");
         assert!(row_in(&dir, "Late.lcp").is_none());
         assert!(load(&path_in(&dir, "Late.lcp").unwrap()).is_some());
-        greycard_core::testing::remove_dir_retry(&dir);
     }
 
     /// One look test at a time: the looks' queue is the process's, and
@@ -1724,7 +1714,7 @@ mod tests {
     #[test]
     fn the_listing_is_held_between_looks() {
         let _one = LOOK_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("greycard-lcp-held-{}", std::process::id()));
+        let dir = Scratch::new("lcp-held");
         std::fs::create_dir_all(dir.join("Canon")).unwrap();
         std::fs::write(dir.join("Canon/A.lcp"), HAND).unwrap();
         assert!(held_in(&dir).is_none());
@@ -1757,7 +1747,6 @@ mod tests {
         );
         let looked = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
         assert_eq!(looked, rewritten.generation);
-        greycard_core::testing::remove_dir_retry(&dir);
     }
 
     /// A profile added where the folder's clock does not move (FAT, a
@@ -1767,7 +1756,7 @@ mod tests {
     #[test]
     fn a_forced_look_finds_what_the_clocks_hide() {
         let _one = LOOK_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("greycard-lcp-forced-{}", std::process::id()));
+        let dir = Scratch::new("lcp-forced");
         std::fs::create_dir_all(dir.join("Canon")).unwrap();
         std::fs::write(dir.join("Canon/A.lcp"), HAND).unwrap();
         assert_eq!(refresh_in(&dir, false).entries.len(), 1);
@@ -1788,7 +1777,6 @@ mod tests {
         );
         let found = rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
         assert_eq!(found, 2, "walked");
-        greycard_core::testing::remove_dir_retry(&dir);
     }
 
     /// A look whose `then` panics leaves the looks able to run: the
@@ -1796,8 +1784,7 @@ mod tests {
     #[test]
     fn a_look_that_panics_does_not_stop_the_next() {
         let _one = LOOK_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("greycard-lcp-panic-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Scratch::new("lcp-panic");
         std::fs::write(dir.join("A.lcp"), HAND).unwrap();
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         look_in(
@@ -1825,14 +1812,13 @@ mod tests {
             rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap(),
             1
         );
-        greycard_core::testing::remove_dir_retry(&dir);
     }
 
     /// A file is read as a profile only when it is a regular file of a
     /// lens profile's size, and named as one.
     #[test]
     fn only_a_regular_file_of_a_profiles_size_is_read() {
-        let dir = std::env::temp_dir().join(format!("greycard-lcp-read-{}", std::process::id()));
+        let dir = Scratch::new("lcp-read");
         std::fs::create_dir_all(dir.join("Folder.lcp")).unwrap();
         let said = Lcp::read(&dir.join("Folder.lcp")).unwrap_err().to_string();
         assert!(said.contains("not a regular file"), "{said}");
@@ -1846,6 +1832,5 @@ mod tests {
             path_in(&dir, "Canon/Lens.LCP"),
             Some(dir.join("Canon").join("Lens.LCP"))
         );
-        greycard_core::testing::remove_dir_retry(&dir);
     }
 }

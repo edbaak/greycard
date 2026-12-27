@@ -44,6 +44,7 @@ pub mod vng4;
 pub mod warp;
 pub mod xtrans;
 
+use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -889,6 +890,12 @@ fn prepare_inner(
         let rebuild = |samples: &[f32], clips: [f32; 3]| -> Result<Rebuilt> {
             let (reconstructed, s) =
                 highlights::inpaint_opposed(samples, width, height, pattern, clips)?;
+            // Nothing clipped, so nothing for the segments either: the
+            // samples stand as they are.
+            let Cow::Owned(reconstructed) = reconstructed else {
+                let segments = settings.highlights == HighlightMode::Segments;
+                return Ok((None, s, segments.then(Default::default)));
+            };
             if settings.highlights == HighlightMode::Segments {
                 let (refined, segments) = segments::inpaint_segments(
                     samples,
@@ -899,9 +906,9 @@ fn prepare_inner(
                     clips,
                     &settings.segments,
                 )?;
-                Ok((refined, s, Some(segments)))
+                Ok((Some(refined), s, Some(segments)))
             } else {
-                Ok((reconstructed, s, None))
+                Ok((Some(reconstructed), s, None))
             }
         };
         ceiling = gains.iter().copied().fold(1.0, f32::max);
@@ -915,18 +922,20 @@ fn prepare_inner(
             let clips = gains.map(|g| g * highlights::CLIP_MAGIC);
             let sites = if settings.highlights == HighlightMode::Segments {
                 let unheaded = without_headroom(&samples, width, pattern, gains);
-                let (mut rebuilt, _, _) = rebuild(&unheaded, clips)?;
-                clip_highlights(&mut rebuilt, ceiling);
-                (0..unheaded.len())
-                    .filter(|&i| {
-                        let c = pattern
-                            .color_at(i / width, i % width)
-                            .rgb_index()
-                            .expect("balanced patterns are RGB");
-                        unheaded[i] >= clips[c]
-                    })
-                    .map(|i| (i as u32, rebuilt[i]))
-                    .collect()
+                let (rebuilt, _, _) = rebuild(&unheaded, clips)?;
+                rebuilt.map_or_else(Vec::new, |mut rebuilt| {
+                    clip_highlights(&mut rebuilt, ceiling);
+                    (0..unheaded.len())
+                        .filter(|&i| {
+                            let c = pattern
+                                .color_at(i / width, i % width)
+                                .rgb_index()
+                                .expect("balanced patterns are RGB");
+                            unheaded[i] >= clips[c]
+                        })
+                        .map(|i| (i as u32, rebuilt[i]))
+                        .collect()
+                })
             } else {
                 let (sites, _) =
                     highlights::opposed_sites(&samples, width, height, pattern, clips, gains)?;
@@ -941,7 +950,9 @@ fn prepare_inner(
         }
         let clips = gains.map(|g| g * headroom * highlights::CLIP_MAGIC);
         let (rebuilt, s, segments) = rebuild(&samples, clips)?;
-        samples = rebuilt;
+        if let Some(rebuilt) = rebuilt {
+            samples = rebuilt;
+        }
         segment_stats = segments;
         stats = Some(s);
     }
@@ -996,10 +1007,11 @@ fn prepare_inner(
     Ok(prepared)
 }
 
-/// A reconstruction's mosaic, what it measured, and what its segment
-/// pass did when one ran.
+/// A reconstruction's mosaic (none where nothing was clipped, and the
+/// samples stand), what it measured, and what its segment pass did when
+/// that was asked for.
 type Rebuilt = (
-    Vec<f32>,
+    Option<Vec<f32>>,
     highlights::HighlightStats,
     Option<segments::SegmentStats>,
 );
@@ -4566,8 +4578,9 @@ pub(crate) mod tests {
             })
             .collect();
         assert!(flagged.iter().any(|&f| f));
-        // Within 16 of a flagged photosite, each way.
-        const REACH: usize = 16;
+        // Within 20 of a flagged photosite, each way: the demosaic's 16,
+        // and the pixels the resample's shift reads past them.
+        const REACH: usize = 20;
         let rows: Vec<bool> = (0..w * h)
             .map(|i| {
                 let (x, y) = (i % w, i / w);

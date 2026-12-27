@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::curves;
-use crate::pack::{CurvesModel, NeutralFilters, Pack, Profile, SpectraTable};
+use crate::pack::{CurvesModel, NeutralFilters, Pack, Profile, SpectraTable, layout};
 use crate::spectra::{self, BANDS, Illuminant};
 
 /// A small profile in upstream's JSON, the shape a real one has
@@ -64,6 +64,13 @@ pub fn synthetic_profile(id: &str, film: bool) -> Value {
     })
 }
 
+/// Note in `pack`'s hashes that `part` is `made`, as a read notes a
+/// file's: what is kept by the pack's id (the engine's models and
+/// matches) is then never another made pack's.
+fn note(pack: &mut Pack, part: impl Into<String>, made: &str) {
+    pack.hashes.insert(part.into(), made.to_string());
+}
+
 /// A pack small enough to reason about: a flat spectral table of
 /// 8 by 8 cells (every chromaticity's spectrum is flat, so the film
 /// sees every color as grey), a film with three band sensitivities
@@ -118,6 +125,7 @@ pub fn synthetic_pack() -> Pack {
         kg3: [1.0; BANDS],
         spectra,
         couplers: None,
+        preset_stocks: Default::default(),
         hashes: BTreeMap::new(),
     }
 }
@@ -154,6 +162,8 @@ pub fn synthetic_pack_in_color() -> Pack {
         .map(|&x| std::array::from_fn(|_| 0.1 + 3.0 * curves::norm_cdf(-x / 1.2)))
         .collect();
     pack.profiles.insert(slide.id.clone(), slide);
+    note(&mut pack, layout::SPECTRA, "made in color");
+    note(&mut pack, "profiles/test_slide.json", "made");
     pack
 }
 
@@ -171,6 +181,7 @@ pub fn synthetic_pack_for_frames() -> Pack {
                 .map(|r| [0.5, 0.3, 0.2].map(|f| r.map(|v| v * f)))
                 .collect(),
         );
+        note(&mut pack, format!("profiles/{id}.json"), "made in layers");
     }
     pack
 }
@@ -314,10 +325,48 @@ pub fn synthetic_pack_bw() -> Pack {
         let v = synthetic_bw_profile(id, kind, family);
         let p = Profile::from_json(v.to_string().as_bytes(), id).expect("a made profile reads");
         pack.profiles.insert(p.id.clone(), p);
-        // An id of its own: what is kept by the pack's id (the engine's
-        // models and matches) is never the made pack's.
-        pack.hashes
-            .insert(format!("profiles/{id}.json"), "made".to_string());
+        note(&mut pack, format!("profiles/{id}.json"), "made");
+    }
+    pack
+}
+
+/// [`synthetic_pack_bw`] with a soft `test_bw` on a `test_bw_print`
+/// steeper than we would expect a real paper to be, a slope of about 3
+/// at its middle, that prints a true black.
+pub fn synthetic_pack_bw_steep() -> Pack {
+    let mut pack = synthetic_pack_bw();
+    let film = pack.profiles.get_mut("test_bw").expect("made above");
+    film.density_curves = film
+        .log_exposure
+        .iter()
+        .map(|x| [0.1 + 2.0 * curves::norm_cdf((x - 0.55) / 1.15); 3])
+        .collect();
+    let least = film
+        .density_curves
+        .iter()
+        .fold(f64::INFINITY, |a, r| a.min(r[0]));
+    let layers = film
+        .density_curves
+        .iter()
+        .map(|r| [0.5, 0.3, 0.2].map(|k| r.map(|v| (v - least) * k)))
+        .collect();
+    film.density_curves_layers = Some(layers);
+    film.development_times = Vec::new();
+    film.development_time = None;
+    let paper = pack.profiles.get_mut("test_bw_print").expect("made above");
+    let n = paper.curves_model.centers.len();
+    paper.curves_model = CurvesModel {
+        centers: vec![vec![0.0]; n],
+        amplitudes: vec![vec![2.4]; n],
+        sigmas: vec![vec![0.33]; n],
+    };
+    paper.density_curves = paper
+        .log_exposure
+        .iter()
+        .map(|x| [0.05 + 2.4 * curves::norm_cdf(x / 0.33); 3])
+        .collect();
+    for id in ["test_bw", "test_bw_print"] {
+        note(&mut pack, format!("profiles/{id}.json"), "made steep");
     }
     pack
 }
@@ -359,6 +408,7 @@ pub fn plausible_spectra(side: usize) -> SpectraTable {
 pub fn synthetic_pack_bw_plausible() -> Pack {
     let mut pack = synthetic_pack_bw();
     pack.spectra = plausible_spectra(24);
+    note(&mut pack, layout::SPECTRA, "made plausible");
     pack
 }
 
@@ -382,9 +432,32 @@ pub fn synthetic_pack_bw_on_color() -> Pack {
         sigmas: vec![vec![0.62], vec![0.7], vec![0.8]],
     };
     pack.profiles.insert(paper.id.clone(), paper);
-    pack.hashes.insert(
-        "profiles/test_color_paper.json".to_string(),
-        "made".to_string(),
-    );
+    note(&mut pack, "profiles/test_color_paper.json", "made");
     pack
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No two made packs share an id. The engine keeps a model's parts
+    /// and a pairing's match by it, for every test in the process: two
+    /// packs under one id print each other's film.
+    #[test]
+    fn every_made_pack_has_an_id_of_its_own() {
+        let ids = [
+            ("plain", synthetic_pack()),
+            ("in color", synthetic_pack_in_color()),
+            ("for frames", synthetic_pack_for_frames()),
+            ("black and white", synthetic_pack_bw()),
+            ("plausible", synthetic_pack_bw_plausible()),
+            ("on color", synthetic_pack_bw_on_color()),
+        ]
+        .map(|(what, pack)| (what, pack.id()));
+        for (i, (a, id)) in ids.iter().enumerate() {
+            for (b, other) in &ids[i + 1..] {
+                assert_ne!(id, other, "{a} and {b}");
+            }
+        }
+    }
 }

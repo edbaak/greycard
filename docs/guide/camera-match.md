@@ -4,7 +4,7 @@ Every raw file carries a JPEG the camera made from it, in the picture
 style you had set: Canon's Faithful or Standard, Fujifilm's Provia or
 Reala Ace, Nikon's Neutral, Sony's Standard, Panasonic's Natural,
 Olympus's Natural.
-**Fit this camera's look…** learns that rendering from your own raws
+**Fit this camera's look...** learns that rendering from your own raws
 and keeps it as a look you can put on any frame. Use it when you like
 how your camera's JPEGs look and want that as a starting point for
 your raws.
@@ -69,7 +69,7 @@ sample.
 | Camera | Tone settings |
 |---|---|
 | Canon | Auto Lighting Optimizer, Highlight Tone Priority |
-| Fujifilm | Dynamic Range above 100% (set, or chosen by Auto), D-Range Priority, Highlight Tone or Shadow Tone not at 0, Color not at 0 (on color simulations), Color Chrome Effect, Color Chrome FX Blue *(a DR100 recipe of 20 or more frames with the same Color, Color Chrome, and Highlight/Shadow Tone settings gets its own named group and look)* |
+| Fujifilm | Dynamic Range above 100% (set, or chosen by Auto), D-Range Priority, Highlight Tone or Shadow Tone not at 0, Color not at 0 (on color simulations), Color Chrome Effect, Color Chrome FX Blue, a white balance shift (except on a body whose raw already has the shift: the X-H2 and the GFX100RF) *(a DR100 recipe of 20 or more frames with the same Color, Color Chrome, Highlight/Shadow Tone, and white balance shift settings gets its own named group and look)* |
 | Nikon | Active D-Lighting, Contrast or Saturation set to A |
 | Sony | Dynamic Range Optimizer (any level or Auto) |
 | Panasonic | Intelligent D-Range (Intelligent Exposure on older bodies) |
@@ -78,7 +78,7 @@ sample.
 
 Settings that render in place of the style, or draw over it, take the
 frame out of every group: it was not rendered in that style, so it is
-never used, and the sheet counts it with the raws that have no fixed
+never used, and the menu counts it with the raws that have no fixed
 picture style. So does a style that adapts to the scene itself.
 
 | Camera | Settings that replace the style |
@@ -96,7 +96,7 @@ out of every group too, so a frame is never taken as fixed on a guess.
 ## Fitting a look
 
 1. Open a frame, ideally from the camera you want to fit.
-2. In the **LOOK** section, press **Fit this camera's look…**.
+2. In the **LOOK** section, press **Fit this camera's look...**.
 3. Choose where to look for frames: **Library** (every root of your
    [library](library.md)) or **This folder**. The library is the
    default when you have one, since it holds the most variety. A
@@ -158,8 +158,8 @@ held out. **Stop** ends the run after the frame in hand, or after the
 group whose look is being fitted; the groups already done are kept.
 The run is also a job on the jobs list at the right of the top bar,
 with the same bar and words; the square on its row is the same Stop.
-You can close the sheet while a run is going. It keeps running in the
-background, and opening **Fit this camera's look…** again returns to it.
+You can close the menu while a run is going. It keeps running in the
+background, and opening **Fit this camera's look...** again returns to it.
 
 ### Reading the result
 
@@ -219,22 +219,22 @@ picture on that curve. A look can hold one table for each.
 Each fitted look's row names the curves it has ("per channel · AgX").
 A look with nothing for the open picture's curve is dimmed. If you pick
 it, the section says it is off for this picture and offers **Refit
-under AgX…** (or under per channel). That opens the sheet for just
+under AgX...** (or under per channel). That opens the menu for just
 that look's group, and the run adds a table for the picture's curve
 beside the one the look has.
 
 A refit needs the look's frames in the scope. If none are there, the
-sheet says so and **Fit** stays off.
+menu says so and **Fit** stays off.
 
-A new camera recipe group also carries a pencil button on the sheet so
+A new camera recipe group also carries a pencil button on the menu so
 you can give it a name of your own (such as "Reggie's Portra") before
-its first fit. If you rename an existing fitted look with **Rename…**
+its first fit. If you rename an existing fitted look with **Rename...**
 in the **LOOK** section, later runs for the same camera and style
 update it in place under your name.
 
 ### Removing a look
 
-Pick the look and press **Delete this look…**. The sheet lists its
+Pick the look and press **Delete this look...**. The menu lists its
 files and says how many pictures in this folder (or the library) use
 it. **Move to the trash** removes every table of the look together.
 

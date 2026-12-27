@@ -46,6 +46,7 @@ fn run_fake_set(
                 read_position: false,
                 seed_blend: false,
                 ours: None,
+                ours_beside: Vec::new(),
                 moved_from: None,
                 out: dir.join("out").join(format!("{n}.jpg")),
             }
@@ -284,7 +285,7 @@ fn a_panic_in_a_job_is_the_failure_that_job_was_waited_on_for() {
     }
     let message = panic_message(payload.as_ref());
     assert_eq!(message, "on purpose 1");
-    match Blame::of(&develop).outcome(message) {
+    match Blame::of(&develop, None).outcome(message) {
         Some(Outcome::Failed {
             generation,
             message,
@@ -304,14 +305,19 @@ fn a_panic_in_a_job_is_the_failure_that_job_was_waited_on_for() {
         model: None,
     };
     assert!(matches!(
-        Blame::of(&mask).outcome("x".into()),
-        Some(Outcome::MaskFailed { key: (3, 1), .. })
+        Blame::of(&mask, Some(std::path::Path::new("a"))).outcome("x".into()),
+        Some(Outcome::MaskFailed {
+            key: (3, 1),
+            shape: Shape::Linear { .. },
+            file: Some(file),
+            ..
+        }) if file == std::path::Path::new("a")
     ));
     let thumbnail = Job::Thumbnail {
         index: 0,
         frame: Frame::file("a"),
     };
-    assert_eq!(Blame::of(&thumbnail), Blame::Nobody);
+    assert_eq!(Blame::of(&thumbnail, None), Blame::Nobody);
     assert!(Blame::Nobody.outcome("x".into()).is_none());
     assert_eq!(panic_message(plain.as_ref()), "plain");
 }
@@ -4098,13 +4104,18 @@ fn a_learned_frame_and_the_open_one_are_not_prefetched() {
             None,
             &|_| Ahead::Nothing
         ),
-        Fetched::Skipped("its edit asks for the learned denoiser".into())
+        Fetched::Skipped(
+            "its edit asks for the learned denoiser: \
+             greycard denoise, fast (v19) is not downloaded"
+                .into()
+        )
     );
     assert_eq!(
         said("pf-learned-B.CR3"),
         vec![
             "the prefetch of the next frame, pf-learned-B.CR3, skipped: \
-             its edit asks for the learned denoiser"
+             its edit asks for the learned denoiser: \
+             greycard denoise, fast (v19) is not downloaded"
         ]
     );
 
@@ -4244,7 +4255,9 @@ fn timed_worker() -> (Worker, std::sync::mpsc::Receiver<(u64, Instant)>) {
 
 /// A device to lend a worker as the window lends its own
 /// (`Worker::set_gpu`), or none on a machine with no adapter.
-fn device_to_lend(label: &str) -> Option<(greycard_gpu::wgpu::Device, greycard_gpu::wgpu::Queue)> {
+pub(super) fn device_to_lend(
+    label: &str,
+) -> Option<(greycard_gpu::wgpu::Device, greycard_gpu::wgpu::Queue)> {
     use greycard_gpu::wgpu;
     let instance = greycard_gpu::instance();
     let adapter =
@@ -4260,10 +4273,15 @@ fn device_to_lend(label: &str) -> Option<(greycard_gpu::wgpu::Device, greycard_g
 }
 
 fn open_default(path: &std::path::Path, generation: u64) -> Job {
+    open_under(path, Edit::default(), generation)
+}
+
+/// An open of `path` under `edit`.
+pub(super) fn open_under(path: &std::path::Path, edit: Edit, generation: u64) -> Job {
     Job::Open {
         path: path.to_path_buf(),
         version: None,
-        edit: Edit::default(),
+        edit,
         generation,
         seed_blend: false,
         turn: 0,
@@ -4767,8 +4785,8 @@ fn a_compare_of_two_frames_with_room_for_one_stays_warm() {
         "pf-one-2.dng",
         "pf-one-3.dng",
     ];
-    let (dir, p) = dngs("prefetch-one", &names, 96, 64);
-    let (sized, size) = dngs("prefetch-one-size", &["pf-one-size.dng"], 96, 64);
+    let (dir, p) = dngs("prefetch-one", &names, 1100, 64);
+    let (sized, size) = dngs("prefetch-one-size", &["pf-one-size.dng"], 1100, 64);
     let one = shelved_bytes(&size[0]);
     let (worker, rx) = walking_worker();
     worker.shelf_by_test(Budget::Bytes(one * 3 / 2));
@@ -4845,13 +4863,13 @@ fn a_reversal_on_a_full_shelf_makes_its_own_list() {
         "pf-full-4.dng",
         "pf-full-5.dng",
     ];
-    let (dir, p) = dngs("prefetch-full", &names, 96, 64);
-    let (sized, size) = dngs("prefetch-full-size", &["pf-full-size.dng"], 96, 64);
+    let (dir, p) = dngs("prefetch-full", &names, 1100, 64);
+    let (sized, size) = dngs("prefetch-full-size", &["pf-full-size.dng"], 1100, 64);
     let one = shelved_bytes(&size[0]);
     let (worker, rx) = walking_worker();
     // Room for three prefetched bases and a half; the frames left
-    // carry their guide plane as well (a third again), so with one of
-    // them on it the shelf is full.
+    // carry their guide's planes as well (a quarter again, a cell being
+    // two pixels here), so with one of them on it the shelf is full.
     worker.shelf_by_test(Budget::Bytes(one * 7 / 2));
     let wait = std::time::Duration::from_secs(60);
     let made = |i: usize| {
@@ -5003,6 +5021,11 @@ fn a_new_open_drops_the_far_prefetches() {
 /// `after`), every raw in `GREYCARD_WALK_DIR` without a sidecar gets one
 /// written beside it, under a 6500 K white: point it only at a copy of
 /// the raws. It refuses a folder under ~/Pictures or /mnt.
+///
+/// `GREYCARD_WALK_LEARNED` (`fast`, `balanced`, or `best`) walks every
+/// frame under that learned denoiser, its models and its disk cache
+/// under `XDG_CACHE_HOME`; `GREYCARD_WALK_ALONE` sends no neighbors, so
+/// nothing is made ahead.
 #[test]
 #[ignore = "a measurement over real raws"]
 fn walk_timing() {
@@ -5057,6 +5080,16 @@ fn walk_timing() {
             }
         }
     }
+    let alone = std::env::var_os("GREYCARD_WALK_ALONE").is_some();
+    let mut plain = Edit::default();
+    if let Ok(tier) = std::env::var("GREYCARD_WALK_LEARNED") {
+        plain.noise.learned = match tier.as_str() {
+            "fast" => greycard_edit::Learned::Fast,
+            "balanced" => greycard_edit::Learned::Balanced,
+            "best" => greycard_edit::Learned::Best,
+            other => panic!("GREYCARD_WALK_LEARNED: no tier {other}"),
+        };
+    }
     let mut times = Vec::new();
     for (i, path) in p.iter().enumerate() {
         let generation = i as u64 + 1;
@@ -5078,7 +5111,7 @@ fn walk_timing() {
                     learned: Vec::new(),
                 }
             }
-            None => open_default(path, generation),
+            None => open_under(path, plain.clone(), generation),
         };
         worker.send(open);
         let near = [
@@ -5091,13 +5124,17 @@ fn walk_timing() {
             generation,
             Heading::steady(Side::Next),
             near.iter()
+                .filter(|_| !alone)
                 .filter_map(|&(at, side, steps)| match edited.as_deref() {
                     Some("before") => None,
                     Some(_) => p.get(at).map(|q| Neighbor {
                         steps,
                         ..read_first_at(q, None, side)
                     }),
-                    None => p.get(at).map(|q| deep_at(q, side, steps)),
+                    None => p.get(at).map(|q| Neighbor {
+                        edit: plain.clone(),
+                        ..deep_at(q, side, steps)
+                    }),
                 })
                 .collect(),
         );
@@ -5129,7 +5166,10 @@ fn walk_timing() {
     );
     for path in &p {
         for line in super::prefetch::said(&super::engine::file_label(path)) {
-            if line.starts_with("prefetched") || line.contains("abandoned") {
+            if line.starts_with("prefetched")
+                || line.contains("abandoned")
+                || line.contains("not denoised ahead")
+            {
                 eprintln!("  {line}");
             }
         }
@@ -5909,7 +5949,7 @@ fn the_guide_is_made_after_the_retouch() {
     let before = base.as_ref().unwrap().guide.clone();
     let (bar, beside) = ((128.0, 128.0), (200.0, 128.0));
     assert!(
-        before.at(beside.0, beside.1) - before.at(bar.0, bar.1) > 1.0,
+        before.between(beside.0, beside.1) - before.between(bar.0, bar.1) > 1.0,
         "the bar is in the base's guide"
     );
     develop_picture(&input, &edit, &mut base, &mut None);
@@ -5917,7 +5957,10 @@ fn the_guide_is_made_after_the_retouch() {
     let patched = b.kept.patched().expect("the retouch is kept").image;
     let px = &patched.data[(128 * 256 + 128) * 3..][..3];
     assert!((px[1] - 0.4).abs() < 1e-3, "the clone took the bar: {px:?}");
-    let at = (b.guide.at(bar.0, bar.1), b.guide.at(beside.0, beside.1));
+    let at = (
+        b.guide.between(bar.0, bar.1),
+        b.guide.between(beside.0, beside.1),
+    );
     assert!(
         (at.0 - at.1).abs() < 0.02,
         "the bar's ghost in the guide: {at:?}"
@@ -6430,6 +6473,7 @@ fn the_edits_pictures_are_refined() {
             white: developed.white.clone(),
             detail: developed.detail.clone(),
             camera: developed.camera,
+            edges: None,
             own_curve: developed.own_curve.clone(),
         };
         (
@@ -6724,7 +6768,7 @@ fn a_kept_sharpen_delta_does_not_outlive_its_picture() {
 }
 
 /// A flat picture with three Fill patches apart, made with no model.
-fn three_fills() -> (Input, Edit, Ai) {
+pub(super) fn three_fills() -> (Input, Edit, Ai) {
     use greycard_edit::retouch::{Method, Patch};
     let mut image = WorkingImage::new(256, 256);
     image.data.fill(0.4);
@@ -7067,7 +7111,12 @@ fn a_fill_that_did_not_run_says_so_on_every_develop() {
     let patch = edit.retouch.patches[0].clone();
     let region = patch.region(256, 256).expect("a region");
     let (window, _) = ai.window_of(&patch, &region, &image);
-    ai.remember_failure(&patch, window, (256, 256), "bad input".into());
+    ai.remember_failure(
+        &patch,
+        window,
+        (256, 256),
+        crate::ai::NoFill::Failed("bad input".into()),
+    );
     let failed = develop(&edit, &mut ai);
     assert_eq!(
         failed.failed,
@@ -7101,7 +7150,12 @@ fn a_fills_try_again_of_a_frame_left_is_let_go() {
     let region = patch.region(256, 256).expect("a region");
     let mut ai = Ai::for_test(greycard_ai::Store::at("no-store"), Vec::new());
     let (window, _) = ai.window_of(&patch, &region, &image);
-    ai.remember_failure(&patch, window, (256, 256), "bad input".into());
+    ai.remember_failure(
+        &patch,
+        window,
+        (256, 256),
+        crate::ai::NoFill::Failed("bad input".into()),
+    );
     let (a, b) = (std::path::Path::new("a.CR3"), std::path::Path::new("b.CR3"));
     super::engine::fill_again(&mut ai, 1, Some(a), Some(b));
     assert!(
@@ -7109,7 +7163,10 @@ fn a_fills_try_again_of_a_frame_left_is_let_go() {
         "another frame's failure kept"
     );
     super::engine::fill_again(&mut ai, 1, Some(b), Some(b));
-    assert_eq!(ai.failed_before(&patch, &region, &image), None, "let go");
+    assert!(
+        ai.failed_before(&patch, &region, &image).is_none(),
+        "let go"
+    );
 }
 
 /// A removal remade for a crop on a card that refuses it each round:
@@ -7318,6 +7375,84 @@ fn the_worker_makes_a_develops_fills_after_it_and_a_new_develop_takes_them_over(
     );
     worker.stop();
     crate::testing::remove_dir_retry(&dir);
+}
+
+/// What a worker says with [`three_fills`]'s edit open and `then`
+/// asked for as its first fill starts.
+fn asked_as_a_fill_starts(what: &str, then: Edit, count: usize) -> Vec<String> {
+    let (dir, paths) = dngs(what, &[&format!("{what}.dng")], 128, 96);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let hold = Mutex::new((tx, Some(go_rx)));
+    let worker = Worker::new(move |o| {
+        let mut hold = hold.lock().unwrap();
+        match o {
+            Outcome::Developed {
+                generation, fills, ..
+            } => hold
+                .0
+                .send(format!("developed {generation}: {:?}", fills.pending))
+                .unwrap(),
+            Outcome::Filling {
+                generation, name, ..
+            } => {
+                hold.0
+                    .send(format!("filling {generation}: {name}"))
+                    .unwrap();
+                if let Some(go) = hold.1.take() {
+                    go.recv().unwrap();
+                }
+            }
+            Outcome::Failed { message, .. } => panic!("{message}"),
+            _ => {}
+        }
+    });
+    worker.fill_by_test(0.9);
+    worker.send(open_with_fills(&paths[0]));
+    let wait = std::time::Duration::from_secs(60);
+    let mut said: Vec<String> = (0..2)
+        .map(|_| rx.recv_timeout(wait).expect("the worker says"))
+        .collect();
+    worker.send(Job::Develop {
+        edit: then,
+        generation: 2,
+        turn: 0,
+        of: None,
+    });
+    go_tx.send(()).unwrap();
+    said.extend((2..count).map(|_| rx.recv_timeout(wait).expect("the worker says")));
+    worker.stop();
+    crate::testing::remove_dir_retry(&dir);
+    said
+}
+
+/// Reset to original while a fill is made: the fill is given up, its
+/// picture never delivered, and the reset's comes next. A fill of a
+/// panorama that takes the machine's memory is so left at once.
+#[test]
+fn a_reset_gives_up_the_fill_being_made() {
+    assert_eq!(
+        asked_as_a_fill_starts("fill-given-up", Edit::default(), 3),
+        [
+            "developed 1: [1, 2, 3]",
+            "filling 1: Fill 1",
+            "developed 2: []"
+        ]
+    );
+}
+
+/// A develop whose edit still has the fill waits for it, as before.
+#[test]
+fn a_develop_that_keeps_the_fill_waits_for_it() {
+    assert_eq!(
+        asked_as_a_fill_starts("fill-kept-on", three_fills().1, 4),
+        [
+            "developed 1: [1, 2, 3]",
+            "filling 1: Fill 1",
+            "developed 1: [2, 3]",
+            "developed 2: [2, 3]"
+        ]
+    );
 }
 
 /// A worker on a raw with [`three_fills`]'s edit, its fills made with
@@ -7831,6 +7966,120 @@ fn an_export_fails_its_item_on_a_card_short_of_a_fill() {
     .expect("written");
 }
 
+/// An export whose fill the system has not the memory for fails its
+/// item rather than write the picture without it, and asks the system
+/// again though the window was refused the same fill before.
+#[test]
+fn an_export_fails_its_item_on_a_system_short_of_a_fill() {
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+    let (input, edit, _) = three_fills();
+    let mut ai = Ai::for_test(greycard_ai::Store::at("no-store"), Vec::new());
+    ai.fill_by_test = Some(0.9);
+    let free = Arc::new(AtomicU64::new(1 << 20));
+    ai.ram_by_test = Some(free.clone());
+    let deliver: Deliver = Arc::new(|_| {});
+    let settings = greycard_render::export::Settings::default();
+    // The window's develop, its fills refused and kept as such.
+    let patch = &edit.retouch.patches[0];
+    let base = WorkingImage::new(256, 256);
+    let region = patch.region(256, 256).expect("a region");
+    let refused = ai.fill(patch, &region, &base);
+    assert!(matches!(refused, Err(crate::ai::NoFill::Memory)));
+    assert!(ai.failed_before(patch, &region, &base).is_some());
+
+    ai.set_patience(Some(crate::ai::Patience::of(1)));
+    assert!(ai.failed_before(patch, &region, &base).is_none());
+    let export = |ai: &mut Ai| {
+        super::export::walk_export(
+            input.clone(),
+            &edit,
+            0,
+            &mut WorkerModels::new(ai, None, &deliver, 0),
+            None,
+            &mut None,
+            &settings,
+        )
+    };
+    assert_eq!(
+        export(&mut ai).err().as_deref(),
+        Some("fill Fill 1: not enough memory for a fill this large; not written")
+    );
+    free.store(1 << 40, SeqCst);
+    export(&mut ai).expect("written");
+}
+
+/// A fill in hand is given up as the editor leaves, whatever develop
+/// waits.
+#[test]
+fn a_fill_is_not_wanted_once_the_editor_leaves() {
+    let queue = Mutex::new(Queue::default());
+    let patch = &three_fills().1.retouch.patches[0];
+    assert!(super::engine::still_wanted(&queue, patch));
+    queue.lock().unwrap().stopping = true;
+    assert!(!super::engine::still_wanted(&queue, patch));
+}
+
+/// A removal the system is short of the memory for shows LaMa's fill of
+/// it from before the remove took its window, in the window alone and
+/// under the crop it was made under. An export of it is refused, and the
+/// refusal not kept as the window's.
+#[test]
+fn a_removal_refused_for_memory_shows_lamas_from_before() {
+    use crate::walk::Models;
+    use greycard_ai::Provider;
+    let dir = crate::testing::scratch_dir("fill-refused-older");
+    let patch = greycard_edit::retouch::Patch {
+        id: 1,
+        method: greycard_edit::retouch::Method::Fill,
+        points: vec![[0.03, 0.1], [0.97, 0.1]],
+        radius: 0.05,
+        remove: true,
+        ..Default::default()
+    };
+    let image = WorkingImage::new(5200, 1200);
+    let region = patch.region(image.width, image.height).unwrap();
+    let mut ai = Ai::for_test_on_disk(greycard_ai::Store::at(dir.join("models")));
+    let file = PathBuf::from("open.CR3");
+    ai.forget(Some(file.clone()));
+    // Made with no WebGPU, so by LaMa.
+    ai.set_providers_by_test(vec![Provider::Cpu]);
+    ai.fill_by_test = Some(0.3);
+    let (older, engine) = ai.fill(&patch, &region, &image).expect("LaMa's");
+    assert_eq!(engine, crate::ai::Engine::Lama);
+    ai.forget(Some(file));
+    ai.set_providers_by_test(vec![Provider::WebGpu, Provider::Cpu]);
+    ai.unet_held_by_test = Some(false);
+    ai.fill_by_test = Some(0.5);
+    ai.ram_by_test = Some(Arc::new(std::sync::atomic::AtomicU64::new(1)));
+    let deliver: Deliver = Arc::new(|_| {});
+    let shown = |fill: Option<crate::ai::FillValues>| matches!(fill, Some(crate::ai::FillValues::Kept(data)) if data == older);
+    ai.set_patience(Some(crate::ai::Patience::of(1)));
+    {
+        let mut models = WorkerModels::new(&mut ai, None, &deliver, 0);
+        models.patient = true;
+        assert!(models.fill(&patch, &region, &image).is_none());
+        assert!(models.short.is_some(), "the export fails");
+        assert!(models.stand_in(&patch, &region, &image).is_none());
+    }
+    ai.set_patience(None);
+    assert!(!ai.refused_for_now(&patch), "the export's own");
+    let mut models = WorkerModels::new(&mut ai, None, &deliver, 0);
+    assert!(models.fill(&patch, &region, &image).is_none());
+    assert_eq!(models.fills.failed.len(), 1, "still said");
+    assert!(shown(models.stand_in(&patch, &region, &image)));
+    let cropped = greycard_edit::Geometry {
+        crop: Some(greycard_edit::geometry::Crop::of([0.0, 0.0, 0.8, 1.0])),
+        ..Default::default()
+    };
+    let crop = crate::shown::Shown::of(&cropped, 5200.0, 1200.0, None).expect("a crop");
+    models.shown(Some(&crop));
+    assert!(models.fill(&patch, &region, &image).is_none());
+    assert!(
+        models.stand_in(&patch, &region, &image).is_none(),
+        "made under another crop"
+    );
+}
+
 /// A set met short is remembered by the set itself: not by another
 /// set, and not once it is done or canceled.
 #[test]
@@ -7959,7 +8208,7 @@ type FillsSaid = (
 );
 
 /// [`three_fills`]' edit, each a removal.
-fn three_removes() -> Edit {
+pub(super) fn three_removes() -> Edit {
     let mut edit = three_fills().1;
     for p in &mut edit.retouch.patches {
         p.remove = true;
@@ -8374,6 +8623,7 @@ fn a_set_short_by_the_engines_own_sets_waits_for_nothing() {
             read_position: false,
             seed_blend: false,
             ours: None,
+            ours_beside: Vec::new(),
             out: dir.join(format!("waits-none-{i}.jpg")),
             moved_from: None,
         }
@@ -8449,6 +8699,7 @@ fn a_set_short_of_the_card_waits_once() {
             read_position: false,
             seed_blend: false,
             ours: None,
+            ours_beside: Vec::new(),
             out: dir.join(format!("waits-once-{i}.jpg")),
             moved_from: None,
         }
@@ -8797,6 +9048,7 @@ fn a_set_short_of_the_card_gives_it_back_once() {
         read_position: false,
         seed_blend: false,
         ours: None,
+        ours_beside: Vec::new(),
         out: dir.join(format!("short-set-{i}.jpg")),
         moved_from: None,
     };
@@ -8865,6 +9117,7 @@ fn a_set_short_of_1024_alone_is_written_at_512() {
         read_position: false,
         seed_blend: false,
         ours: None,
+        ours_beside: Vec::new(),
         out: dir.join(format!("short-set-big-{i}.jpg")),
         moved_from: None,
     };
@@ -8939,6 +9192,7 @@ fn a_canceled_set_is_not_tried_again_at_512() {
             read_position: false,
             seed_blend: false,
             ours: None,
+            ours_beside: Vec::new(),
             out: dir.join("short-set-cancel.jpg"),
             moved_from: None,
         }],
@@ -9818,6 +10072,95 @@ fn an_open_that_panics_after_its_read_is_a_failed_open() {
     crate::testing::remove_dir_retry(&dir);
 }
 
+/// An open that panics just before its file is the worker's leaves the
+/// worker all of the frame before: an export of that frame has its own
+/// pixels and its own EXIF, and so has one of the frame that failed.
+#[test]
+fn an_export_after_an_open_that_panicked_has_its_own_files_exif() {
+    let dir = crate::testing::scratch_dir("open-panic-exif");
+    let frames = [("ex-A.dng", "Cam A", 64, 48), ("ex-B.dng", "Cam B", 96, 80)];
+    let paths = frames.map(|(name, model, width, height)| {
+        let path = dir.join(name);
+        crate::testing::linear_dng(&path, width, height, "Test", model);
+        path
+    });
+    enum Heard {
+        Developed(u64),
+        Failed(u64, String),
+        Exported(crate::queue::Done),
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let tx = Mutex::new(tx);
+    let worker = Worker::new(move |o| {
+        let heard = match o {
+            Outcome::Developed { generation, .. } => Heard::Developed(generation),
+            Outcome::Failed {
+                generation,
+                message,
+            } => Heard::Failed(generation, message),
+            Outcome::SetFrameDone { done, .. } => Heard::Exported(done),
+            _ => return,
+        };
+        let _ = tx.lock().unwrap().send(heard);
+    });
+    let next = || {
+        rx.recv_timeout(std::time::Duration::from_secs(120))
+            .expect("the worker says it")
+    };
+    worker.send(open_of(&paths[0], Edit::default(), 1));
+    assert!(matches!(next(), Heard::Developed(1)));
+    worker.open_panics_by_test(super::OpenPanic::Taking);
+    worker.send(open_of(&paths[1], Edit::default(), 2));
+    let Heard::Failed(2, message) = next() else {
+        panic!("the open fails");
+    };
+    assert_eq!(message, panicked_with("a test's open, its base swapped"));
+
+    for (path, (name, model, width, height)) in paths.iter().zip(frames) {
+        let out = dir.join(name).with_extension("jpg");
+        worker.send(Job::ExportSet {
+            set: Arc::new(crate::queue::Set::new(
+                1,
+                None,
+                greycard_render::export::Settings::default(),
+                greycard_render::export::OnExists::Increment,
+            )),
+            frames: vec![crate::queue::Frame {
+                source: path.clone(),
+                edit: Edit::default(),
+                version: None,
+                turn: 0,
+                time_shift: 0,
+                said: Default::default(),
+                read_position: false,
+                seed_blend: false,
+                ours: None,
+                ours_beside: Vec::new(),
+                out: out.clone(),
+                moved_from: None,
+            }],
+        });
+        let Heard::Exported(done) = next() else {
+            panic!("the export of {name} is answered");
+        };
+        assert!(
+            matches!(done, crate::queue::Done::Exported { .. }),
+            "{done:?}"
+        );
+        let (input, metadata) = open(&out).unwrap();
+        let Input::Picture { image, .. } = &input else {
+            panic!("a JPEG is a picture");
+        };
+        assert_eq!(
+            (image.width, image.height, metadata.model.as_str()),
+            (width, height, model),
+            "{name}"
+        );
+    }
+    worker.stop();
+    crate::testing::remove_dir_retry(&dir);
+}
+
 /// The failure of an open is remembered for the frame until it opens:
 /// its file written again and read again (the window's re-read, an
 /// open of the same file) clears it, and the frame develops.
@@ -9945,7 +10288,7 @@ fn white_at(temperature: f64) -> Edit {
 
 /// The sidecar of `raw` written beside it, its own line under `edit`
 /// and the frame at `turn`.
-fn write_sidecar(raw: &std::path::Path, edit: Edit, turn: u8) {
+pub(super) fn write_sidecar(raw: &std::path::Path, edit: Edit, turn: u8) {
     let mut sidecar = greycard_edit::Sidecar {
         line: greycard_edit::Line::of(edit, 0).unwrap(),
         turn,
@@ -10139,7 +10482,7 @@ fn the_read_first_takes_no_lightroom_develop() {
     greycard_edit_io::on_disk::load_sidecar_said(
         b,
         Some(greycard_edit::Placement::Beside),
-        greycard_edit_io::on_disk::Fresh::default(),
+        &greycard_edit_io::on_disk::Fresh::default(),
         |_, _| None,
         greycard_edit_io::on_disk::Lift::Read,
     );
@@ -10252,7 +10595,11 @@ fn a_learned_edit_read_first_is_skipped() {
         prefetch(&ready, None, &[], &mut shelf, &mut None, None, &|_| {
             Ahead::Nothing
         }),
-        Fetched::Skipped("its edit asks for the learned denoiser".into())
+        Fetched::Skipped(
+            "its edit asks for the learned denoiser: \
+             greycard denoise, fast (v19) is not downloaded"
+                .into()
+        )
     );
     assert_eq!(shelf.len(), 0);
     crate::testing::remove_dir_retry(&dir);
@@ -10343,6 +10690,7 @@ fn a_save_of_the_open_frame_waits_for_quiet_and_others_pass_it() {
         edit: Edit::default(),
         turn: 0,
         iso: None,
+        start: None,
     };
     let mut q = Queue::default();
     assert_eq!(next(&q, &edited), Err(None), "none waits");
@@ -10391,6 +10739,7 @@ fn the_read_first_asks_whether_anything_is_queued() {
         edit: Edit::default(),
         turn: 0,
         iso: None,
+        start: None,
     });
     assert!(asked(&q, true, !q.keeps.is_empty()), "a save");
     q.keeps.clear();
@@ -10480,7 +10829,7 @@ fn a_neighbor_never_developed_is_read_first_as_the_lens_switch_says() {
     let lens = |path: &std::path::Path, on: bool| {
         let mut n = read_first_at(path, None, Side::Next);
         if let Some(first) = n.read_first.as_mut() {
-            first.fresh = greycard_edit_io::on_disk::Fresh { lens: on };
+            first.fresh = greycard_edit_io::on_disk::Fresh::lens(on);
         }
         match peek(&n, &|| false) {
             Peeked::Ready(ready) => ready.edit.lens.enabled,
@@ -10880,6 +11229,7 @@ fn a_set_queued_behind_another_sees_its_last_file() {
             read_position: false,
             seed_blend: false,
             ours: None,
+            ours_beside: Vec::new(),
             out: out.clone(),
             moved_from: None,
         };
@@ -10949,6 +11299,7 @@ fn overwrite_if_changed_passes_over_only_its_own_current_file() {
         read_position: false,
         seed_blend: false,
         ours,
+        ours_beside: Vec::new(),
         out: out.clone(),
         moved_from: None,
     };
@@ -11028,6 +11379,208 @@ fn overwrite_if_changed_passes_over_only_its_own_current_file() {
     crate::testing::remove_dir_retry(&dir);
 }
 
+/// A frame moved aside takes no name planned for another frame of its
+/// set: a raw and its camera JPEG to `X.jpg` and `X-1.jpg`, a file
+/// already at `X.jpg`, and the raw's Keep both goes to `X-2.jpg`. So
+/// for a file of ours another program changed to the same size, and for
+/// a file put there under Increment since the set was named; with the
+/// writes overlapping and one at a time.
+#[test]
+fn a_frame_moved_aside_takes_no_name_of_its_set() {
+    use crate::queue::{Done, Frame, Ours, Set, Written};
+    use greycard_render::export::{OnExists, Settings};
+    const GIB: u64 = 1 << 30;
+    let stranger = b"someone's own".to_vec();
+    let changed = Ours {
+        bytes: stranger.len() as u64,
+        written: vec![Written {
+            hash: "what we wrote".into(),
+            fingerprint: None,
+        }],
+    };
+    let ways = [
+        (OnExists::OverwriteIfChanged, true, None),
+        (OnExists::OverwriteIfChanged, false, Some(changed)),
+        (OnExists::Increment, false, None),
+    ];
+    for (policy, keep_both, ours) in ways {
+        for free in [Some(64 * GIB), Some(GIB)] {
+            let (dir, paths) = dngs("set-names", &["X.dng", "Y.dng"], 160, 120);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let tx = Mutex::new(tx);
+            let worker = Worker::new(move |o| {
+                if let Outcome::SetFrameDone { done, .. } = o {
+                    tx.lock().unwrap().send(done).unwrap();
+                }
+            });
+            worker.export_free_by_test(free);
+            let outs = [dir.join("X.jpg"), dir.join("X-1.jpg")];
+            std::fs::write(&outs[0], &stranger).unwrap();
+            let mut set = Set::new(2, None, Settings::default(), policy);
+            if keep_both {
+                set = set.with_beside(vec![outs[0].clone()]);
+            }
+            let frames = (0..2)
+                .map(|i| Frame {
+                    source: paths[i].clone(),
+                    edit: Edit::default(),
+                    version: None,
+                    turn: 0,
+                    time_shift: 0,
+                    said: Default::default(),
+                    read_position: false,
+                    seed_blend: false,
+                    ours: if i == 0 { ours.clone() } else { None },
+                    ours_beside: Vec::new(),
+                    out: outs[i].clone(),
+                    moved_from: None,
+                })
+                .collect();
+            worker.send(Job::ExportSet {
+                set: Arc::new(set),
+                frames,
+            });
+            let written: Vec<PathBuf> = (0..2)
+                .map(|_| {
+                    match rx
+                        .recv_timeout(std::time::Duration::from_secs(120))
+                        .expect("a frame done")
+                    {
+                        Done::Exported { path, .. } => path,
+                        other => panic!("{policy:?}: {other:?}"),
+                    }
+                })
+                .collect();
+            worker.stop();
+            assert_eq!(
+                written,
+                [dir.join("X-2.jpg"), outs[1].clone()],
+                "{policy:?}, {free:?}"
+            );
+            assert_eq!(std::fs::read(&outs[0]).unwrap(), stranger, "{policy:?}");
+            crate::testing::remove_dir_retry(&dir);
+        }
+    }
+}
+
+/// Another program's file comes to the export's name while the frame is
+/// developed, after the name was chosen: it stays, and the policy is
+/// asked again with it there. A new name where the policy takes one,
+/// passed over under Skip, and written over under Overwrite, as one
+/// there a moment sooner would be. So for our own stale file, swapped
+/// for another of its size. No temporary file is left.
+#[test]
+fn a_file_that_comes_while_the_frame_develops_is_not_written_over() {
+    use crate::queue::{Done, Frame, Ours, Set, Written};
+    use greycard_render::export::{OnExists, Settings};
+    let theirs = b"theirs, just now".to_vec();
+    let made = b"ours, before now".to_vec();
+    let ours = Ours {
+        bytes: made.len() as u64,
+        written: vec![Written {
+            hash: blake3::hash(&made).to_hex().to_string(),
+            fingerprint: Some("an earlier edit".into()),
+        }],
+    };
+    let (changed, increment) = (OnExists::OverwriteIfChanged, OnExists::Increment);
+    // The policy, what is there from the start, the name another
+    // program takes, and the name the export lands on, if any.
+    type Case<'a> = (
+        OnExists,
+        &'a [(&'a str, &'a [u8])],
+        &'a str,
+        Option<&'a str>,
+    );
+    let cases: [Case; 7] = [
+        (increment, &[], "X.jpg", Some("X-1.jpg")),
+        (
+            increment,
+            &[("X.jpg", b"first")],
+            "X-1.jpg",
+            Some("X-2.jpg"),
+        ),
+        (changed, &[], "X.jpg", Some("X-1.jpg")),
+        (changed, &[("X.jpg", &made)], "X.jpg", Some("X-1.jpg")),
+        (
+            changed,
+            &[("X.jpg", b"first"), ("X-1.jpg", &made)],
+            "X-1.jpg",
+            Some("X-2.jpg"),
+        ),
+        (OnExists::Skip, &[], "X.jpg", None),
+        (OnExists::Overwrite, &[], "X.jpg", Some("X.jpg")),
+    ];
+    for (i, (policy, there, taken, lands)) in cases.into_iter().enumerate() {
+        let (dir, paths) = dngs("came-first", &["X.dng"], 96, 64);
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        for (name, bytes) in there {
+            std::fs::write(out.join(name), bytes).unwrap();
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = Mutex::new(tx);
+        let (at, bytes) = (out.join(taken), theirs.clone());
+        let worker = Worker::new(move |o| match o {
+            // Said on the worker's thread, the name chosen and the
+            // develop not begun.
+            Outcome::SetFrameStarted { .. } => std::fs::write(&at, &bytes).unwrap(),
+            Outcome::SetFrameDone { done, .. } => tx.lock().unwrap().send(done).unwrap(),
+            _ => {}
+        });
+        let held = |name: &str| {
+            there
+                .iter()
+                .any(|(n, b)| *n == name && *b == made)
+                .then(|| ours.clone())
+        };
+        worker.send(Job::ExportSet {
+            set: Arc::new(Set::new(1, Some(out.clone()), Settings::default(), policy)),
+            frames: vec![Frame {
+                source: paths[0].clone(),
+                edit: Edit::default(),
+                version: None,
+                turn: 0,
+                time_shift: 0,
+                said: Default::default(),
+                read_position: false,
+                seed_blend: false,
+                ours: held("X.jpg"),
+                ours_beside: held("X-1.jpg")
+                    .map(|o| (out.join("X-1.jpg"), o))
+                    .into_iter()
+                    .collect(),
+                out: out.join("X.jpg"),
+                moved_from: None,
+            }],
+        });
+        let done = rx
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("the worker answers");
+        worker.stop();
+        let mut want: std::collections::BTreeSet<&str> = there.iter().map(|(n, _)| *n).collect();
+        want.insert(taken);
+        match (lands, &done) {
+            (Some(name), Done::Exported { path, proof, .. }) => {
+                want.insert(name);
+                assert_eq!(*path, out.join(name), "case {i}");
+                let (_, hash) = crate::queue::hash_file(path).unwrap();
+                assert_eq!(proof.hash, Some(hash), "case {i}");
+            }
+            (None, Done::Skipped { path }) => assert_eq!(*path, out.join(taken), "case {i}"),
+            _ => panic!("case {i}: {done:?}"),
+        }
+        if lands != Some(taken) {
+            assert_eq!(std::fs::read(out.join(taken)).unwrap(), theirs, "case {i}");
+        }
+        let names: std::collections::BTreeSet<String> = std::fs::read_dir(&out)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().eq(want.iter()), "case {i}: {names:?}");
+        crate::testing::remove_dir_retry(&dir);
+    }
+}
+
 /// A set's frames are written on the writer's thread, said from there,
 /// where the machine has room for a frame beside the next develop; with
 /// too little free, or nothing read of it, each is written and said on
@@ -11064,6 +11617,7 @@ fn a_set_s_frames_are_written_beside_the_next_develop_with_room() {
                 read_position: false,
                 seed_blend: false,
                 ours: None,
+                ours_beside: Vec::new(),
                 out: dir.join(format!("beside-{i}.jpg")),
                 moved_from: None,
             })
@@ -11258,7 +11812,7 @@ fn an_idle_worker_has_the_windows_pictures_back() {
 /// it on the card until it is asked for its pictures back, as the real
 /// one holds a picture landed while lent until it has read it back.
 #[derive(Default)]
-struct HoldingWindow {
+pub(super) struct HoldingWindow {
     lent: std::sync::atomic::AtomicBool,
     held: Arc<std::sync::atomic::AtomicU64>,
     textures: Mutex<Vec<greycard_gpu::wgpu::Texture>>,
@@ -11804,6 +12358,7 @@ fn a_save_s_pictures_wait_for_the_window_to_rest() {
             edit: brighter.clone(),
             turn: 0,
             iso: None,
+            start: None,
         });
         let gap = keep_moving(&rig.worker, quiet * 10, quiet / 6);
         let heard: Vec<PathBuf> = rig

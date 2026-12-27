@@ -368,10 +368,11 @@ fn write_tiff(
     let Stacked {
         merged,
         frame,
-        metadata,
+        mut metadata,
         balance,
         ..
     } = stacked;
+    greycard_core::exif::name_camera(&mut metadata, frame.shot.camera.as_ref());
     let working = stack_to_working(merged, &balance)?;
     let working = greycard_core::develop::orient(working, frame.orientation);
     let (w, h) = (working.width as u32, working.height as u32);

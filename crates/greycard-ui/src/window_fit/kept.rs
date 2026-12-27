@@ -66,6 +66,39 @@ pub struct Kept {
     /// and a build from before reads one with it as a record without.
     #[serde(skip_serializing_if = "is_false")]
     pub full_screen: bool,
+    /// The title bar is inside the size above and its corner, as the
+    /// Mac's is since the top bar moved into it (`title_bar`). Left out
+    /// when not, so a record from before reads as not.
+    #[serde(skip_serializing_if = "is_false")]
+    pub title_inside: bool,
+}
+
+impl Kept {
+    /// The record with the title bar inside it: one from before is made
+    /// taller by its height (`title`, in points) and its corner moved up
+    /// by it, so the window opens where and as large as it looked.
+    fn with_title(mut self, title: f32) -> Self {
+        if !self.title_inside {
+            if self.height > 0.0 {
+                self.height += title;
+            }
+            if let Some(at) = &mut self.at {
+                at[1] -= title;
+            }
+            self.title_inside = true;
+        }
+        self
+    }
+}
+
+/// The main window's record in `windows`, its title bar inside it where
+/// the platform's is.
+fn main_of(windows: &Windows) -> Option<Kept> {
+    let kept = windows.get(MAIN).cloned()?;
+    Some(match super::title_bar::outside_height() {
+        Some(title) => kept.with_title(title),
+        None => kept,
+    })
 }
 
 fn is_false(b: &bool) -> bool {
@@ -407,8 +440,10 @@ pub(crate) fn stop() {
 /// Put the window's record in `windows` for the close's write; nothing
 /// for a run that keeps none.
 pub(crate) fn store(windows: &mut Windows) {
-    let record = TRACKER.with(|t| t.borrow().as_ref().map(|t| t.kept(windows.get(MAIN))));
-    if let Some(Some(record)) = record {
+    let before = main_of(windows);
+    let record = TRACKER.with(|t| t.borrow().as_ref().map(|t| t.kept(before.as_ref())));
+    if let Some(Some(mut record)) = record {
+        record.title_inside = super::title_bar::outside_height().is_some();
         tracing::debug!(
             "window: kept {:.0}x{:.0}{}{}",
             record.width,
@@ -438,7 +473,7 @@ impl Memory {
     pub(crate) fn of(on: bool, windows: &Windows) -> Self {
         Memory {
             on,
-            kept: on.then(|| windows.get(MAIN).cloned()).flatten(),
+            kept: on.then(|| main_of(windows)).flatten(),
         }
     }
 }
@@ -618,6 +653,24 @@ mod tests {
     use super::*;
 
     const LEAST: (f32, f32) = (560.0, 509.0);
+
+    /// A record from before the Mac's title bar was inside the size
+    /// opens as large and where it looked, and is changed once.
+    #[test]
+    fn a_record_without_its_title_bar_takes_it_in_once() {
+        let before: Kept = serde_json::from_str(
+            r#"{"width": 1400.0, "height": 800.0, "at": [100.0, 60.0], "maximized": false}"#,
+        )
+        .unwrap();
+        assert!(!before.title_inside);
+        let now = before.with_title(28.0);
+        assert_eq!((now.width, now.height), (1400.0, 828.0));
+        assert_eq!(now.at, Some([100.0, 32.0]));
+        let text = serde_json::to_string(&now).unwrap();
+        let again: Kept = serde_json::from_str(&text).unwrap();
+        assert_eq!(again.clone().with_title(28.0), again);
+        assert_eq!(Kept::default().with_title(28.0).height, 0.0, "no size kept");
+    }
 
     fn screen(name: &str, position: (i32, i32), size: (u32, u32), scale: f64) -> Screen {
         Screen {
@@ -1059,6 +1112,7 @@ mod tests {
             maximized,
             monitor: Some(s.kept()),
             full_screen: false,
+            title_inside: false,
         }
     }
 
@@ -1165,8 +1219,9 @@ mod tests {
         let Plan::Fit { opened, .. } = r.plan else {
             panic!()
         };
-        // The work area 1440 x 820 points less 16 x 48.
-        assert_eq!(opened, (1424.0, 772.0));
+        // The work area 1440 x 820 points less the margins, 16 x 48 but
+        // on a Mac.
+        assert_eq!(opened, (1424.0, 820.0 - WORK_MARGIN_HEIGHT));
         // Moved in so it fits: from the work area's corner.
         assert_eq!(r.at.unwrap().physical, (0, 74));
     }
@@ -1202,7 +1257,10 @@ mod tests {
             );
         }
         // Its title bar on the screen, its foot under it: moved up.
-        assert_eq!(r([300.0, 600.0]).at.unwrap().physical, (300, 232));
+        assert_eq!(
+            r([300.0, 600.0]).at.unwrap().physical,
+            (300, 280 - WORK_MARGIN_HEIGHT as i32)
+        );
         // Not a number: dropped.
         assert_eq!(r([f32::NAN, 0.0]).at, None);
     }

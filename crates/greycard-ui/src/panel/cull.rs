@@ -4,8 +4,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::tr;
+use greycard_core::raw::{ShotSummary, Taking, bias_text};
 use greycard_edit::geometry::Geometry;
 use greycard_edit::{Edit, Sidecar, meta};
+use greycard_edit_io::xmp;
 use slint::wgpu_30::wgpu as gpu;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
@@ -25,15 +27,79 @@ use crate::worker::Worker;
 use crate::{
     App, CompareTile, FilterChip, FilterState, STATE, Shared, State, cull, filter, placeholder,
 };
-
-// The status line's words for a picture and its zoom, in the library
-// beside the placeholder's line that says them too.
-pub(crate) use crate::placeholder::{picture_words, zoom_words};
+use greycard_engine::reduced::Standing;
 
 /// The panel's tab while culling, which the tab bar does not list:
 /// the develop sections go away by their own condition and the
 /// VIEW and METADATA take their place.
 pub(crate) const CULL_TAB: &str = "Cull";
+
+/// A Compare tile's own zoom while it is let go with Shift
+/// (`Cull::held_views`), in a form that holds whichever copy of its
+/// picture is up and whatever its room.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum HeldZoom {
+    /// The fit.
+    Fit,
+    /// A named level: display pixels to a pixel of the frame.
+    Level(f32),
+    /// A free zoom, as how far the picture fills its room: 1 where it
+    /// just fits, as `Cull::fills` has the tiles that follow.
+    Free(f32),
+}
+
+/// Compare as it stood when it was left for the develop view: its
+/// count, its tiles, and what set them there, to put up again when
+/// Library's Last view comes back to it (`reopen_compare`).
+#[derive(Debug, Clone)]
+pub(crate) struct Left {
+    compare: usize,
+    anchor: usize,
+    pair: Option<Pair>,
+    pin_anchor: usize,
+    others: Vec<usize>,
+    note: Option<String>,
+    versions_of: Option<PathBuf>,
+    stack_of: Option<String>,
+    set: Option<Vec<usize>>,
+    /// The frames it showed, by cell, each with its key: a list
+    /// replaced or renumbered since is not the one it stood on.
+    tiles: Vec<(usize, crate::versions::Key)>,
+}
+
+/// Shift as it was when a zoom's glide began (`Cull::glide_shift`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GlideShift {
+    /// When the glide started, which says which glide it is.
+    started: std::time::Instant,
+    /// The view the glide lands on, its last step taken with the glide
+    /// already over.
+    lands: (f32, (f32, f32)),
+    held: bool,
+}
+
+impl HeldZoom {
+    /// The zoom `zoom` on a picture that just fits its room at `fit`.
+    fn of(zoom: f32, fit: f32, free: bool) -> Self {
+        if zoom <= 0.0 {
+            Self::Fit
+        } else if free {
+            Self::Free(zoom / fit)
+        } else {
+            Self::Level(zoom)
+        }
+    }
+
+    /// The zoom in the pixels of a picture that just fits its room at
+    /// `fit`, 0 for the fit.
+    pub(crate) fn zoom(self, fit: f32) -> f32 {
+        match self {
+            Self::Fit => 0.0,
+            Self::Level(zoom) => zoom,
+            Self::Free(fill) => fill * fit,
+        }
+    }
+}
 
 /// Culling mode: the camera's JPEG of each frame in the viewport,
 /// the ones about the selection decoded ahead of the arrow, and no
@@ -79,8 +145,9 @@ pub(crate) struct Cull {
     /// turned: a redraw of the preview already on the GPU, since the
     /// turn rides in the same matrix the edit's quarter turns do.
     pub(crate) turned: Option<std::time::Instant>,
-    /// The status line as last set, so it is set only on a change.
-    pub(crate) status: String,
+    /// Last view state the status line was updated for, so redraws do not
+    /// clear messages.
+    pub(crate) line_for: Option<LineFor>,
     /// A line said before the status line's own once the frame is drawn
     /// again: a merge made again under the loupe, which a develop's
     /// stash does not reach in culling.
@@ -123,13 +190,47 @@ pub(crate) struct Cull {
     /// Compare's tiles let go of the open one's zoom and pan with Shift
     /// held, by cell: each one's zoom and its center as a fraction of
     /// its frame. The others follow the open one.
-    pub(crate) held_views: HashMap<usize, (f32, (f32, f32))>,
-    /// Compare on Developed's tiles as last told to the worker
-    /// (`ask_tile_edits`).
+    pub(crate) held_views: HashMap<usize, (HeldZoom, (f32, f32))>,
+    /// Compare tiles waiting on a reduced develop ([`edit_tiles`]), as
+    /// last sent to the worker (`ask_tile_edits`).
     pub(crate) edit_tiles: Vec<usize>,
+    /// Compare tiles zoomed in: past their fit, or at a named level that
+    /// asks for the full picture (`magnified_tiles`). Only these request
+    /// and retain full-size camera JPEGs (`whole`); the others keep their
+    /// view-size picture. `None` before the first draw.
+    pub(crate) magnified: Option<Vec<usize>>,
+    /// Compare on Developed's tiles whose picture here was read before
+    /// they were tiles: read again (`cull_refresh`), since a developed
+    /// one may be kept already. Cleared as the new one lands.
+    pub(crate) read_before_tile: std::collections::HashSet<usize>,
+    /// The tiles whose landing has had them read again, once for each
+    /// time a frame becomes a tile, so no order of things reads one
+    /// without end.
+    pub(crate) reread: std::collections::HashSet<usize>,
+    /// The cells whose file's read has had its say since an edit's
+    /// picture found unread (`cull::Preview::unread`) went up: the file
+    /// is read for it once, whatever comes of the read.
+    pub(crate) unread_read: std::collections::HashSet<usize>,
     /// The open frame's view at the last draw, its center as a fraction
     /// of its frame: what a move since is measured from.
     pub(crate) drawn_view: Option<(usize, f32, (f32, f32))>,
+    /// Whether the zoom of `drawn_view` was a free one, or on its way
+    /// somewhere, and not a named level: what a tile let go from it
+    /// keeps (`HeldZoom`).
+    pub(crate) drawn_free: bool,
+    /// Each tile's room at the last draw, by cell. In another room a
+    /// free zoom keeps its size on screen (`follow_view`).
+    pub(crate) rooms: HashMap<usize, (u32, u32)>,
+    /// Shift as it was when the zoom's glide under way began: the glide
+    /// ends as it started, whenever the key is let go.
+    pub(crate) glide_shift: Option<GlideShift>,
+    /// How far Compare's tiles that follow the open one, and it, filled
+    /// their rooms at the last draw, by cell: 1 where the picture just
+    /// fits. The same whatever size the copy drawn is, so a tile is as
+    /// large on screen when its full picture lands (`follow_view`).
+    pub(crate) fills: HashMap<usize, f32>,
+    /// The copy the open frame was last laid out from, by its number.
+    pub(crate) drawn_copy: Option<u64>,
     /// The scope last asked of the camera's picture on screen, and the
     /// one the panel shows (`ask_scope`).
     pub(crate) scope_asked: Option<cull::scope::Key>,
@@ -173,12 +274,8 @@ impl Cull {
         }
     }
 
-    /// The pair kept, or none, with the window's pin lit to match. The
-    /// status line's word for a kept frame goes with it.
+    /// The pair kept, or none, with the window's pin lit to match.
     pub(crate) fn keep_pair(&mut self, app: &App, pair: Option<Pair>) {
-        if self.pair.is_some() {
-            self.note = None;
-        }
         if pair.is_none() {
             self.others.clear();
         }
@@ -202,11 +299,19 @@ impl Cull {
     /// alone: its versions share one camera JPEG, and the other tiles
     /// keep the pictures of their edits. `shown` is the browser's rows.
     pub(crate) fn whole(&self, chosen: usize, shown: &[usize]) -> Vec<usize> {
-        if self.versions_of.is_some() {
-            return vec![chosen];
+        let mut whole = if self.versions_of.is_some() {
+            vec![chosen]
+        } else {
+            let cells: Vec<usize> = self.rows(shown).into_iter().map(|r| shown[r]).collect();
+            cull::chosen_first(chosen, &cells)
+        };
+        // In Compare, only request full-size camera JPEGs for tiles
+        // zoomed in (`magnified`), so the others (e.g., held at fit
+        // with Shift) keep their developed preview.
+        if let Some(magnified) = self.magnified.as_ref().filter(|_| self.compare > 1) {
+            whole.retain(|c| magnified.contains(c));
         }
-        let cells: Vec<usize> = self.rows(shown).into_iter().map(|r| shown[r]).collect();
-        cull::chosen_first(chosen, &cells)
+        whole
     }
 
     /// The textures made from full-size copies the cache let go: a
@@ -255,6 +360,22 @@ impl Cull {
         self.file_failed.clear();
         self.full_asked.clear();
         self.full_said = None;
+        self.edit_tiles.clear();
+        self.read_before_tile.clear();
+        self.reread.clear();
+        self.fills.clear();
+        self.unread_read.clear();
+    }
+
+    /// Cell `cell`'s copy is out of date. A tile's of the camera's
+    /// picture stays up while it is read again; any other is let go.
+    pub(crate) fn outdated(&mut self, cell: usize) {
+        let camera = |p: &cull::Preview| !p.edited && !p.local;
+        if self.edit_tiles.contains(&cell) && self.cache.get(cell).is_some_and(|p| camera(p)) {
+            self.read_before_tile.insert(cell);
+        } else {
+            self.cache.forget(cell);
+        }
     }
 
     /// The view is no longer a versions compare: its note and its file
@@ -285,6 +406,62 @@ impl Cull {
             || (self.versions_of.is_some() && self.set.as_ref().is_some_and(|s| s.contains(&cell)))
     }
 
+    /// The zoom on `cell` following the open one, whose zoom is `shared`,
+    /// in the pixels of the picture it is drawn as, which just fits its
+    /// room at `fit`: as far in as it was last (`fills`). A fit is one.
+    fn own_zoom(&self, cell: usize, fit: f32, shared: f32) -> f32 {
+        let own = match self.fills.get(&cell) {
+            Some(fill) if shared > 0.0 => fill * fit,
+            _ => return shared,
+        };
+        // The same zoom exactly, so 1:1 is on the pixels.
+        if (own / shared - 1.0).abs() < 1e-5 {
+            shared
+        } else {
+            own
+        }
+    }
+
+    /// True when tile `cell` expects a developed picture (Compare on
+    /// Developed, or an edited tile in Compare versions).
+    pub(crate) fn tile_wants_edit(&self, cell: usize, edited: bool) -> bool {
+        (self.edits && self.compare > 1)
+            || (edited
+                && self.versions_of.is_some()
+                && self.set.as_ref().is_some_and(|s| s.contains(&cell)))
+    }
+
+    /// Returns `(developing, camera_jpeg)` for tile `cell`, where `coming`
+    /// means a develop is in progress or queued. Checks the view-size copy
+    /// (`cache.get`) so zooming onto the full camera JPEG does not hide an
+    /// in-progress develop. Once developed, zooming onto `cache.full`
+    /// shows the camera picture pill.
+    pub(crate) fn tile_stand_in(&self, cell: usize, edited: bool, coming: bool) -> (bool, bool) {
+        if !self.tile_wants_edit(cell, edited) {
+            (false, false)
+        } else if self.cache.get(cell).is_some_and(|p| !p.edited) {
+            (coming, !coming)
+        } else if self.cache.best(cell).is_none() {
+            // No picture yet. With no camera picture to read, the develop
+            // is the only one coming.
+            let unread = self.failed.contains_key(&cell);
+            (coming && unread, !unread)
+        } else {
+            // Developed preview is ready, but zoomed onto the full camera JPEG.
+            (false, self.cache.full(cell).is_some_and(|p| !p.edited))
+        }
+    }
+
+    /// True when tile `cell` is zoomed in past its fit and still drawn
+    /// from its edit picture, because its full camera JPEG is not one of
+    /// those loaded (`whole`). In Compare versions only the chosen tile's
+    /// is.
+    pub(crate) fn zoomed_on_edit(&self, cell: usize, whole: &[usize]) -> bool {
+        self.magnified.as_ref().is_some_and(|m| m.contains(&cell))
+            && !whole.contains(&cell)
+            && self.cache.best(cell).is_some_and(|p| p.edited)
+    }
+
     /// Whether `file`'s own picture is still worth asking its file for.
     fn wants_file(&self, cell: usize) -> bool {
         !self.failed.contains_key(&cell) && !self.file_failed.contains(&cell)
@@ -307,7 +484,7 @@ impl Cull {
             reach: cull::reach_for(size),
             switched: None,
             turned: None,
-            status: String::new(),
+            line_for: None,
             said: None,
             note: None,
             versions_of: None,
@@ -322,7 +499,16 @@ impl Cull {
             others: Vec::new(),
             held_views: HashMap::new(),
             edit_tiles: Vec::new(),
+            read_before_tile: std::collections::HashSet::new(),
+            reread: std::collections::HashSet::new(),
+            unread_read: std::collections::HashSet::new(),
+            magnified: None,
             drawn_view: None,
+            drawn_free: false,
+            rooms: HashMap::new(),
+            glide_shift: None,
+            fills: HashMap::new(),
+            drawn_copy: None,
         }
     }
 }
@@ -426,6 +612,27 @@ pub(crate) fn leave_cull(st: &mut State, app: &App, worker: &Worker, with: Optio
     let Some(mut cull) = st.culling.cull.take() else {
         return;
     };
+    // Compare is remembered as it stands, for Last view.
+    if cull.compare > 1 {
+        let tiles = cull
+            .rows(&st.views.shown)
+            .into_iter()
+            .map(|r| st.views.shown[r])
+            .filter_map(|c| Some((c, st.key_of(c)?)))
+            .collect();
+        st.culling.left = Some(Left {
+            compare: cull.compare,
+            anchor: cull.anchor,
+            pair: cull.pair_at(st.current),
+            pin_anchor: cull.pin_anchor,
+            others: cull.others.clone(),
+            note: cull.note.clone(),
+            versions_of: cull.versions_of.clone(),
+            stack_of: cull.stack_of.clone(),
+            set: cull.set.clone(),
+            tiles,
+        });
+    }
     // The panel shows the line's state, which may have moved in Cull:
     // As shot's switch has nothing to give back.
     crate::panel::color::forget_before_as_shot(st);
@@ -443,6 +650,10 @@ pub(crate) fn leave_cull(st: &mut State, app: &App, worker: &Worker, with: Optio
     }
     app.set_culling(false);
     app.set_compare_developed(false);
+    // Reset the Slint compare count to 1 when leaving culling so Develop
+    // shows a single frame and returning to Loupe does not leave the
+    // Compare selector highlighted.
+    app.set_compare(1);
     app.set_panel_tab(cull.tab_kept.clone());
     sync_rows(&st.culling.compare_tiles, Vec::new());
     tracing::info!("culling: off");
@@ -542,7 +753,14 @@ pub(crate) fn leave_cull(st: &mut State, app: &App, worker: &Worker, with: Optio
         let (small, local, own) = (preview.small(), preview.origin(), preview.own_size());
         st.culling.placeholder = Some(placeholder::Wait::held(c, st.develop.generation));
         show_overlays(st, app, true);
-        say_placeholder(app, shown, small, local, (st.develop.zoom, own));
+        say_placeholder(
+            app,
+            st.path_of(c),
+            shown,
+            small,
+            local,
+            (st.develop.zoom, own),
+        );
     }
     // A frame standing in under an unreadable sidecar keeps its
     // warning up while it develops, as an open keeps it.
@@ -679,6 +897,7 @@ pub(crate) fn leave_developed(st: &mut State, app: &App) -> bool {
         return false;
     };
     app.set_cull_developed(false);
+    app.set_edit_unmade(false);
     app.set_panel_tab(tab);
     set_loupe_cull(st, false);
     tracing::info!("culling: off, developed");
@@ -798,14 +1017,78 @@ pub(crate) fn control_over_frame(st: &mut State, app: &App) -> Option<Edit> {
     }
 }
 
-/// What the library index knows of how `file` was shot, in the words
-/// the edit panel uses. Culling develops nothing, so the file is not
+/// How a frame was shot, as the index has it: Info's lines but the size
+/// and the time.
+#[derive(Default)]
+struct IndexedShot {
+    /// The camera and the exposure, in the words the edit panel uses.
+    summary: ShotSummary,
+    /// The camera's style by its bare name.
+    style: String,
+    /// What was set on top of the style.
+    settings: String,
+    /// How the camera was set to take it ([`taking_words`]).
+    taking: String,
+}
+
+/// How the camera was set to take a frame, for Info: "Aperture priority
+/// · Pattern metering · -0.7 EV · Daylight white balance". What the file
+/// does not say is left out, and so are a compensation of zero and a
+/// flash that did not fire.
+fn taking_words(taking: &Taking) -> String {
+    let program = match taking.program {
+        Some(1) => tr!("Manual exposure"),
+        Some(2) => tr!("Program"),
+        Some(3) => tr!("Aperture priority"),
+        Some(4) => tr!("Shutter priority"),
+        Some(5) => tr!("Creative program"),
+        Some(6) => tr!("Action program"),
+        Some(7) => tr!("Portrait mode"),
+        Some(8) => tr!("Landscape mode"),
+        _ => String::new(),
+    };
+    let metering = match taking.metering {
+        Some(1) => tr!("Average metering"),
+        Some(2) => tr!("Center-weighted metering"),
+        Some(3) => tr!("Spot metering"),
+        Some(4) => tr!("Multi-spot metering"),
+        Some(5) => tr!("Pattern metering"),
+        Some(6) => tr!("Partial metering"),
+        _ => String::new(),
+    };
+    // EXIF's `LightSource` says what a balance set by hand was set for.
+    let white = match (taking.white_balance, taking.light_source) {
+        (Some(0), _) => tr!("Auto white balance"),
+        (Some(1), Some(1 | 9)) => tr!("Daylight white balance"),
+        (Some(1), Some(2 | 12..=16)) => tr!("Fluorescent white balance"),
+        (Some(1), Some(3)) => tr!("Tungsten white balance"),
+        (Some(1), Some(4)) => tr!("Flash white balance"),
+        (Some(1), Some(10)) => tr!("Cloudy white balance"),
+        (Some(1), Some(11)) => tr!("Shade white balance"),
+        (Some(1), _) => tr!("Manual white balance"),
+        _ => String::new(),
+    };
+    let flash = match taking.flash_fired() {
+        Some(true) => tr!("Flash fired"),
+        _ => String::new(),
+    };
+    // After the metering it is a correction of.
+    let bias = taking.bias.and_then(bias_text).unwrap_or_default();
+    [program, metering, bias, white, flash]
+        .into_iter()
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ")
+}
+
+/// What the library index knows of how `file` was shot. Culling develops
+/// nothing, so the file is not
 /// opened for it; the row is read by the id the window already holds,
 /// so the disk is not asked either. A frame the index has not reached,
 /// or one under a root that is offline, reads empty. None when the
 /// index could not be asked just now (busy, or no reader yet), which
 /// is not an answer.
-pub(crate) fn shot_text(st: &State, file: usize) -> Option<greycard_core::raw::ShotSummary> {
+fn indexed_shot(st: &State, file: usize) -> Option<IndexedShot> {
     let path = st.files.get(file)?;
     if st.views.library.offline.iter().any(|r| path.starts_with(r)) {
         return Some(Default::default());
@@ -815,14 +1098,43 @@ pub(crate) fn shot_text(st: &State, file: usize) -> Option<greycard_core::raw::S
         return Some(Default::default());
     };
     match reader.by_id(id) {
-        Ok(Some(entry)) => Some(
-            entry
+        Ok(Some(entry)) => Some(IndexedShot {
+            summary: entry
                 .exif
                 .shot()
                 .summary(&entry.exif.make, &entry.exif.model),
-        ),
+            style: entry.exif.style.style_name().unwrap_or_default().into(),
+            taking: taking_words(&entry.exif.taking),
+            // A setting is kept whole where the line wraps.
+            settings: entry
+                .exif
+                .style
+                .settings
+                .unwrap_or_default()
+                .replace(' ', "\u{a0}")
+                .replace(",\u{a0}", ", "),
+        }),
         Ok(None) => Some(Default::default()),
         Err(_) => None,
+    }
+}
+
+/// [`indexed_shot`]'s summary alone.
+pub(crate) fn shot_text(st: &State, file: usize) -> Option<ShotSummary> {
+    indexed_shot(st, file).map(|shot| shot.summary)
+}
+
+/// Info's lines on the camera's style, the settings on top of it, and
+/// how the camera was set for the frame on screen, in Develop as in culling: the file's open does
+/// not read them, so they are the index's to say. The lines already up
+/// stay when the index could not be asked.
+pub(crate) fn show_style(st: &State, app: &App) {
+    if let Some(file) = st.current.and_then(|c| st.file_at(c))
+        && let Some(shot) = indexed_shot(st, file)
+    {
+        app.set_shot_style(shot.style.into());
+        app.set_shot_settings(shot.settings.into());
+        app.set_shot_taking(shot.taking.into());
     }
 }
 
@@ -871,9 +1183,12 @@ pub(crate) fn cull_select(st: &mut State, app: &App, cell: usize) {
     crate::panel::viewport::settle_source_size(st);
     app.set_selected(row as i32);
     crate::panel::browser::show_file_name(st, app, Some(st.path_of(cell)));
-    let shot = shot_text(st, st.file_of(cell)).unwrap_or_default();
-    app.set_shot_camera(shot.camera.as_str().into());
-    app.set_shot_exposure(shot.exposure.as_str().into());
+    let shot = indexed_shot(st, st.file_of(cell)).unwrap_or_default();
+    app.set_shot_camera(shot.summary.camera.into());
+    app.set_shot_style(shot.style.into());
+    app.set_shot_settings(shot.settings.into());
+    app.set_shot_taking(shot.taking.into());
+    app.set_shot_exposure(shot.summary.exposure.into());
     app.set_shot_size("".into());
     crate::panel::time_shift::show_shot_time(st, app);
     show_history(st, app);
@@ -1140,6 +1455,7 @@ pub(crate) fn open_compare(st: &mut State, app: &App, worker: &Worker, asked: us
     cull.others = others;
     cull.held_views.clear();
     cull.drawn_view = None;
+    cull.fills.clear();
     // The run beside the pinned frame starts after it, counted without
     // its row.
     cull.pin_anchor = row;
@@ -1150,6 +1466,76 @@ pub(crate) fn open_compare(st: &mut State, app: &App, worker: &Worker, asked: us
     st.develop.image_size = (0, 0);
     crate::panel::browser::open_row(st, app, worker, beside_row as i32, false);
     say_compare_picture(st, app);
+}
+
+/// Compare put up again as it was left for the develop view (`Left`),
+/// for Library's Last view: the same tiles, pinned or not, a frame's
+/// versions or a stack's members as they were, and the open frame left
+/// where it is. `n` is the count Library was left at. With another
+/// frame opened in the develop view since, a pinned frame stays and
+/// the open one goes beside it, and a run of frames moves to hold it.
+/// Where the frames it stood on are gone, or it was a set the open
+/// frame is no part of, Compare opens afresh (`open_compare`).
+pub(crate) fn reopen_compare(st: &mut State, app: &App, worker: &Worker, n: usize) {
+    let left = st.culling.left.take();
+    let afresh = |st: &mut State| {
+        let asked = if n == 3 { 0 } else { n };
+        open_compare(st, app, worker, asked);
+    };
+    let Some(c) = st.current else {
+        return;
+    };
+    let stands = |st: &State, left: &Left| {
+        left.compare == n
+            && left.tiles.len() > 1
+            && left.tiles.iter().all(|(cell, key)| {
+                st.views.shown.binary_search(cell).is_ok() && st.key_of(*cell).as_ref() == Some(key)
+            })
+    };
+    let Some(left) = left.filter(|left| stands(st, left)) else {
+        return afresh(st);
+    };
+    let among = left.tiles.iter().any(|(cell, _)| *cell == c);
+    if !among && left.set.is_some() {
+        return afresh(st);
+    }
+    let Some(row) = row_of(st, c) else {
+        return;
+    };
+    let count = st.views.shown.len();
+    if st.culling.cull.is_none() && st.culling.developed.is_some() {
+        enter_cull(st, app, n);
+    }
+    let Some(cull) = st.culling.cull.as_mut() else {
+        return;
+    };
+    let pair = left.pair.map(|pair| Pair {
+        beside: if c == pair.kept { pair.beside } else { c },
+        ..pair
+    });
+    cull.keep_pair(app, pair);
+    cull.others = if among { left.others } else { Vec::new() };
+    cull.pin_anchor = left.pin_anchor;
+    cull.anchor = if among {
+        left.anchor
+    } else {
+        cull::anchor_for(left.anchor, row, n, count)
+    };
+    cull.note = left.note;
+    cull.versions_of = left.versions_of;
+    cull.stack_of = left.stack_of;
+    cull.set = left.set;
+    cull.held_views.clear();
+    cull.drawn_view = None;
+    cull.fills.clear();
+    cull.compare = n;
+    app.set_compare(n as i32);
+    // The tiles are another size: fitted afresh.
+    st.develop.zoom = 0.0;
+    st.develop.image_size = (0, 0);
+    cull_refresh(st);
+    say_compare_picture(st, app);
+    app.window().request_redraw();
 }
 
 /// `\` with a frame pinned: the pinned frame and the candidate trade
@@ -1179,6 +1565,9 @@ pub(crate) fn cull_refresh(st: &mut State) {
     if let Some(cull) = st.culling.cull.as_mut() {
         cull.edits = developed;
     }
+    // The tiles told before any picture is asked for, so a read on
+    // another thread knows its frame is one (`Edited::shows_tile`).
+    ask_tile_edits(st);
     let Some(c) = st.current else {
         return;
     };
@@ -1186,6 +1575,7 @@ pub(crate) fn cull_refresh(st: &mut State) {
         return;
     };
     let count = st.views.shown.len();
+    let zoomed = any_zoomed(st);
     let Some(cull) = st.culling.cull.as_mut() else {
         return;
     };
@@ -1204,14 +1594,16 @@ pub(crate) fn cull_refresh(st: &mut State) {
         }
     }
     let kept = cull::kept(row, count, cull.reach);
+    let tiles: Vec<usize> = rows.iter().map(|&r| st.views.shown[r]).collect();
     let window: Vec<usize> = kept
         .clone()
-        .chain(rows)
         .map(|r| st.views.shown[r])
+        .chain(tiles.iter().copied())
         .collect();
     let dropped = cull.cache.keep(&window, &whole);
     cull.let_go(dropped);
     cull.textures.retain(|f, _| window.contains(f));
+    cull.unread_read.retain(|f| window.contains(f));
     tracing::debug!(
         "cull window: rows {}..{} about {row}, {} previews held, {} MB",
         kept.start,
@@ -1242,7 +1634,7 @@ pub(crate) fn cull_refresh(st: &mut State) {
     let mut wants = Vec::new();
     // At 1:1, the full JPEG of each frame shown before anything, the
     // chosen one's first, where its file can be read.
-    if st.develop.zoom > 0.0 {
+    if zoomed {
         for &f in &whole {
             if !cull.cache.has_own_size(f) && cull.wants_file(f) && plan(f).file {
                 wants.push(
@@ -1292,10 +1684,10 @@ pub(crate) fn cull_refresh(st: &mut State) {
     // already failed them.
     for &f in &frames {
         let camera = !cull.shows_edit(f);
-        let had = cull
-            .cache
-            .get(f)
-            .is_some_and(|p| !p.local && p.fits(camera));
+        let had = cull.cache.get(f).is_some_and(|p| {
+            let read = !p.unread || cull.unread_read.contains(&f);
+            !p.local && read && p.fits(camera)
+        }) && !cull.read_before_tile.contains(&f);
         if had || !cull.wants_file(f) || !plan(f).file {
             continue;
         }
@@ -1304,7 +1696,8 @@ pub(crate) fn cull_refresh(st: &mut State) {
                 .of_version(version_of(f))
                 .with_picture(picture_of(f))
                 .camera_only(camera)
-                .shown(whole.contains(&f) || next.contains(&f)),
+                .shown(tiles.contains(&f) || next.contains(&f))
+                .read_again(cull.read_before_tile.contains(&f)),
         );
     }
     // The full asks of this list are the ones outstanding, and one it
@@ -1316,12 +1709,38 @@ pub(crate) fn cull_refresh(st: &mut State) {
         .map(|w| w.file)
         .collect();
     st.culling.prefetch.want(wants);
-    ask_tile_edits(st);
+}
+
+/// Per-tile edit state read before drawing Compare tiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TileEdit {
+    edited: bool,
+    coming: bool,
+    failed: bool,
+}
+
+/// Read [`TileEdit`] for cell `c`. Offline roots, failed file reads, and
+/// a disabled thumbnail cache clear `coming`.
+fn tile_edit(st: &State, worker: Option<&Worker>, c: usize) -> TileEdit {
+    let standing = worker
+        .zip(st.key_of(c))
+        .and_then(|(w, frame)| w.edit_standing(&frame));
+    let unread = crate::rows::is_offline(st, c)
+        || st
+            .culling
+            .cull
+            .as_ref()
+            .is_some_and(|cull| cull.file_failed.contains(&c));
+    TileEdit {
+        edited: crate::edited::held_edited(st, c),
+        coming: !unread && standing == Some(Standing::Coming),
+        failed: standing == Some(Standing::Failed),
+    }
 }
 
 /// The tiles of Compare on Developed, by cell: the frames whose edit's
-/// pictures the reducer makes wherever they stand in the list
-/// (`browser::near_cells`). None elsewhere.
+/// pictures the reducer makes wherever they stand in the list.
+/// None elsewhere.
 pub(crate) fn developed_tiles(st: &State) -> Vec<usize> {
     match st.culling.cull.as_ref() {
         Some(cull) if cull.edits && cull.compare > 1 => cull
@@ -1330,6 +1749,56 @@ pub(crate) fn developed_tiles(st: &State) -> Vec<usize> {
             .map(|&r| st.views.shown[r])
             .collect(),
         _ => Vec::new(),
+    }
+}
+
+/// Tiles whose reduced develop Compare waits on: all tiles on
+/// Developed, and edited tiles in Compare versions.
+pub(crate) fn edit_tiles(st: &State) -> Vec<usize> {
+    match st.culling.cull.as_ref() {
+        Some(cull) if cull.compare > 1 => cull
+            .rows(&st.views.shown)
+            .iter()
+            .map(|&r| st.views.shown[r])
+            .filter(|&c| cull.tile_wants_edit(c, crate::edited::held_edited(st, c)))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Forget the failed reads of the frames under `back`, roots online
+/// again, and read them again.
+pub(crate) fn read_again_under(st: &mut State, back: &[&PathBuf]) {
+    let Some(cull) = st.culling.cull.as_ref() else {
+        return;
+    };
+    let failed: Vec<usize> = cull
+        .failed
+        .keys()
+        .chain(&cull.file_failed)
+        .copied()
+        .filter(|&c| back.iter().any(|r| st.path_of(c).starts_with(r)))
+        .collect();
+    if failed.is_empty() {
+        return;
+    }
+    if let Some(cull) = st.culling.cull.as_mut() {
+        for c in failed {
+            cull.failed.remove(&c);
+            cull.file_failed.remove(&c);
+        }
+    }
+    cull_refresh(st);
+}
+
+/// Re-request Compare tile develops after an offline root returns or
+/// the thumbnail cache is re-enabled.
+pub(crate) fn tiles_ask_again(st: &mut State, worker: &Worker) {
+    for c in edit_tiles(st) {
+        crate::rows::ask_shown(st, worker, c);
+    }
+    if let Some(app) = st.window.app.upgrade() {
+        app.window().request_redraw();
     }
 }
 
@@ -1342,11 +1811,22 @@ pub(crate) fn developed_tiles(st: &State) -> Vec<usize> {
 /// at the edit the one-frame view opens it with (`Edited::shows_tile`),
 /// its thumbnail the camera's all the same.
 fn ask_tile_edits(st: &mut State) {
-    let tiles = developed_tiles(st);
+    let tiles = edit_tiles(st);
     let Some(cull) = st.culling.cull.as_mut() else {
         return;
     };
     if cull.edit_tiles == tiles {
+        // The list rebuilt under the tiles told the worker of others
+        // (`rebuild_browser`), before they stood where they do now.
+        if cull.edits
+            && let Some(worker) = crate::WORKER.with(|w| w.borrow().clone())
+            && tiles
+                .iter()
+                .filter_map(|&c| st.key_of(c))
+                .any(|k| worker.edited().tile_fresh(&k).is_none())
+        {
+            crate::panel::browser::send_near(st, &worker);
+        }
         return;
     }
     let new: Vec<usize> = tiles
@@ -1354,6 +1834,21 @@ fn ask_tile_edits(st: &mut State) {
         .copied()
         .filter(|t| !cull.edit_tiles.contains(t))
         .collect();
+    // A new tile may hold the camera's picture, read while it was a
+    // neighbor. It is read again: with its developed one kept already,
+    // no develop ends to bring it.
+    cull.read_before_tile.retain(|c| tiles.contains(c));
+    cull.reread.retain(|c| tiles.contains(c));
+    for &c in &new {
+        if let Some(p) = cull.cache.get(c).filter(|p| !p.edited) {
+            // With the file's own picture had, no read of it is out
+            // whose landing would ask once more.
+            if !p.local && p.fits(false) {
+                cull.reread.insert(c);
+            }
+            cull.read_before_tile.insert(c);
+        }
+    }
     cull.edit_tiles = tiles;
     let Some(worker) = crate::WORKER.with(|w| w.borrow().clone()) else {
         return;
@@ -1561,7 +2056,7 @@ pub(crate) fn start_placeholder(st: &mut State, app: &App, cell: usize) {
     // and the developed picture is what shows, or on a share nothing.
     // The line said over a picture of another frame goes with it.
     if standing_in(st).is_none() {
-        app.set_placeholder_status("".into());
+        clear_placeholder_words(app);
     }
     show_overlays(st, app, standing_in(st).is_some() || waits_bare(st));
 }
@@ -1570,7 +2065,7 @@ pub(crate) fn start_placeholder(st: &mut State, app: &App, cell: usize) {
 /// another frame carried, and none of its own on its way here.
 fn wait_bare(st: &mut State, app: &App, cell: usize) {
     st.culling.placeholder = Some(placeholder::Wait::asked(cell, st.develop.generation, None));
-    app.set_placeholder_status("".into());
+    clear_placeholder_words(app);
     show_overlays(st, app, standing_in(st).is_some() || waits_bare(st));
 }
 
@@ -1884,6 +2379,7 @@ fn say_standing(st: &State, app: &App, cell: usize) {
     let shown = (shown.0.round() as u32, shown.1.round() as u32);
     say_placeholder(
         app,
+        st.path_of(cell),
         shown,
         preview.small(),
         preview.origin(),
@@ -2109,6 +2605,48 @@ pub(crate) fn size_opened(st: &mut State, app: &App) {
     }
 }
 
+/// Pixel dimensions used to lay out `preview` in Cull: for a reduced
+/// developed preview, uses `Preview::frame` (the full-frame size) so
+/// swapping to the full camera JPEG at zoom preserves scale and center.
+/// One of a crop is as large as fills the tile's room as far as the
+/// camera's picture will (`Preview::uncropped`), so it is as large on
+/// screen at the same zoom. The camera's picture where it is much
+/// smaller than the frame, a small one inside a raw, is drawn as the
+/// frame the view-size copy of `cell` says, so it takes that one's
+/// place at the same size. `turns`: the frame's quarter turns.
+fn tile_drawn(
+    st: &State,
+    app: &App,
+    cell: usize,
+    preview: &cull::Preview,
+    turns: u8,
+) -> (u32, u32) {
+    let Some(cull) = st.culling.cull.as_ref() else {
+        return preview.source;
+    };
+    let (w, h) = preview.source;
+    if preview.full
+        && preview.frame.is_none()
+        && let Some((fw, fh)) = cull.cache.get(cell).and_then(|view| view.frame)
+        && w * 10 < fw * 9
+        && ((w as f32 / h.max(1) as f32) / (fw as f32 / fh.max(1) as f32) - 1.0).abs() < 0.01
+    {
+        return (fw, fh);
+    }
+    match (preview.frame, preview.uncropped) {
+        (Some(frame), _) => frame,
+        (None, Some(whole)) => {
+            let (rw, rh) = view_room(st, app);
+            let room = if turns % 2 == 1 { (rh, rw) } else { (rw, rh) };
+            let fit = |(w, h): (u32, u32)| room_zoom(room, (w as f32, h as f32));
+            let k = fit((w, h)) / fit(whole);
+            let side = |s: u32| (s as f32 * k).round().max(1.0) as u32;
+            (side(w), side(h))
+        }
+        _ => (w, h),
+    }
+}
+
 /// The picture of `cell` on screen as it stands in, as the view takes
 /// it (`draw_cull`'s): the size it is drawn as, in its own orientation
 /// (its own, or the frame's or the develop's for a stand-in,
@@ -2123,8 +2661,9 @@ fn standing_plane(
 ) -> Option<((u32, u32), (f32, f32))> {
     let cull = st.culling.cull.as_ref().or(st.culling.hold.as_ref())?;
     let preview = cull.cache.best(cell)?;
-    let source = drawn_as(st, app, cell).unwrap_or(preview.source);
     let (turns, flip) = thumb_turns_of(&st.sidecars, &st.from_row, &st.cells, cell, app, panel);
+    let source =
+        drawn_as(st, app, cell).unwrap_or_else(|| tile_drawn(st, app, cell, preview, turns));
     let full = Geometry {
         turns,
         flip,
@@ -2132,6 +2671,43 @@ fn standing_plane(
     }
     .plane_size(source.0 as f32, source.1 as f32);
     Some((source, full))
+}
+
+/// Maximum width and height (after rotation) across Compare tiles that
+/// currently follow the selected frame's pan (excluding tiles unlinked
+/// with Shift). Returns `None` in single-frame view, and at the fit,
+/// where every tile is whole in its own and has nowhere to go.
+pub(crate) fn largest_following(st: &State, app: &App) -> Option<(f32, f32)> {
+    let cull = st.culling.cull.as_ref()?;
+    if cull.compare <= 1 || st.develop.zoom <= 0.0 {
+        return None;
+    }
+    let room = view_room(st, app);
+    // With Shift held the open one moves alone, from the first move on.
+    let shift = app.get_shift_held();
+    // The open one's fill at the last draw, and what it fits its room at.
+    let open = st.current.and_then(|o| {
+        let fill = *cull.fills.get(&o).filter(|fill| **fill > 0.0)?;
+        Some((fill, room_zoom(room, standing_plane(st, app, o, false)?.1)))
+    });
+    cull.rows(&st.views.shown)
+        .iter()
+        .map(|&r| st.views.shown[r])
+        .filter(|c| Some(*c) == st.current || !(shift || cull.held_views.contains_key(c)))
+        .filter_map(|c| {
+            let full = standing_plane(st, app, c, false)?.1;
+            // As large as it is drawn, in the open frame's pixels: by
+            // how far each filled its room when last drawn, whatever
+            // the zoom has done since.
+            let k = match (cull.fills.get(&c), open) {
+                (Some(fill), Some((of, fit))) if Some(c) != st.current => {
+                    fill * room_zoom(room, full) / (of * fit)
+                }
+                _ => 1.0,
+            };
+            Some((full.0 * k, full.1 * k))
+        })
+        .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
 }
 
 /// The loupe's current frame `c` laid out for the view: its picture's
@@ -2168,6 +2744,28 @@ fn lay_out_current(
         turn: 0,
     };
     let before = st.culling.laid.replace(laid.clone());
+    // The same copy, drawn as another size: a crop's, in another room
+    // (`tile_drawn`).
+    let same = st.culling.cull.as_mut().is_some_and(|cull| {
+        let best = cull.cache.best(c);
+        let (id, crop) = (
+            best.map(|p| p.id),
+            best.is_some_and(|p| p.uncropped.is_some()),
+        );
+        std::mem::replace(&mut cull.drawn_copy, id) == id && crop
+    });
+    // A zoomed Cull image swaps between two pixel sizes (e.g., 2048 px
+    // developed preview <-> full-size camera JPEG for a cropped edit):
+    // the view keeps its place (`resize_view`).
+    let swapped = before.as_ref().is_some_and(|b| {
+        st.culling.cull.is_some()
+            && st.develop.zoom > 0.0
+            && st.develop.image_size.0 > 0
+            && st.develop.image_size.1 > 0
+            && b.of == laid.of
+            && b.geometry == laid.geometry
+            && b.source != laid.source
+    });
     // Only a zoom on the same picture standing another way: a fit, a
     // view re-centered (a size of none), and a frame drawn again as it
     // was are laid out as they always were.
@@ -2180,12 +2778,114 @@ fn lay_out_current(
     if let Some(center) = arrived.or(carried) {
         st.develop.image_size = size;
         st.develop.center = center;
+    } else if swapped && size != st.develop.image_size {
+        resize_view(st, app, c, full, same);
+        st.develop.image_size = size;
     } else if size != st.develop.image_size {
         st.develop.image_size = size;
         st.develop.center = (full.0 / 2.0, full.1 / 2.0);
     }
     st.develop.centered_in = size;
     Some((source, full))
+}
+
+/// Whether the zoom is a free one chosen on the open frame's picture as
+/// it is drawn now, which keeps its scale on screen when a copy of
+/// another size takes the picture's place. A named level is that level
+/// of whatever copy is up, and a zoom that came with the arrows from
+/// another frame keeps its number, or it would shrink a little with
+/// every frame that shows a small copy first. In Compare it is always
+/// one: the frame opened takes the zoom it is seen at (`follow_view`).
+fn zoom_on_screen(st: &State) -> bool {
+    if st.culling.cull.as_ref().is_some_and(|c| c.compare > 1) {
+        return st.develop.zoom_free;
+    }
+    st.develop.zoom_free
+        && !at_carried_zoom(st)
+        && st.develop.placed.is_some()
+        && st.develop.placed == st.current.and_then(|c| st.key_of(c))
+}
+
+/// The zoom at which a picture of `size` just fits `room`, larger than
+/// 1 for one smaller than the room.
+fn room_zoom(room: (u32, u32), size: (f32, f32)) -> f32 {
+    (room.0 as f32 / size.0.max(1.0)).min(room.1 as f32 / size.1.max(1.0))
+}
+
+/// The room of one tile of the view.
+fn view_room(st: &State, app: &App) -> (u32, u32) {
+    crate::panel::viewport::view_cell(
+        st,
+        app.get_view_width().max(1) as u32,
+        app.get_view_height().max(1) as u32,
+    )
+}
+
+/// The zoom's glide under way, if the view was not moved out of it.
+fn gliding(st: &State) -> Option<crate::owners::ZoomGlide> {
+    let now = (st.develop.zoom, st.develop.center);
+    st.develop.zoom_glide.filter(|g| g.last == now)
+}
+
+/// The picture of the open frame `c` is about to be drawn as `full`, no
+/// longer as `image_size`: the zoomed view keeps its place, as fractions
+/// of the picture. A free zoom chosen on it (`zoom_on_screen`), and one
+/// still gliding, keep how far they fill the tile; a glide goes on to
+/// the level it was asked for. The `same` copy in another room keeps
+/// its zoom.
+fn resize_view(st: &mut State, app: &App, c: usize, full: (f32, f32), same: bool) {
+    let (ow, oh) = (
+        st.develop.image_size.0 as f32,
+        st.develop.image_size.1 as f32,
+    );
+    let room = view_room(st, app);
+    let scale = if same {
+        1.0
+    } else {
+        room_zoom(room, full) / room_zoom(room, (ow, oh))
+    };
+    let placed = |(x, y): (f32, f32)| (x * full.0 / ow, y * full.1 / oh);
+    let was = (st.develop.zoom, st.develop.center);
+    let glide = gliding(st);
+    st.develop.center = placed(was.1);
+    if glide.is_none() && !zoom_on_screen(st) {
+        return;
+    }
+    st.develop.zoom = (was.0 * scale).clamp(0.02, 16.0);
+    let now = (st.develop.zoom, st.develop.center);
+    if let Some(g) = glide {
+        let to = if g.asked > 0.0 {
+            g.to.0
+        } else {
+            g.to.0 * scale
+        };
+        let started = std::time::Instant::now();
+        st.develop.zoom_glide = Some(crate::owners::ZoomGlide {
+            from: now,
+            to: (to, placed(g.to.1)),
+            started,
+            last: now,
+            ..g
+        });
+        // The same glide, going on in the new picture's pixels.
+        if let Some(latch) = st
+            .culling
+            .cull
+            .as_mut()
+            .and_then(|l| l.glide_shift.as_mut())
+            && latch.started == g.started
+        {
+            latch.started = started;
+            latch.lands = (g.asked, placed(g.to.1));
+        }
+    }
+    // No move of the user's, which the tiles let go with Shift would
+    // follow (`follow_view`).
+    if let Some((of, zoom, _)) = st.culling.cull.as_mut().and_then(|l| l.drawn_view.as_mut())
+        && *of == c
+    {
+        *zoom *= now.0 / was.0;
+    }
 }
 
 /// A loupe tile's view of the GPU's `copy` of a picture drawn as
@@ -2256,6 +2956,13 @@ fn tile_view(
 /// it a tile let go keeps its own view, moved by as much. A fit, or a
 /// zoom from one, joins them all again. When another tile opens, the
 /// one left keeps its view and the one opened takes up its own.
+///
+/// A zoom is in display pixels per pixel of the frame, the camera's
+/// full picture, whatever copy of it is up (`tile_drawn`); of the copy
+/// where the file does not say the frame's size. A named level is that
+/// zoom on every tile. At a free one the tiles go in and out by as much
+/// as the open one, each from where it was, its fit to begin with
+/// (`Cull::fills`), and one opened takes the zoom it is seen at.
 fn follow_view(
     st: &mut State,
     app: &App,
@@ -2265,18 +2972,88 @@ fn follow_view(
     rects: &[(u32, u32, u32, u32)],
 ) {
     let tiles: Vec<usize> = rows.iter().map(|&r| st.views.shown[r]).collect();
-    let turns: Vec<u8> = tiles
+    let shift_now = app.get_shift_held();
+    let glide = gliding(st);
+    let level = glide.map_or(st.develop.zoom, |g| g.asked);
+    let named = level > 0.0 && (glide.is_some() || !st.develop.zoom_free);
+    let free_now = st.develop.zoom_free;
+    let open = full.unwrap_or((1.0, 1.0));
+    // Each tile's room, and the zoom its picture just fits it at.
+    let rooms: HashMap<usize, (u32, u32)> = tiles
         .iter()
-        .map(|&t| thumb_turns_of(&st.sidecars, &st.from_row, &st.cells, t, app, false).0)
+        .zip(rects)
+        .map(|(&t, rect)| (t, (rect.2, rect.3)))
         .collect();
-    let shift = app.get_shift_held();
+    let stands: HashMap<usize, (f32, f32)> = tiles
+        .iter()
+        .filter_map(|&t| Some((t, standing_plane(st, app, t, false)?.1)))
+        .collect();
+    let planes: HashMap<usize, (f32, f32)> = tiles
+        .iter()
+        .map(|&t| (t, stands.get(&t).copied().unwrap_or(open)))
+        .collect();
+    let fit_in = |t: usize, room: (u32, u32)| planes.get(&t).map_or(1.0, |&p| room_zoom(room, p));
+    let fit_of = |t: usize| rooms.get(&t).map_or(1.0, |&room| fit_in(t, room));
     let Some(cull) = st.culling.cull.as_mut() else {
         return;
     };
     if cull.compare <= 1 {
         cull.held_views.clear();
+        cull.fills.clear();
         cull.drawn_view = None;
+        cull.glide_shift = None;
         return;
+    }
+    // A glide ends under the Shift it began with.
+    let shift = match glide {
+        Some(g) => match cull.glide_shift {
+            Some(latch) if latch.started == g.started => latch.held,
+            _ => {
+                cull.glide_shift = Some(GlideShift {
+                    started: g.started,
+                    lands: (g.asked, g.to.1),
+                    held: shift_now,
+                });
+                shift_now
+            }
+        },
+        // The glide's last step lands where it was going with the glide
+        // already over; a view moved out of it is the user's.
+        None => match cull.glide_shift.take() {
+            Some(latch) if latch.lands == (st.develop.zoom, st.develop.center) => latch.held,
+            _ => shift_now,
+        },
+    };
+    // A room of another size, the window's or a panel's doing: a free
+    // zoom stays as large on screen, so it fills the new room by more
+    // or less.
+    // A tile with no picture yet has no fit to go by: its room is
+    // taken up when its picture lands.
+    let before = std::mem::take(&mut cull.rooms);
+    cull.rooms = tiles
+        .iter()
+        .filter_map(|&t| {
+            let room = if stands.contains_key(&t) {
+                rooms.get(&t)
+            } else {
+                before.get(&t)
+            };
+            Some((t, *room?))
+        })
+        .collect();
+    let moved = |t: usize| match (before.get(&t), rooms.get(&t)) {
+        (Some(&old), Some(&new)) if old != new && stands.contains_key(&t) => {
+            fit_in(t, old) / fit_in(t, new)
+        }
+        _ => 1.0,
+    };
+    for (&t, fill) in cull.fills.iter_mut() {
+        *fill *= moved(t);
+    }
+    for (&t, (zoom, _)) in cull.held_views.iter_mut() {
+        if let HeldZoom::Free(fill) = zoom {
+            *fill *= moved(t);
+        }
     }
     let Some((fw, fh)) = full else {
         return;
@@ -2284,17 +3061,38 @@ fn follow_view(
     let (fw, fh) = (fw.max(1.0), fh.max(1.0));
     let (cx, cy) = st.develop.center;
     let mut now = (st.develop.zoom, (cx / fw, cy / fh));
+    // How far each tile fills its room at its fit, which never enlarges.
+    let at_fit = |t: usize| fit_of(t).min(1.0) / fit_of(t);
+    // A tile that followed the open one at `zoom`, as it is let go.
+    let was_free = cull.drawn_free;
+    let let_go = |cull: &Cull, t: usize, zoom: f32| {
+        HeldZoom::of(cull.own_zoom(t, fit_of(t), zoom), fit_of(t), was_free)
+    };
+    // The tiles let go glide to their fits with the open one.
+    let mut to_fits = false;
     match cull.drawn_view {
         // Another tile opened: restore its own Shift-held view if it had one
         // (saving the previous shared view for the other tiles), otherwise
         // carry over the shared zoom and center.
         Some((was, zoom, at)) if was != c => {
             let (zoom, at) = match cull.held_views.remove(&c) {
-                Some(own) => {
+                Some((own, own_at)) => {
                     for &t in tiles.iter().filter(|&&t| t != c) {
-                        cull.held_views.entry(t).or_insert((zoom, at));
+                        let held = let_go(cull, t, zoom);
+                        cull.held_views.entry(t).or_insert((held, at));
                     }
-                    own
+                    // Its own kind of zoom with it, a level or a free one.
+                    match own {
+                        HeldZoom::Fit => {}
+                        HeldZoom::Level(_) => st.develop.zoom_free = false,
+                        HeldZoom::Free(_) => st.develop.zoom_free = true,
+                    }
+                    (own.zoom(fit_of(c)), own_at)
+                }
+                None if zoom > 0.0 && !named => {
+                    // One not seen yet, as far in as the one left.
+                    let of = if cull.fills.contains_key(&c) { c } else { was };
+                    (cull.own_zoom(of, fit_of(c), zoom), at)
                 }
                 None => (zoom, at),
             };
@@ -2305,41 +3103,30 @@ fn follow_view(
         Some((was, zoom, at)) if was == c && (zoom, at) != now => {
             if shift {
                 for &t in tiles.iter().filter(|&&t| t != c) {
-                    cull.held_views.entry(t).or_insert((zoom, at));
+                    let held = let_go(cull, t, zoom);
+                    cull.held_views.entry(t).or_insert((held, at));
                 }
+            } else if now.0 > 0.0 && glide.is_some_and(|g| g.asked <= 0.0) {
+                to_fits = true;
             } else if zoom > 0.0 && now.0 > 0.0 {
                 let (by, dx, dy) = (now.0 / zoom, now.1.0 - at.0, now.1.1 - at.1);
-                let fit_for = |t: usize| -> f32 {
-                    let Some(i) = tiles.iter().position(|&x| x == t) else {
-                        return 0.0;
-                    };
-                    let Some((rw, rh)) = rects
-                        .get(i)
-                        .map(|&(_, _, rw, rh)| (rw as f32, rh as f32))
-                        .filter(|&(rw, rh)| rw > 0.0 && rh > 0.0)
-                    else {
-                        return 0.0;
-                    };
-                    let (tw, th) = cull
-                        .cache
-                        .best(t)
-                        .map(|p| (p.source.0.max(1) as f32, p.source.1.max(1) as f32))
-                        .unwrap_or((fw, fh));
-                    let (tw, th) = if turns[i] % 2 == 1 {
-                        (th, tw)
-                    } else {
-                        (tw, th)
-                    };
-                    (rw / tw).min(rh / th).min(1.0)
-                };
                 for (&t, (z, (x, y))) in cull.held_views.iter_mut() {
-                    if *z > 0.0 {
-                        *z = (*z * by).clamp(0.02, 16.0);
+                    let fit = fit_of(t);
+                    let own = z.zoom(fit);
+                    if own > 0.0 {
+                        if (by - 1.0).abs() > 1e-6 {
+                            let to = (own * by).clamp(0.02, 16.0);
+                            // A level moved by a level stays one.
+                            *z = match *z {
+                                HeldZoom::Level(_) if !free_now => HeldZoom::Level(to),
+                                _ => HeldZoom::Free(to / fit),
+                            };
+                        }
                         (*x, *y) = ((*x + dx).clamp(0.0, 1.0), (*y + dy).clamp(0.0, 1.0));
                     } else if by > 1.0 + 1e-4 {
-                        let fit = fit_for(t);
-                        if fit > 0.0 {
-                            *z = (fit * by).clamp(0.02, 16.0);
+                        let from = fit.min(1.0);
+                        if from > 0.0 {
+                            *z = HeldZoom::Free((from * by).clamp(0.02, 16.0) / fit);
                             (*x, *y) = ((0.5 + dx).clamp(0.0, 1.0), (0.5 + dy).clamp(0.0, 1.0));
                         }
                     }
@@ -2351,7 +3138,76 @@ fn follow_view(
         _ => {}
     }
     cull.held_views.retain(|t, _| tiles.contains(t) && *t != c);
+    // How far each tile fills its room from here.
+    let zoom = now.0;
+    let before = std::mem::take(&mut cull.fills);
+    let was = cull.drawn_view.map(|(was, ..)| was);
+    let fill = if zoom > 0.0 {
+        zoom / fit_of(c)
+    } else {
+        at_fit(c)
+    };
+    // The open one's fill at the last draw, or as it was opened with.
+    let from = before
+        .get(&c)
+        .or_else(|| before.get(&was?))
+        .copied()
+        .unwrap_or(fill);
+    // Gliding to a level every tile ends at, or to the fits, each goes
+    // from where it is to its own end as the open one does.
+    let end = |t: usize| match glide {
+        Some(g) if g.asked <= 0.0 => Some(at_fit(t)),
+        Some(g) if named => Some(g.asked / fit_of(t)),
+        _ => None,
+    };
+    let part = end(c).map(|end| {
+        let left = (end / from).ln();
+        if left.abs() < 1e-4 {
+            1.0
+        } else {
+            ((fill / from).ln() / left).clamp(0.0, 1.0)
+        }
+    });
+    if let (true, Some(part)) = (to_fits, part) {
+        for (&t, (z, (x, y))) in cull.held_views.iter_mut() {
+            let own = z.zoom(fit_of(t)) / fit_of(t);
+            if own > 0.0 {
+                *z = HeldZoom::Free(own * (at_fit(t) / own).powf(part));
+                // To the middle with it, where the fit has it.
+                (*x, *y) = (*x + (0.5 - *x) * part, *y + (0.5 - *y) * part);
+            }
+        }
+    }
+    cull.fills = tiles
+        .iter()
+        .map(|&t| {
+            let own = before.get(&t).copied().unwrap_or(from);
+            let fill = match (end(t), part) {
+                _ if t == c => fill,
+                _ if zoom <= 0.0 => at_fit(t),
+                (Some(end), Some(part)) => own * (end / own).powf(part),
+                _ if named => zoom / fit_of(t),
+                _ => own * fill / from,
+            };
+            (t, fill)
+        })
+        .collect();
     cull.drawn_view = Some((c, now.0, now.1));
+    cull.drawn_free = st.develop.zoom_free || glide.is_some();
+}
+
+/// Whether a frame on screen is zoomed in: the open one, or in Compare
+/// a tile let go with Shift at a zoom of its own. Only then are
+/// full-size copies asked for, taken in, and kept.
+pub(crate) fn any_zoomed(st: &State) -> bool {
+    st.develop.zoom > 0.0
+        || st.culling.cull.as_ref().is_some_and(|cull| {
+            cull.compare > 1
+                && cull
+                    .held_views
+                    .values()
+                    .any(|(zoom, _)| *zoom != HeldZoom::Fit)
+        })
 }
 
 /// The loupe's tiles planned on the copies they are drawn from: at a
@@ -2367,14 +3223,125 @@ fn plan_tiles(
     rects: &[(u32, u32, u32, u32)],
     canvas: [f32; 3],
 ) -> Vec<Option<TileView>> {
-    if st.develop.zoom <= 0.0
+    let copy_of = |st: &State| {
+        let cull = st.culling.cull.as_ref().or(st.culling.hold.as_ref())?;
+        cull.cache.best(c).map(|p| p.id)
+    };
+    let laid_from = copy_of(st);
+    // A tile let go with Shift may be zoomed in beside an open one at
+    // its fit, and keeps its full copy (`magnified_tiles`).
+    if !any_zoomed(st)
         && let Some(cull) = st.culling.cull.as_mut().or(st.culling.hold.as_mut())
     {
         let dropped = cull.cache.drop_full();
         cull.full_said = None;
         cull.let_go(dropped);
     }
+    // In Compare, drop full-size camera JPEGs for any tile not zoomed in
+    // (`magnified_tiles`) so it switches back to its developed preview.
+    let magnified = magnified_tiles(st, app, c, current, rows, rects);
+    if let Some(cull) = st.culling.cull.as_mut().filter(|cull| cull.compare > 1) {
+        let dropped = cull.cache.keep_full(&magnified);
+        cull.let_go(dropped);
+        if cull.magnified.as_ref() != Some(&magnified) {
+            cull.magnified = Some(magnified);
+            cull.full_said = None;
+            // The next draw asks for the copies of those zoomed in.
+            app.window().request_redraw();
+        }
+    }
+    // The open frame was laid out from a copy just let go: laid out
+    // again from the one left, or its tile would be drawn in the other's
+    // size for a frame.
+    let current = if current.is_some() && copy_of(st) != laid_from {
+        let panel = st.culling.cull.is_none() && Some(c) == st.current;
+        lay_out_current(st, app, c, panel)
+    } else {
+        current
+    };
     tile_views(st, app, c, current, rows, rects, canvas)
+}
+
+/// Returns the cells in `rows` whose tile is zoomed past its room in
+/// `rects` (using each tile's own `held_views` zoom if unlinked,
+/// otherwise the shared zoom), or at a named level of 1:1 or more, or at
+/// any on a copy that does not say how large its frame is. The
+/// answer is the same whichever copy is up, or a full copy that landed
+/// would be let go and asked for again: a zoom is measured on the
+/// view-size copy, but for the open frame's free one, which is resized
+/// with the copy (`resize_view`) and measured on the one it is of. While
+/// the zoom glides, the level it goes to says; on the way to the fit the
+/// full copies stay until it is there.
+fn magnified_tiles(
+    st: &State,
+    app: &App,
+    c: usize,
+    current: Option<((u32, u32), (f32, f32))>,
+    rows: &[usize],
+    rects: &[(u32, u32, u32, u32)],
+) -> Vec<usize> {
+    let Some(cull) = st.culling.cull.as_ref() else {
+        return Vec::new();
+    };
+    let glide = gliding(st);
+    if glide.is_some_and(|g| g.asked <= 0.0)
+        && let Some(magnified) = &cull.magnified
+    {
+        return magnified.clone();
+    }
+    let shared = glide.map_or(st.develop.zoom, |g| g.asked);
+    let named = glide.is_some() || !st.develop.zoom_free;
+    let resized = glide.is_none() && zoom_on_screen(st);
+    rows.iter()
+        .zip(rects)
+        .filter_map(|(&row, rect)| {
+            let file = st.views.shown[row];
+            let held = cull.held_views.get(&file).filter(|_| file != c);
+            // One let go at a free zoom goes by how far it fills its
+            // room, whichever copy of it is up.
+            let zoom = match held {
+                Some((HeldZoom::Fit, _)) => return None,
+                Some((HeldZoom::Free(fill), _)) => return (*fill > 1.001).then_some(file),
+                Some((HeldZoom::Level(zoom), _)) => *zoom,
+                None => shared,
+            };
+            if zoom <= 0.0 {
+                return None;
+            }
+            // One that follows the open one's free zoom goes by how far
+            // it fills its room.
+            let level = held.is_some() || named;
+            if file != c
+                && held.is_none()
+                && !level
+                && let Some(fill) = cull.fills.get(&file)
+            {
+                return (*fill > 1.001).then_some(file);
+            }
+            let preview = cull.cache.get(file).or_else(|| cull.cache.full(file))?;
+            // At a level, a copy that does not say its frame's size says
+            // nothing of how far in the frame is.
+            let sized =
+                preview.frame.or(preview.uncropped).is_some() || !(preview.edited || preview.local);
+            if level && (zoom >= 1.0 || !sized) {
+                return Some(file);
+            }
+            let (turns, flip) =
+                thumb_turns_of(&st.sidecars, &st.from_row, &st.cells, file, app, false);
+            let drawn = match current {
+                Some((source, _)) if file == c && resized => source,
+                _ => tile_drawn(st, app, file, preview, turns),
+            };
+            let full = Geometry {
+                turns,
+                flip,
+                ..Geometry::default()
+            }
+            .plane_size(drawn.0 as f32, drawn.1 as f32);
+            let past = zoom > room_zoom((rect.2, rect.3), full) * 1.001;
+            past.then_some(file)
+        })
+        .collect()
 }
 
 /// A tile's view, and the size its line names (`tile_views`).
@@ -2440,7 +3407,7 @@ fn tile_views(
             // stands for).
             let drawn = match current {
                 Some((source, _)) if file == c => source,
-                _ => preview.source,
+                _ => tile_drawn(st, app, file, preview, turns),
             };
             let full = geometry.plane_size(drawn.0 as f32, drawn.1 as f32);
             // One frame alone fits inside the mat, as the develop's does
@@ -2452,7 +3419,11 @@ fn tile_views(
                 (rect.2, rect.3)
             };
             let held = cull.held_views.get(&file).filter(|_| file != c);
-            let zoom = held.map_or(st.develop.zoom, |&(zoom, _)| zoom);
+            let zoom = match held {
+                Some(&(zoom, _)) => zoom.zoom(room_zoom(room, full)),
+                None if file == c => st.develop.zoom,
+                None => cull.own_zoom(file, room_zoom(room, full), st.develop.zoom),
+            };
             let center = match (held, current) {
                 (Some(&(_, at)), _) => (at.0 * full.0, at.1 * full.1),
                 (None, Some((_, cur))) if file != c => (
@@ -2515,7 +3486,7 @@ fn resize_standing(st: &mut State, app: &App, cell: usize) {
     app.window().request_redraw();
 }
 
-/// What the camera's picture is, in the culling loupe's words.
+/// Set the stand-in pill and status line for the camera picture.
 ///
 /// The line goes on its own property rather than into the status
 /// line, and the window shows it in the status line's place for as
@@ -2527,6 +3498,7 @@ fn resize_standing(st: &mut State, app: &App, cell: usize) {
 /// One property, set where the picture is, and they cannot.
 pub(crate) fn say_placeholder(
     app: &App,
+    path: &Path,
     shown: (u32, u32),
     small: bool,
     local: cull::Origin,
@@ -2535,6 +3507,23 @@ pub(crate) fn say_placeholder(
     let line = placeholder::status(shown, small, local, at);
     if app.get_placeholder_status() != line.as_str() {
         app.set_placeholder_status(line.into());
+    }
+    // Non-raw files still show a stand-in pill while developing.
+    set_picture_pill(
+        app,
+        placeholder::pill(path, small, local).unwrap_or_else(|| tr!("Camera JPEG")),
+    );
+}
+
+/// Clear the stand-in's pill and status line.
+pub(crate) fn clear_placeholder_words(app: &App) {
+    app.set_placeholder_status("".into());
+    app.set_picture_pill("".into());
+}
+
+fn set_picture_pill(app: &App, pill: String) {
+    if app.get_picture_pill() != pill.as_str() {
+        app.set_picture_pill(pill.into());
     }
 }
 
@@ -2587,7 +3576,7 @@ pub(crate) fn drop_placeholder(st: &mut State, app: &App) -> bool {
     let was = st.culling.placeholder.take().is_some();
     if was {
         show_overlays(st, app, false);
-        app.set_placeholder_status("".into());
+        clear_placeholder_words(app);
         if let Some(hold) = st.culling.hold.as_mut() {
             hold.textures.clear();
         }
@@ -2626,7 +3615,7 @@ pub(crate) fn deliver_preview(app: &App, loaded: cull::Loaded) {
     }
     let path = frame.path.clone();
     let current = st.current;
-    let zoom = st.develop.zoom;
+    let zoomed = any_zoomed(st);
     let culling = st.culling.cull.is_some();
     // The frames whose full-size copies are taken in: those held whole
     // at 1:1 while culling, the one standing in otherwise.
@@ -2641,6 +3630,7 @@ pub(crate) fn deliver_preview(app: &App, loaded: cull::Loaded) {
     if size == 0 {
         cull.full_asked.remove(&file);
     }
+    let mut read_again = false;
     let made = match loaded {
         cull::Loaded::Ok { preview, .. } => {
             tracing::debug!(
@@ -2655,7 +3645,7 @@ pub(crate) fn deliver_preview(app: &App, loaded: cull::Loaded) {
             );
             // A full-size copy is for a frame held whole at 1:1, and one
             // that lands after a fit or a move is not taken in.
-            if preview.full && (zoom <= 0.0 || !shown.contains(&file)) {
+            if preview.full && (!zoomed || !shown.contains(&file)) {
                 return;
             }
             // The kind the cell wants: the camera's in Cull on the
@@ -2669,6 +3659,10 @@ pub(crate) fn deliver_preview(app: &App, loaded: cull::Loaded) {
             if !preview.full && !preview.fits(camera) {
                 return;
             }
+            // The file's read of a view-size copy has had its say.
+            if !preview.full && !preview.local && !preview.unread {
+                cull.unread_read.insert(file);
+            }
             if !preview.full
                 && !camera
                 && !preview.edited
@@ -2676,7 +3670,7 @@ pub(crate) fn deliver_preview(app: &App, loaded: cull::Loaded) {
             {
                 return;
             }
-            if preview.local {
+            if preview.local || preview.unread {
                 // The preview and the file are fetched on two threads,
                 // and a preview that lands after the camera's JPEG does
                 // not take its place.
@@ -2685,7 +3679,7 @@ pub(crate) fn deliver_preview(app: &App, loaded: cull::Loaded) {
                 } else {
                     cull.cache.get(file)
                 };
-                if slot.is_some_and(|p| !p.local && p.fits(camera)) {
+                if slot.is_some_and(|p| !p.local && !p.unread && p.fits(camera)) {
                     return;
                 }
                 // The file failed before the preview landed: the
@@ -2701,17 +3695,46 @@ pub(crate) fn deliver_preview(app: &App, loaded: cull::Loaded) {
                 // picture is what shows, with no failure said over it.
                 cull.failed.remove(&file);
             }
+            // The camera's of a frame made a tile after its read looked:
+            // its developed picture may be kept, so it is read again.
+            if !preview.full && !preview.local {
+                read_again = preview.before_tile
+                    && !preview.edited
+                    && cull.edit_tiles.contains(&file)
+                    && cull.reread.insert(file);
+                if read_again {
+                    cull.read_before_tile.insert(file);
+                } else {
+                    cull.read_before_tile.remove(&file);
+                }
+            }
             cull.cache.insert(file, preview);
             true
         }
         // The local preview is up and stays up: the file's failure is
         // for the log, and the file is not asked for again.
-        cull::Loaded::Failed { message, .. } if cull.cache.get(file).is_some_and(|p| p.local) => {
+        cull::Loaded::Failed { message, .. }
+            if cull.cache.get(file).is_some_and(|p| p.local || p.unread) =>
+        {
+            cull.unread_read.insert(file);
             tracing::warn!(
                 "preview {}: {message}; the local preview stays",
                 file_name(&path)
             );
             cull.file_failed.insert(file);
+            false
+        }
+        // A tile read again: the picture it has stays, and is no failure.
+        cull::Loaded::Failed { message, .. }
+            if size != 0
+                && cull.read_before_tile.contains(&file)
+                && cull.cache.get(file).is_some_and(|p| p.fits(false)) =>
+        {
+            tracing::warn!(
+                "preview {}: {message}; the picture up stays",
+                file_name(&path)
+            );
+            cull.read_before_tile.remove(&file);
             false
         }
         cull::Loaded::Failed { message, .. } => {
@@ -2730,10 +3753,13 @@ pub(crate) fn deliver_preview(app: &App, loaded: cull::Loaded) {
             false
         }
     };
-    if culling && size == 0 && zoom > 0.0 {
+    if culling && size == 0 && zoomed {
         cull.say_full(&shown);
     }
     app.window().request_redraw();
+    if read_again {
+        cull_refresh(st);
+    }
     if culling {
         return;
     }
@@ -2765,7 +3791,7 @@ pub(crate) fn deliver_preview(app: &App, loaded: cull::Loaded) {
                 w.local = false;
                 w.showing = None;
             }
-            app.set_placeholder_status("".into());
+            clear_placeholder_words(app);
             show_overlays(st, app, true);
         } else {
             drop_placeholder(st, app);
@@ -2782,7 +3808,7 @@ pub(crate) fn ask_whole(st: &mut State) {
     let Some(c) = st.current else {
         return;
     };
-    if st.develop.zoom <= 0.0 {
+    if !any_zoomed(st) {
         return;
     }
     let Some(cull) = st.culling.cull.as_mut() else {
@@ -2841,7 +3867,9 @@ pub(crate) fn loupe_draws(st: &State) -> bool {
 /// through the frame's quarter turns and flip. Never the edit's crop or
 /// straightening, which the camera's picture is not drawn by. None for
 /// a frame whose point is not known (yet), for the edit's picture
-/// standing in, and for a point the camera's cut leaves out.
+/// standing in, and for a point the camera's cut leaves out. In Compare
+/// on Developed, the tile shows the edit and the focus point applies
+/// when the edit keeps the camera's framing (`edit_keeps_frame`).
 pub(crate) fn loupe_focus_center(st: &State, app: &App) -> Option<(f32, f32)> {
     let holding = st.culling.cull.is_none();
     let selected = st.current?;
@@ -2854,7 +3882,7 @@ pub(crate) fn loupe_focus_center(st: &State, app: &App) -> Option<(f32, f32)> {
     }
     let cull = st.culling.cull.as_ref().or(st.culling.hold.as_ref())?;
     let preview = cull.cache.best(c)?;
-    if preview.edited {
+    if preview.edited && !(st.culling.cull.is_some() && edit_keeps_frame(st, c)) {
         return None;
     }
     let path = st.path_of(c);
@@ -2865,7 +3893,7 @@ pub(crate) fn loupe_focus_center(st: &State, app: &App) -> Option<(f32, f32)> {
     // The camera's picture of a frame the camera framed comes cut to
     // that frame (`cull::cut_to_camera`), and the camera's JPEG beside
     // the raw is that cut already.
-    if (preview.cut || preview.companion)
+    if (preview.cut || preview.companion || preview.edited)
         && let Some(frame) = crate::edited_pictures::camera_known(path)
     {
         let [x, y, w, h] = frame.shown();
@@ -2881,9 +3909,11 @@ pub(crate) fn loupe_focus_center(st: &State, app: &App) -> Option<(f32, f32)> {
     // decode's crop to the maker's picture.
     // In the develop's pixels where the picture is drawn as the
     // develop's size (`camera_stands_for`).
+    let from_panel = holding && Some(c) == st.current;
+    let (turns, flip) = thumb_turns_of(&st.sidecars, &st.from_row, &st.cells, c, app, from_panel);
     let source = camera_stands_for(st, c)
         .filter(|_| holding)
-        .unwrap_or(preview.source);
+        .unwrap_or_else(|| tile_drawn(st, app, c, preview, turns));
     let (sw, sh) = (source.0 as f32, source.1 as f32);
     let seen = sw / sh;
     let same =
@@ -2891,8 +3921,6 @@ pub(crate) fn loupe_focus_center(st: &State, app: &App) -> Option<(f32, f32)> {
     if !same {
         return None;
     }
-    let from_panel = holding && Some(c) == st.current;
-    let (turns, flip) = thumb_turns_of(&st.sidecars, &st.from_row, &st.cells, c, app, from_panel);
     let geometry = Geometry {
         turns,
         flip,
@@ -2901,6 +3929,24 @@ pub(crate) fn loupe_focus_center(st: &State, app: &App) -> Option<(f32, f32)> {
     let r = geometry.to_plane((u * sw, v * sh), sw, sh);
     let origin = geometry.frame(sw, sh, None).origin;
     Some((r.0 - origin.0, r.1 - origin.1))
+}
+
+/// True when `cell`'s edit keeps the camera's framing (no crop, aspect
+/// cut, straightening, perspective, or source rotation) so the camera
+/// focus point maps onto the developed picture. False if the sidecar is
+/// not read yet.
+fn edit_keeps_frame(st: &State, cell: usize) -> bool {
+    let at = &st.cells[cell];
+    if st.from_row.get(at.file).is_some_and(|f| !f.read) {
+        return false;
+    }
+    let sidecar = st.sidecar(cell);
+    let line = sidecar.line(at.version.as_deref()).unwrap_or(&sidecar.line);
+    let geometry = &line.current().geometry;
+    sidecar.turn.is_multiple_of(4)
+        && geometry.crop.is_none()
+        && !geometry.resamples()
+        && !geometry.frames_by_aspect()
 }
 
 /// Whether the frame the loupe draws has said where its camera focused,
@@ -3051,6 +4097,20 @@ fn draw_cull(st: &mut State, app: &App, state: &Rc<Shared>) {
         let from_panel = holding && Some(c) == st.current;
         thumb_turns_of(&st.sidecars, &st.from_row, &st.cells, c, app, from_panel)
     });
+    let zoomed = any_zoomed(st);
+    // Whether any tile can be drawn from its edit.
+    let wants_edits = !holding
+        && st
+            .culling
+            .cull
+            .as_ref()
+            .is_some_and(|c| (c.edits && c.compare > 1) || c.versions_of.is_some());
+    let worker = crate::WORKER.with(|w| w.borrow().clone());
+    let worker = worker.as_deref().filter(|_| wants_edits);
+    let tile_edits: Vec<TileEdit> = rows
+        .iter()
+        .map(|&row| tile_edit(st, worker, st.views.shown[row]))
+        .collect();
     let Some(cull) = st.culling.cull.as_mut().or(st.culling.hold.as_mut()) else {
         return;
     };
@@ -3078,6 +4138,8 @@ fn draw_cull(st: &mut State, app: &App, state: &Rc<Shared>) {
         let rect = rects[k];
         let meta = &st.sidecars[st.cells[file].file].meta;
         let version = version_name_of(&st.sidecars, &st.cells, file);
+        let (developing, camera_preview) =
+            cull.tile_stand_in(file, tile_edits[k].edited, tile_edits[k].coming);
         overlay.push(CompareTile {
             x: rect.0 as f32 / scale_factor,
             y: rect.1 as f32 / scale_factor,
@@ -3094,6 +4156,16 @@ fn draw_cull(st: &mut State, app: &App, state: &Rc<Shared>) {
             rating: meta.rating.min(meta::STARS) as i32,
             flag: meta.flag.code(),
             label: meta.label.code(),
+            developing,
+            picture: tile_pill(
+                cull,
+                file,
+                &st.files[st.cells[file].file],
+                camera_preview || !cull.tile_wants_edit(file, tile_edits[k].edited),
+                &whole,
+            )
+            .into(),
+            unmade: tile_edits[k].failed && cull.tile_wants_edit(file, tile_edits[k].edited),
         });
         let Some(preview) = cull.cache.best(file) else {
             // A frame whose decode failed is as ready as it will be.
@@ -3116,7 +4188,7 @@ fn draw_cull(st: &mut State, app: &App, state: &Rc<Shared>) {
         tiles.push((file, (preview.width, preview.height), view, rect));
         // At 1:1 a capture waits for every pixel of each tile held whole.
         if whole.contains(&file)
-            && st.develop.zoom > 0.0
+            && zoomed
             && !preview.own_size()
             && !cull.failed.contains_key(&file)
         {
@@ -3147,9 +4219,11 @@ fn draw_cull(st: &mut State, app: &App, state: &Rc<Shared>) {
         &drawn,
         crate::panel::startup::peaking_of(app),
     );
-    // The rule and the names are for telling compared frames apart;
-    // one frame alone needs neither.
-    if holding || rows.len() < 2 {
+    // The rule and the names are for telling compared frames apart. One
+    // frame alone needs neither, unless it is developed as a tile and has
+    // its develop to report.
+    let tiled = rows.len() > 1 || (wants_edits && !rows.is_empty());
+    if holding || !tiled {
         sync_rows(&st.culling.compare_tiles, Vec::new());
     } else {
         sync_rows(&st.culling.compare_tiles, overlay);
@@ -3192,7 +4266,14 @@ fn draw_cull(st: &mut State, app: &App, state: &Rc<Shared>) {
     // turned since, and then the size in the line is the other way
     // round.
     if holding && let Some(n) = names.iter().find(|n| n.file == c) {
-        say_placeholder(app, n.size, n.small, n.local, (st.develop.zoom, n.own));
+        say_placeholder(
+            app,
+            &st.files[st.cells[c].file],
+            n.size,
+            n.small,
+            n.local,
+            (st.develop.zoom, n.own),
+        );
     }
     // The frame that shows it is the one a timing hook measures to.
     if holding
@@ -3210,25 +4291,33 @@ fn draw_cull(st: &mut State, app: &App, state: &Rc<Shared>) {
             to_picture.push(ms);
         }
     }
-    // The status: what is on screen and how, or why not yet.
-    if !holding {
-        // The kept frame is named after the open one's words.
-        let kept = cull.pair.map(|p| {
-            let cell = &st.cells[p.kept];
-            let name = version_name_of(&st.sidecars, &st.cells, p.kept);
-            tile_name(&st.files[cell.file], cell.version.as_ref(), name.as_deref())
-        });
-        if let Some(name) = kept {
-            cull.note = Some(tr!("{name} pinned on the left", name = name));
-        }
-        let status = cull_status(cull, c, st.develop.zoom, shown_now, &names);
+    if !holding && rows.is_empty() {
+        // The filter hides every frame, which the status line says.
+        cull.line_for = None;
+        set_picture_pill(app, String::new());
+    }
+    // Update the status line only when the view state changes.
+    if !holding && !rows.is_empty() {
+        let line = LineFor::new(cull, c, st.develop.zoom, shown_now, &names);
         if shown_now && let Some(said) = cull.said.take() {
-            app.set_status(tr!("{said}; {status}", said = said, status = status).into());
-            cull.status = status;
-        } else if cull.status != status {
-            cull.status = status.clone();
-            app.set_status(status.into());
+            let words = if line.message.is_empty() {
+                said
+            } else {
+                tr!("{said}; {status}", said = said, status = &line.message)
+            };
+            app.set_status(words.into());
+            cull.line_for = Some(line);
+        } else if cull.line_for.as_ref() != Some(&line) {
+            app.set_status(line.message.as_str().into());
+            cull.line_for = Some(line);
         }
+        // Compare tiles draw their own pills.
+        let pill = if tiled {
+            String::new()
+        } else {
+            camera_pill(cull, c, &st.files[st.cells[c].file])
+        };
+        set_picture_pill(app, pill);
         // The frame that shows the frame the arrow landed on: the
         // switch's time, for the log and `--time-cull`.
         if shown_now && let Some(at) = cull.turned.take() {
@@ -3490,6 +4579,7 @@ pub(crate) fn thumb_turns_of(
 /// its size as shown, whether the camera's preview is a small one,
 /// whether this copy is its every pixel, and whether it is the local
 /// preview rather than the camera's JPEG.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Named {
     pub(crate) file: usize,
     pub(crate) size: (u32, u32),
@@ -3527,68 +4617,84 @@ pub(crate) fn tile_name(path: &Path, id: Option<&Arc<str>>, name: Option<&str>) 
     .said()
 }
 
-/// What a tile shows in the plate's words: the picture's
-/// ([`picture_words`]), after the version's name for a version's tile,
-/// "Warm, the edit, 2048 × 1365".
-pub(crate) fn plate_words(named: &Named) -> String {
-    let what = picture_words(named.size, named.small, named.local);
-    match named.version.as_deref() {
-        Some(v) if !v.is_empty() => tr!("{version}, {what}", version = v, what = what),
-        _ => what,
+/// View state the status line was last updated for. Changing any field
+/// resets the status line and clears transient messages.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LineFor {
+    compare: usize,
+    zoom: f32,
+    shown: bool,
+    /// Active frame's picture with `file` zeroed so stepping to a
+    /// matching frame keeps the current message.
+    picture: Option<Named>,
+    message: String,
+}
+
+impl LineFor {
+    pub(crate) fn new(
+        cull: &Cull,
+        current: usize,
+        zoom: f32,
+        shown: bool,
+        names: &[Named],
+    ) -> Self {
+        Self {
+            compare: cull.compare,
+            zoom,
+            shown,
+            picture: names.iter().find(|n| n.file == current).map(|n| Named {
+                file: 0,
+                ..n.clone()
+            }),
+            message: cull_status(cull, current),
+        }
     }
 }
 
-/// The culling loupe's status line: what mode the viewport is in,
-/// what is shown of the frame and at what, and what a small preview
-/// is.
-pub(crate) fn cull_status(
-    cull: &Cull,
-    current: usize,
-    zoom: f32,
-    shown: bool,
-    names: &[Named],
-) -> String {
-    let mode = if cull.compare > 1 {
-        tr!("culling, {n} up", n = cull.compare)
-    } else {
-        tr!("culling")
-    };
-    if let Some(why) = cull.failed.get(&current) {
-        if why == cull::NO_LOCAL_PREVIEW {
-            return tr!(
-                "{mode}: nothing to show; {why}",
-                mode = mode,
-                why = crate::i18n::text(why)
-            );
+/// Status line for the culling Loupe and Compare: decode failure or
+/// view note, or empty at rest. Picture identity is shown in the pill
+/// ([`placeholder::pill`]).
+pub(crate) fn cull_status(cull: &Cull, current: usize) -> String {
+    match cull.failed.get(&current) {
+        Some(why) if why == cull::NO_LOCAL_PREVIEW => {
+            tr!("nothing to show; {why}", why = crate::i18n::text(why))
         }
-        return tr!(
-            "{mode}: no camera preview ({why}); Enter develops",
-            mode = mode,
-            why = why
-        );
+        Some(why) => tr!("no camera preview ({why})", why = why),
+        None => cull.note.clone().unwrap_or_default(),
     }
-    let Some(named) = names.iter().find(|n| n.file == current) else {
-        return tr!("{mode}: decoding the camera JPEG...", mode = mode);
-    };
-    if !shown {
-        return tr!("{mode}: decoding the camera JPEG...", mode = mode);
+}
+
+/// Pill text for Compare tile `cell`. A tile zoomed in on its edit
+/// picture beside one on its camera JPEG says "Edit preview", whatever
+/// the tile was asked to show. A tile on a camera picture (`camera`)
+/// names it. Any other tile has no pill.
+pub(crate) fn tile_pill(
+    cull: &Cull,
+    cell: usize,
+    path: &Path,
+    camera: bool,
+    whole: &[usize],
+) -> String {
+    if cull.zoomed_on_edit(cell, whole) {
+        placeholder::pill(path, false, cull::Origin::Edit).unwrap_or_default()
+    } else if camera {
+        camera_pill(cull, cell, path)
+    } else {
+        String::new()
     }
-    let what = plate_words(named);
-    let at = zoom_words(zoom, named.own);
-    match &cull.note {
-        Some(note) => tr!(
-            "{mode}: {what}, {at}; Enter develops; {note}",
-            mode = mode,
-            what = what,
-            at = at,
-            note = note
-        ),
-        None => tr!(
-            "{mode}: {what}, {at}; Enter develops",
-            mode = mode,
-            what = what,
-            at = at
-        ),
+}
+
+/// Pill text for cell `cell` when showing a camera picture, or
+/// "Decoding..." until read. Empty on decode failure or for non-raw
+/// files shown directly.
+fn camera_pill(cull: &Cull, cell: usize, path: &Path) -> String {
+    match cull.cache.best(cell) {
+        // A developed picture needs no pill.
+        Some(p) if p.edited => String::new(),
+        Some(p) => placeholder::pill(path, p.small(), p.origin()).unwrap_or_default(),
+        None if cull.failed.contains_key(&cell) => String::new(),
+        // On the photo in Loupe and Compare, until its picture is read
+        None => tr!("Decoding..."),
     }
 }
 
@@ -3792,6 +4898,12 @@ pub(crate) fn move_rejects(st: &mut State, app: &App, worker: &Worker) {
     );
     status.push_str(&left_words(&moved.skipped));
     status.push_str(&half_words(&moved.companions_left));
+    status.push_str(&crate::panel::move_frames::sidecars_left_words(
+        &moved.sidecars_left,
+    ));
+    status.push_str(&crate::panel::move_frames::rollback_left_words(
+        &moved.rollback_left,
+    ));
     tracing::info!("rejects: {status}");
     hand_moves(st, &moved);
     hand_folders(st, &moved);
@@ -3801,19 +4913,22 @@ pub(crate) fn move_rejects(st: &mut State, app: &App, worker: &Worker) {
 /// The window's own moves told to the indexer, each row taken from the
 /// old path to the new: a pass would see a move only by the content
 /// key, and not at all out of a folder the move emptied, which it
-/// takes for a drive that is away. Called with the list still holding
+/// takes for a drive that is away. An XMP a frame owes is owed at its new
+/// path. Called with the list still holding
 /// the old paths, and ahead of the folders' passes.
-fn hand_moves(st: &State, moved: &cull::Moved) {
+fn hand_moves(st: &mut State, moved: &cull::Moved) {
+    let pairs: Vec<(PathBuf, PathBuf)> = moved
+        .files
+        .iter()
+        .zip(&moved.to)
+        .map(|(&i, to)| (st.files[i].clone(), to.clone()))
+        .chain(moved.companions.iter().cloned())
+        .collect();
+    for (from, to) in &pairs {
+        crate::panel::saves::debt_moved(st, from, to);
+    }
     if let Some(indexer) = &st.views.index {
-        indexer.moved(
-            moved
-                .files
-                .iter()
-                .zip(&moved.to)
-                .map(|(&i, to)| (st.files[i].clone(), to.clone()))
-                .chain(moved.companions.iter().cloned())
-                .collect(),
-        );
+        indexer.moved(pairs);
     }
 }
 
@@ -3988,6 +5103,12 @@ pub(crate) fn move_back(st: &mut State, app: &App, worker: &Worker) {
     };
     status.push_str(&left_words(&moved.skipped));
     status.push_str(&half_words(&moved.companions_left));
+    status.push_str(&crate::panel::move_frames::sidecars_left_words(
+        &moved.sidecars_left,
+    ));
+    status.push_str(&crate::panel::move_frames::rollback_left_words(
+        &moved.rollback_left,
+    ));
     tracing::info!("rejects: {status}");
     // The frames' flags written at their new paths, then the index told
     // of the moves, then both folders passed over. A save's word that
@@ -4019,8 +5140,9 @@ pub(crate) fn move_back(st: &mut State, app: &App, worker: &Worker) {
 /// The reject flag taken off frame `i`, moved back to the path the list
 /// now has for it, and its sidecar written there: through the window's
 /// own write when the sidecar in memory is the frame's, and otherwise
-/// (a row of the index standing in for it) read from the disk, changed
-/// and written back where it was found.
+/// (a row of the index standing in for it) read from the disk, what the
+/// XMP beside it says taken in, changed and written back where it was
+/// found.
 pub(crate) fn unreject(st: &mut State, i: usize) {
     if st.sidecars[i].meta.flag != meta::Flag::Reject {
         return;
@@ -4047,18 +5169,38 @@ pub(crate) fn unreject(st: &mut State, i: usize) {
         Ok(Some(sidecar)) if sidecar.read_only() => {
             tracing::warn!("{}: read-only; its reject flag is left", file_name(&path));
         }
-        Ok(Some(mut sidecar)) if sidecar.meta.flag == meta::Flag::Reject => {
-            sidecar.meta.flag = meta::Flag::None;
-            if st.window.xmp_sidecars
-                && let Err(e) = greycard_edit_io::xmp::save_dated(
-                    &path,
-                    &sidecar.meta,
-                    None,
-                    || None,
-                    sidecar.xmp.as_ref(),
-                )
-            {
-                tracing::warn!("{}: xmp not written: {e}", file_name(&path));
+        Ok(Some(mut sidecar)) => {
+            let rejected = sidecar.meta.flag == meta::Flag::Reject;
+            // What another program wrote in the XMP since, taken as an
+            // open takes it: the row has it and the `.gcd` does not, so
+            // the write below would put the `.gcd`'s old rating and
+            // keywords over it.
+            let shape = |turn| crate::panel::browser::header_shape(&path, turn);
+            sidecar.settle_shape(shape);
+            // Mapped, as the shape is: this is the window's thread, and
+            // `orientation_path` can fall back to reading a raw whole.
+            let camera = || {
+                greycard_core::decode::stance_path(&path)
+                    .inspect_err(|e| tracing::warn!("{}: orientation: {e}", file_name(&path)))
+                    .ok()
+                    .map(|s| s.orientation)
+            };
+            xmp::adopt_said(&path, &mut sidecar, camera, shape, true);
+            sidecar.xmp_met();
+            // A pick given in the XMP since stands.
+            if sidecar.meta.flag == meta::Flag::Reject {
+                sidecar.meta.flag = meta::Flag::None;
+            } else if !rejected {
+                return;
+            }
+            if st.window.xmp_sidecars {
+                let base = sidecar.xmp_base();
+                let had = sidecar.xmp.as_ref();
+                match xmp::save_merged(&path, &sidecar.meta, None, || None, had, base.as_ref()) {
+                    Ok(Some((mark, took))) => sidecar.xmp_written(mark, took),
+                    Ok(None) => {}
+                    Err(e) => xmp::not_written(&path, &e),
+                }
             }
             // Checked (§233): read just above, so a save another writer
             // made since is joined, or kept beside the frame, and never
@@ -4080,7 +5222,7 @@ pub(crate) fn unreject(st: &mut State, i: usize) {
                 }
             }
         }
-        Ok(_) => {}
+        Ok(None) => {}
         Err(e) => tracing::warn!("{}: sidecar not read: {e}", file_name(&path)),
     }
 }
@@ -4515,6 +5657,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                     cull.others.clear();
                     cull.held_views.clear();
                     cull.drawn_view = None;
+                    cull.fills.clear();
                     cull.compare = n;
                     // The tiles are another size: fitted afresh.
                     st.develop.zoom = 0.0;
@@ -4528,6 +5671,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             cull.keep_pair(&app, None);
             cull.held_views.clear();
             cull.drawn_view = None;
+            cull.fills.clear();
             cull.compare = n;
             cull.anchor = cull::anchor_for(cull.anchor, row, n, count);
             cull.note = None;
@@ -4546,6 +5690,16 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             cull_refresh(&mut st);
             say_compare_picture(&st, &app);
             app.window().request_redraw();
+        });
+    }
+    // Library's Last view back at Compare: as it was left.
+    {
+        let (state, worker, app_weak) = (state.clone(), worker.clone(), app.as_weak());
+        app.on_compare_returned(move |n| {
+            if let Some(app) = app_weak.upgrade() {
+                let n = n.clamp(2, 4) as usize;
+                reopen_compare(&mut state.borrow_mut(), &app, &worker, n);
+            }
         });
     }
     // Compare asked for by C or the view switch: the open frame pinned.

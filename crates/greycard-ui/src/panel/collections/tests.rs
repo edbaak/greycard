@@ -2378,6 +2378,69 @@ fn a_frame_taken_out_gives_way_to_the_next_as_shown() {
     teardown(s);
 }
 
+/// Where two files' virtual copies stand apart from their files in the
+/// collection, the frame that takes the place of one taken out is the
+/// next cell, not the first cell of that cell's file; and one taken out
+/// elsewhere leaves a copy on screen where it is.
+#[test]
+fn a_copy_takes_the_place_of_the_copy_taken_out() {
+    let mut s = setup("out-next-copy");
+    let shoot = s.files[0].parent().unwrap().to_path_buf();
+    let mut frames: Vec<Frame> = Vec::new();
+    let mut copies: Vec<Frame> = Vec::new();
+    for n in ["x.tif", "y.tif"] {
+        let p = shoot.join(n);
+        let mut sidecar = greycard_edit::Sidecar::default();
+        let edit = greycard_edit::Edit::for_picture();
+        let id = sidecar
+            .new_version_from_original(edit, Some("Copy"))
+            .unwrap();
+        sidecar.save(&p).unwrap();
+        let hash = greycard_library::hash_file(&p).unwrap();
+        let path = greycard_library::key_path(&p);
+        frames.push((hash.clone(), path.clone(), None));
+        copies.push((hash, path, Some(id)));
+    }
+    s.writer
+        .index_tree(&s.dir.join("photos"), &mut |_| {})
+        .unwrap();
+    // x, y, x's copy, y's copy.
+    frames.extend(copies);
+    let mut c = Collection::new("Copies");
+    c.add(&frames);
+    let id = c.id.clone();
+    {
+        let mut st = s.state.borrow_mut();
+        st.views.collections.list.push(c);
+        st.views.collections.save(&id);
+        st.launch.setup_ran = true;
+    }
+    s.app.set_grid_open(true);
+    s.app.invoke_collection_picked(id.as_str().into());
+    land_sent(&s.state, &s.app, &s.worker);
+    let (app, state, worker) = (&s.app, &s.state, &s.worker);
+    let on = |st: &State| {
+        let k = st.key_of(st.current.unwrap()).unwrap();
+        let name = k.path.file_name().unwrap().to_string_lossy().into_owned();
+        (name, k.version.is_some())
+    };
+    assert_eq!(state.borrow().cells.len(), 4);
+    // x's copy taken out: y's copy, not y.
+    app.invoke_select(2);
+    assert_eq!(on(&state.borrow()), ("x.tif".into(), true));
+    crate::testing::press(app, "b");
+    land_sent(state, app, worker);
+    assert_eq!(state.borrow().cells.len(), 3);
+    assert_eq!(on(&state.borrow()), ("y.tif".into(), true));
+    // x taken out with y's copy on screen: the copy stays there.
+    let pairs = HashSet::from([(frames[0].0.as_str(), None)]);
+    remove_from(state, app, worker, &id, &pairs);
+    land_sent(state, app, worker);
+    assert_eq!(state.borrow().cells.len(), 2);
+    assert_eq!(on(&state.borrow()), ("y.tif".into(), true));
+    teardown(s);
+}
+
 /// A frame taken out of a collection not the one open leaves the view
 /// where it is.
 #[test]

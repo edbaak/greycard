@@ -480,17 +480,29 @@ impl Store {
             .iter()
             .map(|r| ((hint_of(&r.path), r.old.as_str()), r.new.as_str()))
             .collect();
+        // As with a folder: one renamed to a name another member still
+        // holds (a file deleted, and another given its name) leaves.
+        let mut held: HashSet<Frame> = self
+            .list
+            .iter()
+            .flat_map(|s| s.refs.iter())
+            .filter(|r| !to.contains_key(&r.hint) && !away.contains(&r.hint))
+            .map(frame_of)
+            .collect();
         for s in &mut self.list {
-            let before = s.refs.len();
-            s.refs.retain(|r| !away.contains(&r.hint));
-            if s.refs.len() != before {
-                changed.insert(s.id.clone());
-            }
-            for r in &mut s.refs {
-                if let Some(new) = to.get(&r.hint) {
-                    r.hint = new.clone();
+            s.refs.retain_mut(|r| {
+                if away.contains(&r.hint) {
                     changed.insert(s.id.clone());
+                    return false;
                 }
+                let Some(new) = to.get(&r.hint) else {
+                    return true;
+                };
+                changed.insert(s.id.clone());
+                r.hint = new.clone();
+                held.insert(frame_of(r))
+            });
+            for r in &mut s.refs {
                 if let Some(new) = rewritten.get(&(r.hint.clone(), r.hash.as_str())) {
                     r.hash = (*new).to_string();
                     changed.insert(s.id.clone());
@@ -1002,6 +1014,39 @@ mod tests {
         assert!(store.unstack(&second));
         assert!(store.list.is_empty());
         assert!(Store::load(dir.to_path_buf()).list.is_empty());
+        crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// A member renamed in its folder to a name another stack holds
+    /// (that file deleted, and this one given its name) leaves its own
+    /// stack: a frame is in one. Two that trade names keep their stacks.
+    #[test]
+    fn a_member_renamed_to_a_name_another_stack_holds_leaves_its_own() {
+        let dir = crate::testing::scratch_dir("stacks-rename");
+        let mut store = Store::load(dir.to_path_buf());
+        let first = store.make(vec![r("/s/a", None), r("/s/b", None), r("/s/c", None)]);
+        let second = store.make(vec![r("/s/x", None), r("/s/y", None)]);
+        let hints = |store: &Store, id: &str| -> Vec<String> {
+            let refs = &store.stack(id).unwrap().refs;
+            refs.iter().map(|r| r.hint.clone()).collect()
+        };
+        let renamed = |from: &str, to: &str| (PathBuf::from(from), PathBuf::from(to));
+        assert!(store.heal(Found {
+            moved: &[renamed("/s/a", "/s/x")],
+            folders: &[],
+            rehashed: &[],
+        }));
+        assert_eq!(hints(&store, &first), ["/s/b", "/s/c"]);
+        assert_eq!(hints(&store, &second), ["/s/x", "/s/y"]);
+        assert_eq!(store.by_hint["/s/x"].len(), 1, "in one stack");
+        assert!(store.heal(Found {
+            moved: &[renamed("/s/b", "/s/y"), renamed("/s/y", "/s/b")],
+            folders: &[],
+            rehashed: &[],
+        }));
+        assert_eq!(hints(&store, &first), ["/s/y", "/s/c"]);
+        assert_eq!(hints(&store, &second), ["/s/x", "/s/b"]);
+        assert_eq!(Store::load(dir.to_path_buf()).list, store.list, "written");
         crate::testing::remove_dir_retry(&dir);
     }
 

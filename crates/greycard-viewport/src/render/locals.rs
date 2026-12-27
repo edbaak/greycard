@@ -74,6 +74,7 @@ pub(super) struct LocalGpu {
 /// floor's feather in `b.x`. A depth window is kind 7, its near, far
 /// and their feathers in `a` and the map read as a raster is, from two
 /// layers, its high bytes and then its low ones (`ShapeGpu::depth`).
+/// The whole frame is kind 8, one everywhere.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub(super) struct ShapeGpu {
@@ -200,6 +201,14 @@ impl ShapeGpu {
                 wide: 0,
                 a: [*hue, (width * 0.5).max(0.0), hue_feather.max(0.0), *chroma],
                 b: [chroma_feather.max(0.0), 0.0, 0.0, 0.0],
+            },
+            Shape::FillFrame {} => Self {
+                kind: 8,
+                flags,
+                layer: 0,
+                wide: 0,
+                a: [0.0; 4],
+                b: [0.0; 4],
             },
             // Never uploaded (`Mask::live` leaves it out); nothing if
             // it were. A depth window here has no map yet

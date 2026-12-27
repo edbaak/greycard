@@ -27,8 +27,9 @@ use crate::render::Renderer;
 use crate::worker::{LensReport, WhiteBase};
 use crate::{MaskBox, MaskPick, PersonBox, Pt, ai, display, export, finish, panel, scope};
 
-/// A drag of Texture, Clarity, Structure, or Dehaze at fit, whose develops are
-/// reduced (`worker::Job::DevelopHeld`).
+/// A drag of Texture, Clarity, Structure, or Dehaze at fit, or of what a
+/// film's print is made by, whose develops are reduced
+/// (`worker::Job::DevelopHeld`).
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub(crate) struct HeldReduced {
     /// The factor its newest move is developed by; none for in full, as
@@ -38,6 +39,9 @@ pub(crate) struct HeldReduced {
     /// full is: owed only while it is the window's, as anything else
     /// that moves the generation on develops the edit itself.
     pub(crate) owed: Option<u64>,
+    /// Its slider has been still for a while since its last move, under
+    /// a film: the whole print is due (`edit::print_at_a_pause`).
+    pub(crate) paused: bool,
     /// What the log has said of this drag's factor.
     pub(crate) said: Option<Option<u32>>,
 }
@@ -86,6 +90,9 @@ pub(crate) struct Develop {
     /// The develop whose refined masks' picture was asked of the
     /// worker (`Job::MaskPicture`), so it is asked once.
     pub(crate) picture_asked: Option<u64>,
+    /// The crop's corners past the picture's edge: asked for, and made
+    /// (`panel::corners`).
+    pub(crate) corners: crate::panel::corners::Corners,
     /// The open raw's own white as a temperature and tint, as its
     /// decode read it: what the white balance sliders show under As
     /// shot. None until the decode lands, and for a picture.
@@ -116,9 +123,14 @@ pub(crate) struct Develop {
     /// screen. Set where the dropper is taken up, spent where the
     /// develop is asked for (`panel::edit`).
     pub(crate) send_now: bool,
-    /// What a held Detail slider has been drawn reduced by,
+    /// Counts a held slider's pause (`edit::print_at_a_pause`).
+    pub(crate) held_pause: slint::Timer,
+    /// What a held slider has been drawn reduced by,
     /// and the develop in full it owes (`edit::full_owed`).
     pub(crate) held_reduced: HeldReduced,
+    /// The engine's device is not trusted with a held slider's
+    /// reduced picture, so none is asked for (`startup::held_in_full_said`).
+    pub(crate) held_in_full: bool,
     /// Holds a sidecar write back until the sliders rest.
     pub(crate) save_timer: slint::Timer,
     /// The panel as the last change to it left it, what that change
@@ -277,6 +289,11 @@ pub(crate) struct Develop {
     /// spells it).
     pub(crate) crop_start: crate::panel::crop::Start,
     pub(crate) crop_last: String,
+    /// Which way up "Last used" lays its ratio, where the user turned
+    /// it against the frame (`settings.crop_last_portrait`): tall
+    /// even on a wide frame, or wide even on a tall one. None follows
+    /// each frame's way up.
+    pub(crate) crop_last_portrait: Option<bool>,
     /// A frame opened with crop mode on: the starting aspect is laid
     /// on it once, when its develop lands and its shape is known.
     pub(crate) crop_start_due: bool,
@@ -317,6 +334,12 @@ pub(crate) struct Develop {
     /// The Landscape button pressed, waiting on what the model finds
     /// (or on its model's download), for the mask it was pressed on.
     pub(crate) landscape_pending: Option<panel::landscape::Pending>,
+    /// The worker was asked for the people a part chosen waits on, or
+    /// for what a Landscape press waits on: the model is at work, where
+    /// a press that waits on a download is not yet
+    /// (`panel::mask::finding`). Read only while its press waits.
+    pub(crate) people_asked: bool,
+    pub(crate) landscape_asked: bool,
     /// What it found is on its menu: the mask a pick from it goes to.
     pub(crate) landscape_offer: Option<panel::landscape::Pending>,
     /// The open picture's placed parts that ask which person they are
@@ -335,6 +358,10 @@ pub(crate) struct Develop {
     /// section left out (`color::without_wheel`): anything else
     /// moving from this puts the wheel down.
     pub(crate) wheel_rest: Option<Edit>,
+    /// The same for the curve's dropper, its curves left out
+    /// (`curve::without_curves`); set again where another edit goes on
+    /// the panel, which leaves the dropper in hand.
+    pub(crate) curve_rest: RefCell<Option<Edit>>,
     /// A shape's handle being dragged.
     pub(crate) mask_drag: Option<MaskDrag>,
     /// The brushes' rasters, by adjustment id and component index,
@@ -423,6 +450,13 @@ pub(crate) struct Develop {
     pub(crate) focus_shown: Option<((u64, u32, u32), greycard_render::finish::RasterRef)>,
     /// The shapes asked of the worker and not yet answered.
     pub(crate) asked: HashMap<Key, Shape>,
+    /// Original row key for each pending entry in `asked` whose shape moved
+    /// (`panel::mask::answer_row`).
+    pub(crate) sent_from: HashMap<Key, Key>,
+    /// Newly added learned shapes awaiting their first result, mapped to the
+    /// auto-assigned mask name (if the mask was named for this shape). Empty
+    /// first results are removed by `mask::retract`.
+    pub(crate) tried: HashMap<Key, Option<String>>,
     /// The shapes the worker answered by failing (no runtime here, a
     /// provider that would not run it), with the file they were asked
     /// of. They stay in `asked`, so the same shape is not asked again

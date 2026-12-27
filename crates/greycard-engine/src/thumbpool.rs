@@ -1143,9 +1143,21 @@ fn serve(
                 Ok(Err(why)) => {
                     tracing::info!("the edit's pictures of {}: {why}", frame.said());
                     // Its cell asks again, and hears that they were not
-                    // made, or are left aside.
+                    // made, or are left aside. A stale one asks again
+                    // too: a key moves without a save (the camera's crop
+                    // read, the lens database loaded), and a tile of
+                    // Compare asks only once by itself.
+                    let stale = matches!(why, crate::reduced::Why::Stale);
+                    if why.unmade() || why.aside() || stale {
+                        deliver(Outcome::EditedKept {
+                            frame: frame.clone(),
+                        });
+                    }
                     if why.unmade() || why.aside() {
-                        deliver(Outcome::EditedKept { frame });
+                        deliver(Outcome::EditedFailed {
+                            frame,
+                            error: why.unmade().then(|| why.to_string()),
+                        });
                     }
                 }
                 Err(payload) => tracing::warn!(
@@ -1739,6 +1751,36 @@ mod tests {
         until_idle(&pool);
         settled(&pool);
         assert_eq!(pool.lock().passes, [(0, 1)]);
+    }
+
+    /// A develop thrown away since the frame's key moved while it ran has
+    /// its cell ask again, under the new key: a tile of Compare on
+    /// Developed would stay on the camera's JPEG otherwise.
+    #[test]
+    fn an_edit_whose_key_moved_meanwhile_has_its_cell_ask_again() {
+        let lookup: Lookup = Arc::new(|_, _| Some(picture()));
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let deliver: Deliver = Arc::new(move |outcome| {
+            if let Outcome::EditedKept { frame } = outcome {
+                tx.lock().unwrap().send(index_of(&frame)).unwrap();
+            }
+        });
+        let hooks = EditHooks {
+            wants: Arc::new(|_| Wanted {
+                develop: true,
+                ..Wanted::default()
+            }),
+            make: Arc::new(|_| Err(crate::reduced::Why::Stale)),
+            at_once: Arc::new(|| (1, None)),
+            alone: Arc::new(|_| false),
+        };
+        let pool = Pool::with_lookup(4, lookup, instant(), deliver).with_edits(hooks);
+        pool.set_near([0].into());
+        pool.push(0, file(0));
+        pool.want(0, 0);
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), 0, "its cell asks again");
+        until_idle(&pool);
     }
 
     /// The edit's pictures come after every thumbnail and every
