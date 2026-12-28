@@ -904,7 +904,8 @@ impl Raster {
         if strokes.iter().any(|s| s.building_flow().is_some()) {
             return self.update_flow(strokes);
         }
-        if self.flow_map.is_some() {
+        let cleared = self.flow_map.is_some();
+        if cleared {
             self.clear_strokes();
         }
         let n = self.done.len();
@@ -951,7 +952,7 @@ impl Raster {
             self.version += 1;
         }
         let n = self.done.len();
-        let mut changed = !continues;
+        let mut changed = !continues || cleared;
         if n > 0 {
             let from = self.done[n - 1].points.len();
             if from < strokes[n - 1].points.len() {
@@ -1433,6 +1434,18 @@ mod tests {
         let mut raster = raster;
         raster.update(&all);
         assert!((raster.flow_at(at[0], at[1], 0.2).unwrap() - 0.2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_last_flow_stroke_taken_back_is_a_change() {
+        let mut stroke = dab([0.5, 0.3], 0.05, 0.5, 1.0, Op::Add);
+        stroke.dab_flow = Some(0.5);
+        let mut r = Raster::of(&[stroke], 0.75);
+        let version = r.version;
+        assert!(r.update(&[]));
+        assert_ne!(r.version, version);
+        assert_eq!(r.at(0.5, 0.3), 0.0);
+        assert!(!r.update(&[]), "nothing more to do");
     }
 
     #[test]
