@@ -70,7 +70,7 @@ impl Track {
 
     /// The track in a GPX document.
     pub fn read(xml: &str) -> Result<Track, Error> {
-        let doc = roxmltree::Document::parse(xml).map_err(|e| Error::Xml(e.to_string()))?;
+        let doc = greycard_core::xml::parse(xml).map_err(|e| Error::Xml(e.to_string()))?;
         let named =
             |n: &roxmltree::Node<'_, '_>, name: &str| n.is_element() && n.tag_name().name() == name;
         let segments: Vec<Vec<Point>> = doc

@@ -204,9 +204,11 @@ impl Cache {
     /// Only the provider is taken from the record. The tile is chosen
     /// for it on this machine as a load chooses it
     /// ([`crate::denoise::tile_on`], `GREYCARD_DENOISE_TILE` included),
-    /// and whether the fp16 file runs is decided as a load decides it
-    /// ([`crate::denoise::core_ml_choice`]), so another card, the fp16
-    /// file come or gone, or fp16 refused keys as the load would.
+    /// whether the fp16 file runs is decided as a load decides it
+    /// ([`crate::denoise::core_ml_choice`]), and the NPU is offered as
+    /// to a load ([`crate::denoise::offered_on`]), so another card, the
+    /// fp16 file or Intel's provider come or gone, or fp16 refused keys
+    /// as the load would. The NPU computes at fp16.
     /// `None` with no record, one of another file of the model's, or
     /// one whose provider is no longer among `providers` (the models
     /// moved to the CPU, say).
@@ -216,26 +218,14 @@ impl Cache {
         model: &Model,
         providers: &[Provider],
     ) -> Option<(Tiling, Runs)> {
-        let line = std::fs::read_to_string(self.runs_path(model)).ok()?;
-        let mut words = line.split_whitespace();
-        if words.next()? != model.files[0].sha256 {
-            return None;
-        }
-        let name = words.next()?;
-        let provider = [
-            Provider::Cuda,
-            Provider::CoreMl,
-            Provider::WebGpu,
-            Provider::Cpu,
-        ]
-        .into_iter()
-        .find(|p| p.name() == name)
-        .filter(|p| providers.contains(p))?;
+        let provider = self.kept_provider(store, model, providers)?;
         let (tile, _) = crate::denoise::tile_on(provider, Tier::of(model));
-        let fp16 = provider == Provider::CoreMl
-            && crate::denoise::core_ml_choice(store, model, providers)
-                .0
-                .is_some();
+        let providers = crate::denoise::offered_on(store, providers);
+        let fp16 = provider == Provider::Npu
+            || (provider == Provider::CoreMl
+                && crate::denoise::core_ml_choice(store, model, &providers)
+                    .0
+                    .is_some());
         Some((
             Tiling {
                 tile,
@@ -243,6 +233,34 @@ impl Cache {
             },
             Runs::new(fp16),
         ))
+    }
+
+    /// The provider `model`'s last load settled on
+    /// ([`Cache::keep_runs`]), while a load would still be offered it:
+    /// `None` as for [`Cache::kept_runs`].
+    pub fn kept_provider(
+        &self,
+        store: &Store,
+        model: &Model,
+        providers: &[Provider],
+    ) -> Option<Provider> {
+        let line = std::fs::read_to_string(self.runs_path(model)).ok()?;
+        let mut words = line.split_whitespace();
+        if words.next()? != model.files[0].sha256 {
+            return None;
+        }
+        let name = words.next()?;
+        let providers = crate::denoise::offered_on(store, providers);
+        [
+            Provider::Cuda,
+            Provider::CoreMl,
+            Provider::Npu,
+            Provider::WebGpu,
+            Provider::Cpu,
+        ]
+        .into_iter()
+        .find(|p| p.name() == name)
+        .filter(|p| providers.contains(p))
     }
 
     /// The answer for `key`, in `prepared`'s units and size, if it is

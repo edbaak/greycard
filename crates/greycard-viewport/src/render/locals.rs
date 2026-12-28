@@ -74,7 +74,8 @@ pub(super) struct LocalGpu {
 /// floor's feather in `b.x`. A depth window is kind 7, its near, far
 /// and their feathers in `a` and the map read as a raster is, from two
 /// layers, its high bytes and then its low ones (`ShapeGpu::depth`).
-/// A Flow brush is kind 8, its paint layer followed by pairs of
+/// The whole frame is kind 8, one everywhere.
+/// A Flow brush is kind 9, its paint layer followed by pairs of
 /// slope and intercept layers, one pair for each affine line.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -135,7 +136,7 @@ impl ShapeGpu {
             && let Some(lines) = r.0.flow_lines()
         {
             return Self {
-                kind: 8,
+                kind: 9,
                 flags: 0,
                 layer,
                 wide: wide as u32,
@@ -215,6 +216,14 @@ impl ShapeGpu {
                 wide: 0,
                 a: [*hue, (width * 0.5).max(0.0), hue_feather.max(0.0), *chroma],
                 b: [chroma_feather.max(0.0), 0.0, 0.0, 0.0],
+            },
+            Shape::FillFrame {} => Self {
+                kind: 8,
+                flags,
+                layer: 0,
+                wide: 0,
+                a: [0.0; 4],
+                b: [0.0; 4],
             },
             // Never uploaded (`Mask::live` leaves it out); nothing if
             // it were. A depth window here has no map yet

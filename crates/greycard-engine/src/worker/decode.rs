@@ -60,7 +60,8 @@ pub(super) fn kept_open(
     (kept.input, kept.metadata)
 }
 
-/// `open`, with a line in the log for what it was and how long it took.
+/// `open` of a file the user asked for, with a line in the log for what
+/// it was and how long it took.
 pub(super) fn timed_open(
     path: &std::path::Path,
 ) -> anyhow::Result<(Input, greycard_core::decode::RawMetadata)> {
@@ -95,12 +96,21 @@ pub(super) fn timed_open(
     result
 }
 
-/// Read a file: a raw with its metadata, or a picture with its own.
+/// Read a file the user asked for: a raw with its metadata, or a picture
+/// with its own.
 pub(super) fn open(
     path: &std::path::Path,
 ) -> anyhow::Result<(Input, greycard_core::decode::RawMetadata)> {
+    open_for(path, Opened::ByHand)
+}
+
+/// [`open`] for who `asked`.
+pub(super) fn open_for(
+    path: &std::path::Path,
+    asked: Opened,
+) -> anyhow::Result<(Input, greycard_core::decode::RawMetadata)> {
     if is_picture_path(path) {
-        let mut picture = decode_picture_path(path)?;
+        let mut picture = decode_picture_path_for(path, asked)?;
         let image = std::mem::replace(&mut picture.image, WorkingImage::new(0, 0));
         let metadata = picture.metadata.clone();
         return Ok((
@@ -169,44 +179,6 @@ pub(super) fn lens_report(db: Option<&greycard_lens::Database>, input: &Input) -
             None => LensReport::NoLensName,
         },
     }
-}
-
-/// The edit's lens corrections for a frame named by its body, its shot, and
-/// whether it is a raw, standing at `orientation` from the sensor.
-fn lens_corrections_of(
-    size: (usize, usize),
-    orientation: greycard_core::raw::Orientation,
-    (make, model, shot, raw): (&str, &str, &Shot, bool),
-    edit: &Edit,
-    db: Option<&greycard_lens::Database>,
-) -> Vec<LensCorrection> {
-    let profile = crate::lens::profile_correction(
-        size,
-        orientation,
-        (make, model, shot, raw),
-        &edit.lens,
-        db,
-    );
-    edit.lens.corrections(profile)
-}
-
-/// The developed picture with the edit's lens corrections, on the
-/// CPU, for a frame named by its body, its shot, and whether it is a
-/// raw, standing at `orientation` from the sensor: the reduced
-/// develop's, which has no `Input`. The picture itself when there is
-/// nothing to do.
-pub fn correct_lens_of(
-    image: WorkingImage,
-    orientation: greycard_core::raw::Orientation,
-    identity: (&str, &str, &Shot, bool),
-    edit: &Edit,
-    db: Option<&greycard_lens::Database>,
-) -> WorkingImage {
-    let mut image = image;
-    for c in lens_corrections_of((image.width, image.height), orientation, identity, edit, db) {
-        image = greycard_core::develop::lens::correct(&image, &c).0;
-    }
-    image
 }
 
 #[cfg(test)]

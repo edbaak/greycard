@@ -109,6 +109,7 @@ fn read_at(path: &str) -> Option<Read> {
         "adjustments[].masking_brush" => read_as::<brush::QuickBrush>,
         "adjustments[].look.white_balance" => read_as::<crate::white::LocalWhite>,
         SHAPE => read_as::<mask::Shape>,
+        "grading.harmony" | "adjustments[].look.grading.harmony" => read_as::<crate::Harmony>,
         "adjustments[].mask.components[].shape.picks[]" => read_as::<mask::Pick>,
         "adjustments[].mask.components[].shape.person" => read_as::<mask::Person>,
         "adjustments[].mask.components[].shape.person.signature" => read_as::<mask::Signature>,
@@ -119,7 +120,7 @@ fn read_at(path: &str) -> Option<Read> {
 /// Every path with a rule of its own: for the test that each is one a
 /// state can have.
 #[cfg(test)]
-pub(crate) const RULED: [&str; 14] = [
+pub(crate) const RULED: [&str; 16] = [
     "adjustments",
     "adjustments[].mask.components",
     "adjustments[].mask.components[].shape.strokes",
@@ -130,6 +131,8 @@ pub(crate) const RULED: [&str; 14] = [
     "geometry.crop",
     "adjustments[].masking_brush",
     "adjustments[].look.white_balance",
+    "grading.harmony",
+    "adjustments[].look.grading.harmony",
     SHAPE,
     "adjustments[].mask.components[].shape.picks[]",
     "adjustments[].mask.components[].shape.person",
@@ -156,10 +159,12 @@ pub(crate) fn written_value(edit: &Edit) -> Value {
 }
 
 /// [`written_value`] as compact text, keys in order ([`canonical`]):
-/// what a state's id is made from.
+/// what a state's id is made from. A Quick Brush's settings are not in
+/// it: they change under a state ([`crate::Line::keep_brush_settings`]),
+/// whose id stands.
 pub(crate) fn written_text(edit: &Edit) -> String {
     let mut out = String::new();
-    canonical(&written_value(edit), &mut out);
+    canonical(&written_value(&edit.with_bare_brushes()), &mut out);
     out
 }
 
@@ -222,6 +227,7 @@ impl Cache {
         let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(made) = slot.as_ref()
             && made.0 == *edit
+            && made.0.same_brush_settings(edit)
         {
             return made.clone();
         }

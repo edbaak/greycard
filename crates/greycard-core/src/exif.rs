@@ -55,7 +55,9 @@ use crate::error::{Error, Result};
 /// What an exported picture says about where it came from and what it is.
 #[derive(Debug, Clone, Copy)]
 pub struct Provenance<'a> {
-    /// The source file's metadata, as rawler read it.
+    /// The source file's metadata, as rawler read it, with the names
+    /// an export says it by: the body's as the camera wrote them
+    /// ([`name_camera`]), and the lens's ([`name_lens`]).
     pub metadata: &'a RawMetadata,
     /// The `Software` tag: what wrote the picture.
     pub software: &'a str,
@@ -1001,10 +1003,19 @@ pub fn with_xmp(picture: Vec<u8>, provenance: &Provenance<'_>) -> Vec<u8> {
 }
 
 /// [`with_xmp`] of the packet `packet` makes, which is handed the most
-/// the container holds (a JPEG's segment) or none.
+/// the container holds (a JPEG's segment) or none. A packet past what
+/// the segment holds is left out, and the log says so: its length would
+/// wrap round in the segment's sixteen bits and damage the file.
 pub fn with_packet(picture: Vec<u8>, packet: impl FnOnce(Option<usize>) -> String) -> Vec<u8> {
     if picture.starts_with(&[0xFF, 0xD8]) {
         let packet = packet(Some(JPEG_PACKET_LIMIT));
+        if packet.len() > JPEG_PACKET_LIMIT {
+            log::warn!(
+                "an XMP packet of {} bytes is left out: a JPEG holds {JPEG_PACKET_LIMIT}",
+                packet.len()
+            );
+            return picture;
+        }
         // Past the SOI, over every APPn segment.
         let mut at = 2;
         while at + 4 <= picture.len()
@@ -1387,12 +1398,7 @@ fn fill<W: Write + Seek>(
     }
     // The user's word over the camera's.
     put_rights(root, provenance.rights);
-    if !metadata.make.trim().is_empty() {
-        root.add_tag(ExifTag::Make, metadata.make.trim());
-    }
-    if !metadata.model.trim().is_empty() {
-        root.add_tag(ExifTag::Model, metadata.model.trim());
-    }
+    put_camera(root, &metadata.make, &metadata.model);
 
     // The picture is written the way up it is shown.
     root.add_tag(ExifTag::Orientation, 1u16);
@@ -1426,6 +1432,15 @@ fn fill<W: Write + Seek>(
         exif.add_tag(ExifTag::FocalLengthIn35mmFormat, focal);
     }
     Ok(())
+}
+
+/// `Make` and `Model`, each where there is one.
+pub(crate) fn put_camera(root: &mut DirectoryWriter, make: &str, model: &str) {
+    for (tag, text) in [(ExifTag::Make, make), (ExifTag::Model, model)] {
+        if !text.trim().is_empty() {
+            root.add_tag(tag, text.trim_end());
+        }
+    }
 }
 
 /// The EXIF tags for the picture's size, which rawler's tag table lacks.
@@ -1607,6 +1622,25 @@ pub fn with_capture_shifted(metadata: &RawMetadata, by: i64) -> RawMetadata {
     out
 }
 
+/// `metadata` naming the body as the camera wrote it (`camera`, the
+/// frame's [`Shot::camera`](crate::raw::Shot::camera)), for an export's
+/// `Make` and `Model`: rawler's metadata has the decoder's tidied
+/// names, by which another program takes an export for another camera's
+/// than the camera's own JPEG. A name the file lacks leaves the tidied
+/// one. For the copy an export is written from only: whatever matches a
+/// body by name reads the tidied names.
+pub fn name_camera(metadata: &mut RawMetadata, camera: Option<&crate::raw::CameraTags>) {
+    let Some(camera) = camera else { return };
+    for (name, own) in [
+        (&mut metadata.make, &camera.make),
+        (&mut metadata.model, &camera.model),
+    ] {
+        if !own.trim().is_empty() {
+            name.clone_from(own);
+        }
+    }
+}
+
 /// A lens as an export names it: who made it, when that is known, and
 /// its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1772,6 +1806,32 @@ mod tests {
     fn text(ifd: &IFD, tag: impl Into<u16>) -> Option<String> {
         ifd.get_entry(tag.into())
             .and_then(|e| e.value.as_string().cloned())
+    }
+
+    /// The body's own names go over the tidied ones, less their padding
+    /// and nothing else; one the file lacks leaves the tidied one, and a
+    /// source with neither is as it was.
+    #[test]
+    fn an_export_s_make_and_model_are_the_camera_s_own() {
+        use crate::raw::CameraTags;
+        let named = |make: &str, model: &str| {
+            let mut m = metadata();
+            name_camera(&mut m, CameraTags::new(make, model).as_ref());
+            let (root, _) = read(&payload(&provenance(&m, None)).unwrap());
+            let text = |tag| text(&root, tag).unwrap();
+            (text(ExifTag::Make), text(ExifTag::Model))
+        };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(
+            named("RICOH IMAGING COMPANY, LTD.  ", "PENTAX KP\0\0"),
+            pair("RICOH IMAGING COMPANY, LTD.", "PENTAX KP")
+        );
+        assert_eq!(
+            named("NIKON CORPORATION", "NIKON ZR"),
+            pair("NIKON CORPORATION", "NIKON ZR")
+        );
+        assert_eq!(named("", "Canon EOS R6m2"), pair("Canon", "Canon EOS R6m2"));
+        assert_eq!(named(" ", "\0"), pair("Canon", "EOS R6m2"));
     }
 
     #[test]
@@ -2293,6 +2353,28 @@ mod tests {
         assert!(!short.contains("<greycard:Edit>") && short.contains("<greycard:Note>"));
         assert!(short.len() <= 800, "{}", short.len());
         assert!(xmp(&provenance(&m, Some(&long)), Some(4000)).contains("<greycard:Edit>"));
+    }
+
+    /// A packet as long as a JPEG's segment holds is written, the
+    /// segment's length at its largest; one a byte longer is left out,
+    /// and the picture comes back as it went in.
+    #[test]
+    fn a_packet_too_long_for_a_jpeg_is_left_out() {
+        use image::codecs::jpeg::JpegEncoder;
+        use image::{ExtendedColorType, ImageEncoder};
+        let mut jpeg = Vec::new();
+        JpegEncoder::new(&mut jpeg)
+            .write_image(&[128; 4 * 3 * 3], 4, 3, ExtendedColorType::Rgb8)
+            .unwrap();
+        let full = with_packet(jpeg.clone(), |_| "x".repeat(JPEG_PACKET_LIMIT));
+        assert_eq!(full.len(), jpeg.len() + 2 + 65_535);
+        let header = full
+            .windows(XMP_HEADER.len())
+            .position(|w| w == XMP_HEADER)
+            .expect("the packet is in");
+        assert_eq!(full[header - 4..header], [0xFF, 0xE1, 0xFF, 0xFF]);
+        let over = with_packet(jpeg.clone(), |_| "x".repeat(JPEG_PACKET_LIMIT + 1));
+        assert!(over == jpeg, "{} bytes, not {}", over.len(), jpeg.len());
     }
 
     /// The packet goes into a JPEG and a PNG the image crate wrote, and

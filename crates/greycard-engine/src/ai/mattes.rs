@@ -180,16 +180,11 @@ impl Ai {
         ))
     }
 
-    /// What the status line says of a Sky or Landscape raster that
-    /// comes back from a cache, in memory or on disk, with nothing in
-    /// it: the gate found none. The raster is the only record a cache
-    /// keeps, and an empty one means exactly that: once a gate passes,
-    /// a share of the frame is labeled the shape (half a percent for a
-    /// sky; a core of a quarter of one for a landscape group), the
-    /// outline is never empty (the labels are its fallback, or are it),
-    /// and so neither is the matte made from it. A raster made just now
-    /// carries the gate's own word (`sky_matte`, `landscape_matte`).
-    /// Nothing for any other shape.
+    /// Status note for an empty learned raster. Sky and Landscape caches
+    /// store only the raster, so an empty raster means the gate found none
+    /// (fresh runs carry the gate's note from `sky_matte` or
+    /// `landscape_matte`). Subject, Background, and settled People parts also
+    /// report empty mattes. Returns `None` for Object and non-learned shapes.
     pub(super) fn empty_note(&self, shape: &Shape, raster: &Raster) -> Option<String> {
         if raster.data().iter().any(|&v| v > 0) {
             return None;
@@ -198,6 +193,14 @@ impl Ai {
             Shape::Sky { .. } => Some(no_sky_note(self.file.as_deref())),
             Shape::Landscape { group } => Some(none_found_note(
                 &group.label().to_lowercase(),
+                self.file.as_deref(),
+            )),
+            Shape::Subject {} => Some(none_found_note("subject", self.file.as_deref())),
+            Shape::Background {} => Some(none_found_note("background", self.file.as_deref())),
+            Shape::Part { phrase, .. } => Some(none_found_note(
+                &greycard_edit::mask::part_of(phrase)
+                    .map_or(phrase.as_str(), |p| p.label)
+                    .to_lowercase(),
                 self.file.as_deref(),
             )),
             _ => None,

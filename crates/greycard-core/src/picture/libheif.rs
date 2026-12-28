@@ -58,6 +58,7 @@ use std::sync::{Mutex, OnceLock};
 use image::{DynamicImage, ImageBuffer, Rgb};
 use rayon::prelude::*;
 
+use super::HeifRead;
 use super::libheif_ffi::{self as ffi, Api, HeifError, Later, Symbols};
 use crate::error::{Error, Result};
 use crate::raw::Orientation;
@@ -726,14 +727,17 @@ impl<'c> Handle<'c> {
     }
 
     /// The image decoded, upright, as interleaved RGB at 8 bits or, for
-    /// a deeper file, 16; its declared size held to the picture cap
-    /// before a sample is asked for.
-    fn decode(&self) -> Result<DynamicImage> {
+    /// a deeper file, 16; its declared size held to the picture cap and
+    /// to the memory one may take before a sample is asked for, as `read`
+    /// asks; `linear` when it is made floats after ([`by_nclx`]).
+    fn decode(&self, read: HeifRead, linear: bool) -> Result<DynamicImage> {
         let (w, h) = self
             .size()
             .ok_or_else(|| Error::Decode("a HEIF that gives no size".into()))?;
         super::within_cap(w, h)?;
         let deep = self.deep();
+        let samples = if deep { 6 } else { 3 };
+        read.judged((w, h), samples * DECODING, samples, linear)?;
         let chroma = if deep {
             ffi::CHROMA_RRGGBB_LE
         } else {
@@ -754,6 +758,11 @@ impl<'c> Handle<'c> {
         image.samples(deep)
     }
 }
+
+/// The most libheif holds until its image is ours, in our samples' own
+/// size: its planes as coded (at full size at the most) and as RGB, and
+/// our copy.
+const DECODING: u64 = 3;
 
 /// A decoded image, released when dropped.
 struct Img<'c> {
@@ -976,6 +985,15 @@ fn primaries_of(code: c_int) -> Option<(rawcolor::RgbSpace, &'static str)> {
     })
 }
 
+/// Whether [`by_nclx`] makes a new picture of the samples, in floats: not
+/// where it knows no such space, nor where that is sRGB.
+fn made_linear(primaries: c_int, transfer: c_int) -> bool {
+    match (primaries_of(primaries), Transfer::of(transfer)) {
+        (Some((_, name)), Some(curve)) => name != SRGB_PRIMARIES || curve != Transfer::Srgb,
+        _ => false,
+    }
+}
+
 /// sRGB's primaries' name, which are BT.709's.
 const SRGB_PRIMARIES: &str = "BT.709";
 
@@ -996,7 +1014,7 @@ fn by_nclx(
         );
         return Ok((samples, None));
     };
-    if space_name == SRGB_PRIMARIES && curve == Transfer::Srgb {
+    if !made_linear(primaries, transfer) {
         return Ok((samples, None));
     }
     let m = super::rows(
@@ -1133,10 +1151,10 @@ pub(super) fn header_path(path: &Path) -> Result<Header> {
 }
 
 /// The primary image of a HEIF held in memory, decoded whole.
-pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
+pub(super) fn decode(bytes: &[u8], read: HeifRead) -> Result<Decoded> {
     let ctx = Ctx::from_bytes(library()?, bytes)?;
     let primary = ctx.primary()?;
-    decoded(header_of(&ctx, &primary), &primary, primary.profile())
+    decoded(header_of(&ctx, &primary), &primary, primary.profile(), read)
 }
 
 /// The file at `path` decoded whole, or with `long_edge` its embedded
@@ -1155,7 +1173,7 @@ pub(super) fn decode_path_at(path: &Path, long_edge: Option<u32>) -> Result<Deco
         };
         // A thumbnail that will not decode is no reason to lose the
         // picture: we say why once, and read the image itself.
-        match decoded(header.clone(), &small, profile) {
+        match decoded(header.clone(), &small, profile, HeifRead::SAMPLES) {
             Ok(thumb) => return Ok(thumb),
             Err(e) => log::warn!(
                 "a HEIF's thumbnail of {} could not be read, so its image is: {e}",
@@ -1163,7 +1181,7 @@ pub(super) fn decode_path_at(path: &Path, long_edge: Option<u32>) -> Result<Deco
             ),
         }
     }
-    decoded(header, &primary, primary.profile())
+    decoded(header, &primary, primary.profile(), HeifRead::SAMPLES)
 }
 
 /// The smallest of the image's thumbnails `edge` or longer on its long
@@ -1181,8 +1199,20 @@ fn thumbnail_for<'c>(primary: &Handle<'c>, size: (u32, u32), edge: u32) -> Optio
         .map(|(_, t)| t)
 }
 
-fn decoded(header: Header, image: &Handle<'_>, profile: Profile) -> Result<Decoded> {
-    let samples = image.decode()?;
+fn decoded(
+    header: Header,
+    image: &Handle<'_>,
+    profile: Profile,
+    read: HeifRead,
+) -> Result<Decoded> {
+    let linear = match profile {
+        Profile::Nclx {
+            primaries,
+            transfer,
+        } => made_linear(primaries, transfer),
+        _ => false,
+    };
+    let samples = image.decode(read, linear)?;
     let (samples, icc, converted_from) = match profile {
         Profile::Icc(icc) => (samples, Some(icc), None),
         Profile::None => (samples, None, None),
@@ -1793,7 +1823,7 @@ mod made_here {
         let bytes = std::fs::read(&path).unwrap();
         assert!(super::super::is_heif(&bytes));
 
-        let heif = decode(&bytes).unwrap();
+        let heif = decode(&bytes, HeifRead::SAMPLES).unwrap();
         assert_eq!(heif.header.orientation, Orientation::Rotate90);
         assert_eq!(heif.header.size, Some((H as u32, W as u32)));
         assert_eq!(heif.icc.as_deref(), Some(icc.as_slice()));
@@ -1860,7 +1890,7 @@ mod made_here {
         if !write(lib, &enc, &make, &path) {
             return;
         }
-        let heif = decode(&std::fs::read(&path).unwrap()).unwrap();
+        let heif = decode(&std::fs::read(&path).unwrap(), HeifRead::SAMPLES).unwrap();
         assert!(matches!(heif.samples, DynamicImage::ImageRgb16(_)));
         assert_eq!(heif.header.orientation, Orientation::Normal);
         assert_eq!(heif.icc, None);
@@ -1913,7 +1943,7 @@ mod made_here {
             };
             assert!(super::super::is_picture_path(&path), "{name}");
             assert!(crate::decode::is_frame_path(&path), "{name}");
-            assert_eq!(super::super::is_hdr_heif_file(&path), !opens, "{name}");
+            assert_eq!(super::super::is_hdr_file(&path), !opens, "{name}");
             let by_bytes = super::super::decode_picture(&bytes);
             let by_path = super::super::decode_picture_path(&path);
             let stance = super::super::stance_path(&path);
@@ -1960,7 +1990,7 @@ mod made_here {
             let want = Orientation::from_exif(code).unwrap();
             let header = header_path(&path).unwrap();
             assert_eq!(header.orientation, want, "{code}");
-            let heif = decode(&std::fs::read(&path).unwrap()).unwrap();
+            let heif = decode(&std::fs::read(&path).unwrap(), HeifRead::SAMPLES).unwrap();
             let (worst, mean) = off(&heif.samples, want);
             assert!(
                 worst < 0.06 && mean < 0.01,
@@ -2121,7 +2151,10 @@ mod made_here {
             let primary = ctx.primary().unwrap();
             let thumbs = primary.thumbnails();
             assert_eq!(thumbs.len(), 1);
-            assert!(thumbs[0].decode().is_err(), "the thumbnail must not decode");
+            assert!(
+                thumbs[0].decode(HeifRead::SAMPLES, false).is_err(),
+                "the thumbnail must not decode"
+            );
         }
         let got = decode_path_at(&path, Some(16)).unwrap();
         assert_eq!(
@@ -2301,7 +2334,7 @@ mod made_here {
         ];
         for (whole, n) in cuts {
             let said = format!("{n} of {}", whole.len());
-            assert!(decode(&whole[..n]).is_err(), "{said}");
+            assert!(decode(&whole[..n], HeifRead::SAMPLES).is_err(), "{said}");
             let cut = path.with_file_name(format!("cut-{n}-of-{}.heic", whole.len()));
             std::fs::write(&cut, &whole[..n]).unwrap();
             assert!(decode_path_at(&cut, None).is_err(), "{said}");
@@ -2313,7 +2346,7 @@ mod made_here {
         let mut huge = bytes.clone();
         huge[at..at + 8]
             .copy_from_slice(&[60000u32.to_be_bytes(), 60000u32.to_be_bytes()].concat());
-        let refused = decode(&huge).err().expect("refused");
+        let refused = decode(&huge, HeifRead::SAMPLES).err().expect("refused");
         assert!(!refused.to_string().is_empty());
         crate::testing::remove_dir_retry(bare_path.parent().unwrap());
         crate::testing::remove_dir_retry(path.parent().unwrap());
@@ -2356,7 +2389,7 @@ mod made_here {
             "transfer in the head: {:?}",
             super::super::heif_colr::transfer(head)
         );
-        let heif = decode(&bytes).unwrap();
+        let heif = decode(&bytes, HeifRead::SAMPLES).unwrap();
         println!(
             "decode {}x{} {:?} in {:?}; turn {:?}; converted {:?}",
             heif.samples.width(),

@@ -1,6 +1,7 @@
 // Top bar across the window above the strips and body. On the left are
 // back and forward buttons for screen history (`panel::visited`), with
-// back aligned above the module strip and each dimmed when unavailable.
+// back aligned above the module strip, or after the window's own
+// buttons on a Mac, and each dimmed when unavailable.
 // On the right, in order, are running jobs (what they are doing in
 // words, then the ring of how far they have got), Export with its menu,
 // a rule, a newer release while there is one, and the Help menu. The
@@ -79,6 +80,7 @@ component JobsButton inherits Rectangle {
         below: true;
         anchor-w: root.width;
         anchor-h: root.height;
+        pointer-y: ta.mouse-y;
     }
 }
 
@@ -173,6 +175,14 @@ export component TopBar inherits Rectangle {
     callback update-open();
     callback update-dismissed();
 
+    /// How far in from the left the Mac's window buttons reach, the bar
+    /// being in the title bar there; 0 where they are not over it.
+    in property <length> title-buttons: 0px;
+    /// Whether the pointer is on the bar with no control under it, and
+    /// a press there.
+    out property <bool> ground-hovered: ground.has-hover;
+    callback ground-pressed();
+
     background: Theme.base;
     accessible-role: groupbox;
     // Top bar landmark for screen readers
@@ -182,11 +192,19 @@ export component TopBar inherits Rectangle {
         height: 1px;
         background: Theme.border;
     }
+    // Under the buttons, which take the pointer from it.
+    ground := TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) { root.ground-pressed(); }
+        }
+    }
     HorizontalLayout {
         alignment: start;
         // The first button sits above the module strip's column, as the
-        // last one at the right sits above the tool strip's.
-        padding-left: (Theme.sidebar-strip - Theme.strip-button) / 2;
+        // last one at the right sits above the tool strip's; or after
+        // the Mac's window buttons, where they are over the bar.
+        padding-left: root.title-buttons > 0px ? root.title-buttons + Theme.space-2
+            : (Theme.sidebar-strip - Theme.strip-button) / 2;
         spacing: Theme.space-1;
         back-button := StripIcon {
             y: (parent.height - self.height) / 2;
@@ -322,11 +340,25 @@ export component TopBar inherits Rectangle {
             drop-shadow-color: #00000080;
             VerticalLayout {
                 padding: Theme.space-3;
-                if root.jobs.length > 0: ScrollPane {
+                // The pane runs to the list's right edge, so its bar lies
+                // in the padding there and not over the rows' buttons.
+                padding-right: 1px;
+                if root.jobs.length > 0: jobs-scroll := ScrollPane {
                     height: min(jobs-rows.preferred-height, 360px);
+                    // The rows' own height, their wrapped lines counted.
+                    content-height: jobs-rows.preferred-height;
+                    content-width: self.visible-width;
+                    band-width: Theme.space-3 - 1px;
+                    bar-track-inset: 1px;
+                    bar-thumb-inset: 1px;
+                    bar-most: Theme.space-3 - 3px;
                     jobs-rows := VerticalLayout {
+                        // Its width said, so that the lines are wrapped,
+                        // and the list's height counted, at it.
+                        width: jobs-list.width - Theme.space-3 - 1px;
+                        padding-right: Theme.space-3 - 1px;
                         spacing: Theme.space-3;
-                        for job in root.jobs: JobLine {
+                        for job in root.jobs: job-line := JobLine {
                             job: job;
                             stopped(id) => { root.job-stopped(id); }
                             dismissed(id) => { root.job-dismissed(id); }

@@ -71,8 +71,10 @@ enum Command {
         /// fetches Microsoft's ONNX Runtime for the CPU, which runs the
         /// models, slower, on a processor greycard's own cannot run on
         /// (one without AVX2) and on Windows on ARM, which greycard
-        /// ships none for
-        #[arg(long, value_name = "TIER|ID|all|onnxruntime")]
+        /// ships none for. `npu` fetches Intel's OpenVINO provider,
+        /// which runs the denoiser on an Intel NPU where that is
+        /// quicker; it comes by itself on Windows where one is found
+        #[arg(long, value_name = "TIER|ID|all|onnxruntime|npu")]
         fetch: Option<String>,
     },
     /// The library: an index of folders' files, their EXIF and their
@@ -233,6 +235,11 @@ fn main() -> std::process::ExitCode {
     greycard_ai::runtime::set_build_label(greycard_version::KEY);
     // So is an export's fingerprint.
     greycard_engine::fingerprint::set_build(greycard_version::KEY);
+    // What a picture may take to open, and the budget on the buffers a
+    // raw's length, from the machine's memory, before any reads.
+    if let Some(ram) = greycard_ai::ram::physical() {
+        greycard_core::decode::set_physical_memory(ram);
+    }
     let code = match run() {
         Ok(code) => code,
         Err(e) => {

@@ -25,7 +25,7 @@
 //! `greycard-ui`'s `collections`, and the Lightroom import writes here
 //! too.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -243,17 +243,31 @@ impl Collection {
     /// its place. Two versions of one picture are two frames.
     pub fn add(&mut self, frames: &[Frame]) -> Added {
         let mut out = Added::default();
+        // A catalog may hold any number of empty collections of one
+        // name: none of them costs a look through the one they join.
+        if frames.is_empty() {
+            return out;
+        }
+        // Where each frame of it is, the first of one the file names
+        // twice: not a scan of the collection a frame added, which for
+        // one of tens of thousands was their square.
+        let mut at: HashMap<(String, Option<String>), usize> =
+            HashMap::with_capacity(self.refs.len() + frames.len());
+        for (i, r) in self.refs.iter().enumerate() {
+            at.entry(r.owned_pair()).or_insert(i);
+        }
         for (hash, path, version) in frames {
             let hint = hint_of(path);
-            let pair = (hash.as_str(), version.as_deref());
-            match self.refs.iter_mut().find(|r| r.pair() == pair) {
-                Some(r) => {
+            match at.entry((hash.clone(), version.clone())) {
+                Entry::Occupied(i) => {
+                    let r = &mut self.refs[*i.get()];
                     if r.hint != hint {
                         r.hint = hint;
                         out.moved += 1;
                     }
                 }
-                None => {
+                Entry::Vacant(new) => {
+                    new.insert(self.refs.len());
                     self.refs.push(Reference {
                         hash: hash.clone(),
                         hint,
@@ -458,15 +472,26 @@ impl Smart {
 /// A hash of a file's contents.
 pub type Stamp = blake3::Hash;
 
+/// The largest collection's or stack's file read: about two million
+/// frames in one.
+const MOST_FILE: u64 = 512 << 20;
+
+/// The bytes of a collection's or a stack's file, a regular one of at
+/// most [`MOST_FILE`]. One refused is an error as a damaged one is, and
+/// left as it is.
+pub(crate) fn bytes_of(path: &Path) -> std::io::Result<Vec<u8>> {
+    greycard_core::fs::read_regular(path, MOST_FILE)
+}
+
 /// The hash of the file at `path`, none when it cannot be read.
 pub fn stamp_of(path: &Path) -> Option<Stamp> {
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = bytes_of(path).ok()?;
     Some(blake3::hash(&bytes))
 }
 
 /// A collection's file read, whatever its shape says.
 pub fn read_collection(path: &Path) -> Result<CollectionFile, String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let bytes = bytes_of(path).map_err(|e| e.to_string())?;
     serde_json::from_slice::<CollectionFile>(&bytes).map_err(|e| e.to_string())
 }
 
@@ -530,7 +555,7 @@ pub fn read_folder(dir: &Path, up_to: u32) -> Folder {
         let Some(file) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let read = || std::fs::read(&path);
+        let read = || bytes_of(&path);
         if let Some(id) = file.strip_suffix(SMART_END) {
             match read()
                 .map_err(|e| e.to_string())
@@ -607,7 +632,7 @@ pub fn read_recent(dir: &Path) -> Vec<String> {
     // The file is ours and small; a damaged one is read no further
     // than this, and no further than the ids wanted.
     const MOST: u64 = 64 * 1024;
-    let Ok(file) = std::fs::File::open(dir.join(RECENT_FILE)) else {
+    let Ok(file) = greycard_core::fs::open_regular(&dir.join(RECENT_FILE)) else {
         return Vec::new();
     };
     let mut bytes = Vec::new();
@@ -660,4 +685,109 @@ pub fn dir_beside(library: &Path) -> PathBuf {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
         .join(DIR)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Frames added are placed and counted as a scan of the collection
+    /// for each places them: one there already moved, one new put at the
+    /// end, one named twice in the file moved at its first place, and
+    /// one added twice in a call added once.
+    #[test]
+    fn frames_added_land_where_a_scan_puts_them() {
+        let scanned = |c: &mut Collection, frames: &[Frame]| {
+            let mut out = Added::default();
+            for (hash, path, version) in frames {
+                let hint = hint_of(path);
+                let pair = (hash.as_str(), version.as_deref());
+                match c.refs.iter_mut().find(|r| r.pair() == pair) {
+                    Some(r) if r.hint != hint => {
+                        r.hint = hint;
+                        out.moved += 1;
+                    }
+                    Some(_) => {}
+                    None => {
+                        c.refs.push(Reference {
+                            hash: hash.clone(),
+                            hint,
+                            version: version.clone(),
+                        });
+                        out.added += 1;
+                    }
+                }
+            }
+            out
+        };
+        let frame = |n: usize| -> Frame {
+            (
+                format!("h{}", n % 23),
+                PathBuf::from(format!("/p/{}.CR3", n % 29)),
+                n.is_multiple_of(3).then(|| format!("v{}", n % 2)),
+            )
+        };
+        let mut ours = Collection::new("Set/Picks");
+        // As a file edited by hand may have it: a frame named twice.
+        ours.refs = [1, 2, 1, 24]
+            .map(|n| {
+                let (hash, path, version) = frame(n);
+                Reference {
+                    hash,
+                    hint: hint_of(&path),
+                    version,
+                }
+            })
+            .to_vec();
+        let mut theirs = ours.clone();
+        for call in 0..4 {
+            let frames: Vec<Frame> = (0..60).map(|i| frame(i * i + 7 * call)).collect();
+            let (a, b) = (ours.add(&frames), scanned(&mut theirs, &frames));
+            assert_eq!((a.added, a.moved), (b.added, b.moved), "call {call}");
+            assert_eq!(ours.refs, theirs.refs, "call {call}");
+        }
+        assert!(ours.refs.len() > 30);
+    }
+
+    /// Adding no frames costs nothing, however large the collection: a
+    /// catalog of very many empty collections of one large one's name
+    /// is joined to it at once.
+    #[test]
+    fn no_frames_added_cost_no_look_through_the_collection() {
+        let mut c = Collection::new("Set/Large");
+        c.refs = (0..50_000)
+            .map(|n| Reference {
+                hash: format!("{n:064}"),
+                hint: format!("p/{n}.CR3"),
+                version: None,
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        for _ in 0..2_000 {
+            assert_eq!(c.add(&[]).added, 0);
+        }
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+        assert_eq!(c.refs.len(), 50_000);
+    }
+
+    /// A pipe in the place of a collection's file, or a file past the size
+    /// one is read to, is refused at once and left where it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_is_no_collection_is_refused() {
+        let dir = crate::index::tests::scratch("refused");
+        let (file, folder) = (file_of(&dir, "a", false), dir.to_path_buf());
+        let (read, whole) = greycard_core::testing::read_of_a_pipe(&file, move || {
+            let read = read_collection(&file_of(&folder, "a", false));
+            (read.is_err(), read_folder(&folder, VERSION))
+        });
+        assert!(read && whole.list.is_empty() && whole.stamps.is_empty());
+        let large = file_of(&dir, "b", true);
+        let made = std::fs::File::create(&large).unwrap();
+        made.set_len(MOST_FILE + 1).unwrap();
+        assert!(stamp_of(&large).is_none());
+        assert!(large.exists() && file.symlink_metadata().is_ok());
+        greycard_core::testing::remove_dir_retry(&dir);
+    }
 }

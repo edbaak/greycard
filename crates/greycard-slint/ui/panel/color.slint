@@ -2,9 +2,10 @@
 // white, the grading wheels and the tint.
 
 import { PopMenu, PopItem } from "../kit/menu.slint";
-import { Theme } from "../theme.slint";
-import { Section, EditSlider, Steps, Toggle, PanelButton, Segmented, CurveEditor, Swatches } from "../controls.slint";
-import { WheelPoint, WheelGuide } from "../structs.slint";
+import { DropdownButton, MenuOption } from "../kit/dropdown.slint";
+import { Theme, LabelColumn } from "../theme.slint";
+import { Section, EditSlider, Steps, Toggle, PanelButton, Segmented, CurveEditor, Swatches, Typing } from "../controls.slint";
+import { WheelPoint, WheelGuide, WheelLink, GradeHarmony } from "../structs.slint";
 
 // The mixer's eight bands, red round to magenta, in words: what a
 // screen reader says for each swatch of the mixer and the black and
@@ -498,9 +499,8 @@ export component BlackWhiteSection inherits Section {
     Segmented {
         // The panel's Tab is the window's: no stop here.
         tab-stop: false;
-        // Spoken by a screen reader: the black and white's row of
-        // color filters
-        name: @tr("Filter");
+        // Spoken by a screen reader: black and white's color filters
+        name: @tr("lens filter" => "Filter");
         options: ["None", "Red", "Orange", "Yellow", "Green", "Blue"];
         // Black & white: the color filters, None for no filter
         labels: [@tr("None"), @tr("Red"), @tr("Orange"), @tr("Yellow"), @tr("Green"), @tr("Blue")];
@@ -610,6 +610,36 @@ component WheelGuideLines inherits Rectangle {
     }
 }
 
+// The tick at a linked wheel's rim, at its hue (`WheelLink`, worked out
+// in `panel::color::wheel_link`), which shows the hue where the marker
+// sits near the center and says little of it. In the marker's inks, a
+// white stroke over a wider dark one, and under the guide and the
+// marker. Takes no pointer and moves nothing.
+component WheelTick inherits Rectangle {
+    in property <WheelLink> link;
+    in property <bool> enabled: true;
+    property <float> w: self.width / 1px;
+    property <length> ink: max(2px, self.width / 45);
+    property <length> rim: max(2phx, round(self.width / 64 / 1phx) * 1phx);
+    // Slint fits a path to its box less the stroke, so each box is
+    // wider by its own: both strokes then lie on the same line.
+    for part in [0, 1]: Path {
+        x: -self.stroke-width / 2;
+        y: -self.stroke-width / 2;
+        width: root.width + self.stroke-width;
+        height: root.height + self.stroke-width;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: root.w;
+        viewbox-height: root.w;
+        stroke: part == 0 ? #141414 : root.enabled ? #ffffff : #ffffff66;
+        stroke-width: part == 0 ? root.ink + 2 * root.rim : root.ink;
+        stroke-line-cap: round;
+        MoveTo { x: root.link.x0 * root.w; y: root.link.y0 * root.w; }
+        LineTo { x: root.link.x1 * root.w; y: root.link.y1 * root.w; }
+    }
+}
+
 // The marker dot on a hue circle: a vector circle drawn at native
 // display resolution over the wheel backdrop and its guide lines,
 // centered on `(marker.x, marker.y)` in normalized 0..1 coordinates
@@ -665,6 +695,7 @@ component GradeWheel inherits Rectangle {
     in property <bool> chosen;
     in property <bool> in-hand;
     in property <WheelGuide> guide;
+    in property <WheelLink> link;
     // The press and every move, with Shift and Ctrl (⌘ on a Mac) as
     // they stand then.
     callback pressed(float, float, bool, bool);
@@ -706,6 +737,14 @@ component GradeWheel inherits Rectangle {
         released => { root.released(); }
         double-clicked(x, y) => { root.double-clicked(x, y); }
     }
+    if root.link.linked: WheelTick {
+        x: 4px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: self.width;
+        link: root.link;
+        enabled: root.enabled;
+    }
     WheelGuideLines {
         x: 4px;
         y: 4px;
@@ -735,6 +774,8 @@ export component GradingSection inherits Section {
     in-out property <float> grade-balance;
     in property <[image]> grade-images;
     in property <[WheelPoint]> grade-markers;
+    in property <GradeHarmony> grade-harmony;
+    in property <[WheelLink]> grade-links;
     in-out property <float> grade-small-px;
     in-out property <float> grade-big-px;
     callback wheel-resized();
@@ -752,7 +793,33 @@ export component GradingSection inherits Section {
     callback grade-chose(int);
     callback grade-changed();
     callback grade-reset();
+    callback grade-rule(string);
+    callback grade-swap();
     callback view-changed();
+    property <[string]> names: [@tr("Shadows"), @tr("Midtones"), @tr("Highlights")];
+    // Color grading: the rules that link the wheels' hues
+    property <[MenuOption]> rules: [
+        // Color grading, Harmony: all three wheels at one hue
+        { key: "monochromatic", label: @tr("Monochromatic") },
+        // Color grading, Harmony: hues beside each other
+        { key: "analogous", label: @tr("Analogous") },
+        // Color grading, Harmony: two opposite hues
+        { key: "complementary", label: @tr("Complementary") },
+        // Color grading, Harmony: a hue and the two beside its opposite
+        { key: "split_complementary", label: @tr("Split complementary") },
+        // Color grading, Harmony: three hues evenly apart
+        { key: "triad", label: @tr("Triad") },
+    ];
+    // Color grading, Harmony: no rule, each wheel its own
+    property <string> no-rule: @tr("Off");
+    pure function rule-words(rule: string) -> string {
+        return rule == "monochromatic" ? root.rules[0].label
+            : rule == "analogous" ? root.rules[1].label
+            : rule == "complementary" ? root.rules[2].label
+            : rule == "split_complementary" ? root.rules[3].label
+            : rule == "triad" ? root.rules[4].label
+            : root.no-rule;
+    }
 
     title: @tr("COLOR GRADING");
     owner: root.target-name;
@@ -774,8 +841,13 @@ export component GradingSection inherits Section {
         chosen: root.grade-range == root.grade-big;
         in-hand: root.wheel-hand == root.grade-big;
         guide: root.wheel-hand == root.grade-big ? root.wheel-guide : { kind: 0 };
+        link: root.grade-links[root.grade-big];
         // Spoken by a screen reader: the color grading wheel shown large
-        accessible-label: @tr("Enlarged wheel");
+        accessible-label: !self.link.linked ? @tr("Enlarged wheel")
+            // The enlarged grading wheel, the one its harmony is set from
+            : self.link.anchor ? @tr("Enlarged wheel, linked, the anchor")
+            // The enlarged grading wheel; {} is its hue from the anchor, as +150°
+            : @tr("Enlarged wheel, linked at {}", self.link.offset);
         pressed(x, y, shift, control) => { root.grade-press(root.grade-big, x, y, shift, control); }
         moved(x, y, shift, control) => { root.grade-move(root.grade-big, x, y, shift, control); }
         keyed(shift, control) => { root.grade-keys(root.grade-big, shift, control); }
@@ -790,9 +862,14 @@ export component GradingSection inherits Section {
     }
     HorizontalLayout {
         spacing: Theme.space-2;
-        for name[i] in [@tr("Shadows"), @tr("Midtones"), @tr("Highlights")]: VerticalLayout {
+        for name[i] in root.names: VerticalLayout {
+            property <WheelLink> link: root.grade-links[i];
             width: (parent.width - 2 * Theme.space-2) / 3;
-            alignment: end;
+            // The enlarged wheel's place in the row, so its name stays
+            // on the others' line.
+            if root.grade-big == i && i < root.grade-images.length: Rectangle {
+                height: self.width;
+            }
             if root.grade-big != i && i < root.grade-images.length: grade-wheel := GradeWheel {
                 // Its key, for automation: the range, 0 the shadows.
                 accessible-id: i;
@@ -802,8 +879,13 @@ export component GradingSection inherits Section {
                 chosen: root.grade-range == i;
                 in-hand: root.wheel-hand == i;
                 guide: root.wheel-hand == i ? root.wheel-guide : { kind: 0 };
+                link: link;
                 // Spoken by a screen reader: the color grading wheel for {}
-                accessible-label: @tr("{} wheel", name);
+                accessible-label: !link.linked ? @tr("{} wheel", name)
+                    // The grading wheel for {}, the one its harmony is set from
+                    : link.anchor ? @tr("{} wheel, linked, the anchor", name)
+                    // The grading wheel for {0}; {1} is its hue from the anchor, as +150°
+                    : @tr("{0} wheel, linked at {1}", name, link.offset);
                 pressed(x, y, shift, control) => { root.grade-press(i, x, y, shift, control); }
                 moved(x, y, shift, control) => { root.grade-move(i, x, y, shift, control); }
                 keyed(shift, control) => { root.grade-keys(i, shift, control); }
@@ -816,8 +898,13 @@ export component GradingSection inherits Section {
                     }
                 }
             }
+            // The name and, under it, the wheel's place in the harmony:
+            // the line is kept clear without one, so the row's height
+            // holds as a rule comes and goes. A name on two lines
+            // makes the whole row taller, linked or not.
             wheel-name := Rectangle {
-                height: 2 * Theme.font-xs + 8px;
+                vertical-stretch: 1;
+                min-height: 2 * Theme.font-xs + 8px;
                 border-radius: Theme.radius-sm;
                 background: name-area.has-hover ? Theme.hover : transparent;
                 accessible-role: button;
@@ -828,39 +915,97 @@ export component GradingSection inherits Section {
                 name-area := TouchArea {
                     mouse-cursor: MouseCursor.pointer;
                     function choose() {
+                        // A number being typed is the last wheel's.
+                        Typing.close-all();
                         root.grade-big = root.grade-big == i ? -1 : i;
                         root.grade-chose(i);
                     }
                     clicked => { self.choose(); }
                 }
-                HorizontalLayout {
-                    width: parent.width;
-                    alignment: center;
-                    spacing: Theme.space-1;
-                    Text {
-                        text: name;
+                VerticalLayout {
+                    alignment: start;
+                    padding-top: 1px;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: Theme.space-1;
+                        Text {
+                            text: name;
+                            color: root.grade-range == i ? Theme.accent-text : Theme.text-secondary;
+                            font-size: Theme.font-xs;
+                            font-weight: root.grade-range == i ? Theme.weight-medium : Theme.weight-regular;
+                            min-width: 0px;
+                            wrap: word-wrap;
+                            overflow: elide;
+                            max-lines: 2;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        Image {
+                            source: @image-url("../icons/maximize.svg");
+                            colorize: root.grade-big == i ? Theme.accent-text : Theme.text-muted;
+                            width: 10px;
+                            height: 10px;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                    offset-line := Text {
+                        accessible-id: i;
+                        height: Theme.font-xs + 4px;
+                        text: !link.linked ? ""
+                            // Color grading: under the wheel its harmony is set from
+                            : link.anchor ? @tr("Anchor")
+                            : link.offset;
                         color: root.grade-range == i ? Theme.accent-text : Theme.text-secondary;
                         font-size: Theme.font-xs;
-                        font-weight: root.grade-range == i ? Theme.weight-medium : Theme.weight-regular;
-                        min-width: 0px;
-                        wrap: word-wrap;
-                        overflow: elide;
-                        max-lines: 2;
                         horizontal-alignment: center;
                         vertical-alignment: center;
-                    }
-                    Image {
-                        source: @image-url("../icons/maximize.svg");
-                        colorize: root.grade-big == i ? Theme.accent-text : Theme.text-muted;
-                        width: 10px;
-                        height: 10px;
-                        y: (parent.height - self.height) / 2;
+                        overflow: elide;
                     }
                 }
             }
         }
     }
     Rectangle { height: Theme.space-1; }
+    // The rule that links the wheels' hues, set from the chosen wheel,
+    // and the button that swaps the two wheels beside it, there only
+    // where they can stand two ways round. As tall as a slider's row.
+    HorizontalLayout {
+        padding-top: 2px;
+        padding-bottom: 2px;
+        spacing: Theme.space-1;
+        harmony-words := Text {
+            accessible-role: none;
+            width: LabelColumn.width - Theme.space-1;
+            // Color grading: the menu of rules that link the wheels' hues
+            text: @tr("Harmony");
+            color: root.grading-enabled ? Theme.text : Theme.text-muted;
+            font-size: Theme.font-sm;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        harmony-menu := DropdownButton {
+            width: parent.width - LabelColumn.width - (root.grade-harmony.swaps ? self.height + Theme.space-1 : 0px);
+            accessible-name: harmony-words.text;
+            accessible-value: self.text;
+            enabled: root.grading-enabled;
+            text: root.rule-words(root.grade-harmony.rule);
+            current: root.grade-harmony.rule;
+            first: [{ key: "off", label: root.no-rule }];
+            options: root.rules;
+            selected(rule) => { root.grade-rule(rule); }
+        }
+        if root.grade-harmony.swaps: swap-button := PanelButton {
+            width: self.height;
+            height: harmony-menu.height;
+            enabled: root.grading-enabled;
+            icon: @image-url("../icons/arrow-left-right.svg");
+            // Beside Harmony; {} is the wheel to link in place of the linked one
+            words: root.grade-harmony.free >= 0 ? @tr("Pair {} instead", root.names[root.grade-harmony.free])
+                // Beside Harmony; {0} and {1} are two wheels that trade hues
+                : @tr("Swap {0} and {1}", root.names[root.grade-harmony.first], root.names[root.grade-harmony.second]);
+            clicked => { root.grade-swap(); }
+        }
+    }
     hue-slider := EditSlider {
         label: @tr("Hue");
         enabled: root.grading-enabled;

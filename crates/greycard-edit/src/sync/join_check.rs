@@ -30,8 +30,9 @@ use crate::{Line, Sidecar};
 ///   in the join, but a copy's first state or its current one; each
 ///   copy's current state still in the join, unless the other has seen
 ///   that copy's last revision; and the tombstones take nothing else: the
-///   join with them and without has the same snapshots, first state,
-///   and current edit on every line.
+///   join with them and without has the same snapshots and current edit
+///   on every line, and begins at the same state, or with them at one of
+///   the copies' own first states, the newer copy's held either way.
 ///
 /// [`Line::cleared`]: crate::Line::cleared
 pub fn check(a: &Sidecar, b: &Sidecar) {
@@ -201,10 +202,12 @@ fn currents_kept(why: &str, input: &str, s: &Sidecar, other: &Sidecar, j: &Sidec
 }
 
 /// The join of `a` and `b` with every tombstone of Clear history and
-/// without: the same snapshots, first state, and current edit on every
-/// line, the tombstones taking only history. Where the tombstones are
-/// all that tells two copies apart, which is the newer is theirs to
-/// say, and the two joins are not compared.
+/// without: the same snapshots and current edit on every line, and the
+/// same first state, or with them one of the copies' own first states,
+/// the newer copy's held either way; the tombstones taking only
+/// history. Where the tombstones are all that tells two copies apart,
+/// which is the newer is theirs to say, and the two joins are not
+/// compared.
 fn tombstones_take_only_history(a: &Sidecar, b: &Sidecar, ab: &Sidecar) {
     let bare = |s: &Sidecar| {
         let mut s = s.clone();
@@ -221,6 +224,16 @@ fn tombstones_take_only_history(a: &Sidecar, b: &Sidecar, ab: &Sidecar) {
         return;
     }
     let (ab, bare_ab) = (written(ab), written(&join(&bare_a, &bare_b)));
+    let (newer, older) = match super::newer_of(a, b) {
+        super::Side::Local => (filled(a), filled(b)),
+        super::Side::Other => (filled(b), filled(a)),
+    };
+    fn ids(l: &Line) -> impl Iterator<Item = Option<&str>> {
+        l.history.iter().map(|s| s.id()).chain([l.current_id()])
+    }
+    fn first(l: &Line) -> Option<&str> {
+        ids(l).next().flatten()
+    }
     for line in ab.lines() {
         let Some(other) = bare_ab.lines().find(|l| l.line_id == line.line_id) else {
             continue;
@@ -230,9 +243,27 @@ fn tombstones_take_only_history(a: &Sidecar, b: &Sidecar, ab: &Sidecar) {
             "a tombstone took a snapshot on the line {}",
             line.line_id
         );
+        // Tombstones or none, the join begins at one state, or, where
+        // the two differ, at the first state of one of the copies: a
+        // state brought back may stand ahead of it without the
+        // tombstones, and a compressed copy's line is taken as the
+        // newer with them. The newer copy's first is held either way.
+        // (A line nobody developed has no id to be found by, and no
+        // state to be first.)
+        let firsts: Vec<Option<&str>> = [&newer, &older]
+            .into_iter()
+            .flat_map(|s| s.lines())
+            .filter(|l| !l.line_id.is_empty() && l.line_id == line.line_id)
+            .map(first)
+            .collect();
         assert!(
-            line.history.first().and_then(|s| s.id()) == other.history.first().and_then(|s| s.id()),
+            first(line) == first(other) || firsts.is_empty() || firsts.contains(&first(line)),
             "a tombstone took the first state on the line {}",
+            line.line_id
+        );
+        assert!(
+            firsts.first().is_none_or(|f| ids(line).any(|i| i == *f)),
+            "a tombstone took the newer copy's first state from the line {}",
             line.line_id
         );
         assert!(
@@ -671,5 +702,57 @@ mod tests {
             assert_eq!(j.meta.caption, "", "b's clear, made after a's");
             assert_eq!(j.meta.title, "Dusk");
         }
+    }
+
+    /// The seed the fuzzer's find came down to: two copies of one line,
+    /// the first state of one standing later in the other's history and
+    /// hung off a state Clear history took out.
+    const FIRST_LATER: &str = include_str!(
+        "../../../../fuzz/corpus/join_json/found-first-state-of-one-later-on-the-other"
+    );
+
+    /// The join of `a` and `b` from either side: what a join must hold,
+    /// s1 gone, and both copies' first states and `a`'s current edit
+    /// held.
+    fn only_the_cleared_state_goes(a: &str, b: &str) {
+        let (a, b) = (read(a), read(b));
+        check(&a, &b);
+        for j in [super::join(&a, &b), super::join(&b, &a)] {
+            let ids = super::super::state_ids(&j.line);
+            for (id, held) in [("s0", true), ("s1", false), ("s2", true)] {
+                assert_eq!(ids.iter().any(|i| i == id), held, "{id} in {ids:?}");
+            }
+            assert_eq!(j.line.current(), a.line.current());
+            assert_eq!(j.line.cleared.keys().collect::<Vec<_>>(), ["s1"]);
+        }
+    }
+
+    /// Without the tombstone the join brings the cleared state back
+    /// ahead of the newer copy's first; with it the state stays gone. A
+    /// file no build writes: a first state has no parent, so nothing
+    /// is brought back ahead of one.
+    #[test]
+    fn a_cleared_state_brought_back_ahead_of_the_first_is_no_first_state() {
+        let (a, b) = FIRST_LATER.split_once('\0').expect("two copies");
+        only_the_cleared_state_goes(a, b);
+    }
+
+    /// One edit on both, and the copy with one state saved last: the
+    /// join takes the other copy's line as the newer, as it does a
+    /// compressed copy's, and begins at its first state. This pair is
+    /// made by hand, but builds write files that join so: the Compress
+    /// history tests make one, a look renamed before the compress.
+    #[test]
+    fn a_line_taken_as_the_newer_begins_the_join_at_its_own_first() {
+        let (a, b) = FIRST_LATER.split_once('\0').expect("two copies");
+        let same = a.replace("\"exposure\":3", "\"exposure\":2");
+        assert_ne!(same, a);
+        // Saved last, the other copy never saved.
+        let saved = same.replacen(
+            '{',
+            r#"{"revisions":["11111111111111111111111111111111 100"],"#,
+            1,
+        );
+        only_the_cleared_state_goes(&saved, b);
     }
 }

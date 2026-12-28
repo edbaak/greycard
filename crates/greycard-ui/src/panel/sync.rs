@@ -159,8 +159,8 @@ fn crop_for(st: &State, preset: &Preset, c: usize, edit: Option<&Edit>) -> Prese
     fitted
 }
 
-/// [`preset_for_curve`] with the raw's As shot given, read before on the
-/// pool ([`read_whites`]): an offset onto a raw is the light it names
+/// [`preset_for_curve`] with the raw's As shot given, read before
+/// ([`read_whites`]): an offset onto a raw is the light it names
 /// there ([`crate::preset_fit::white_fitted`]), and left out without
 /// one; a kelvin light does not go onto a picture.
 fn preset_for_target(st: &State, preset: &Preset, c: usize, shot: Option<TempTint>) -> Preset {
@@ -575,9 +575,8 @@ fn lay_shifted_over_targets(
         }
     }
     // The as-shot light of every target at As shot that a shift turns
-    // custom, read from the raws on the pool before the lay, as the
-    // sidecars were above: a read is tens of milliseconds a raw and
-    // more for a DNG, too long a batch's worth for the window's thread.
+    // custom, read from the raws before the lay, a few at once
+    // ([`read_whites`]) and from the pieces of each its light is in.
     // So is a raw target's own light that a picture's offset lands at.
     let shift = shift.filter(|s| !s.is_none());
     let offset = offset_reads_targets(preset);
@@ -1277,43 +1276,56 @@ fn profile_choice(preset: &Preset, target: &Edit) -> greycard_edit::camera::Came
     }
 }
 
-/// The light cell `c`'s camera recorded ([`shot_at`]); `None` for a
-/// cell with no file.
+/// The light cell `c`'s camera recorded
+/// ([`crate::preset_fit::as_shot_at`]), read at once: this is the
+/// window's thread, for one frame. `None` for a cell with no file.
 pub(crate) fn frame_shot(
     st: &State,
     c: usize,
     camera: &greycard_edit::camera::Camera,
 ) -> Option<TempTint> {
-    shot_at(st.path_at(c)?, camera)
+    let path = st.path_at(c)?;
+    greycard_core::decode::foreground(|| crate::preset_fit::as_shot_at(path, camera))
 }
 
-/// The light the raw at `path` recorded, as the develop reads it
-/// through `camera`'s profile (a DCP's, or the raw's own): the kelvin
-/// and Duv its As shot means. Read from the raw without a sample;
-/// `None` for a picture, or a raw that will not say.
-fn shot_at(path: &Path, camera: &greycard_edit::camera::Camera) -> Option<TempTint> {
-    crate::preset_fit::as_shot_at(path, camera)
-}
+/// The most targets' lights read at once.
+const WHITES_AT_ONCE: usize = 4;
 
-/// [`shot_at`] for each of `wanted` (a cell, its raw, the profile to
-/// read it through), on the pool, by cell.
+/// The as-shot light of each of `wanted` (a cell, its raw, the profile to
+/// read it through), by cell. On threads of their own, a few at once, and
+/// not the pool's, whose workers never wait at the reads' memory limit.
 fn read_whites(
     wanted: &[(usize, PathBuf, greycard_edit::camera::Camera)],
 ) -> HashMap<usize, Option<TempTint>> {
-    use rayon::prelude::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let started = std::time::Instant::now();
-    let read: Vec<Option<TempTint>> = wanted
-        .par_iter()
-        .map(|(_, path, camera)| shot_at(path, camera))
-        .collect();
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(WHITES_AT_ONCE)
+        .min(wanted.len());
+    let next = AtomicUsize::new(0);
+    let read = || {
+        let mut read = Vec::new();
+        while let Some((c, path, camera)) = wanted.get(next.fetch_add(1, Ordering::Relaxed)) {
+            read.push((*c, crate::preset_fit::as_shot_at(path, camera)));
+        }
+        read
+    };
+    let whites = std::thread::scope(|s| {
+        let running: Vec<_> = (0..threads).map(|_| s.spawn(read)).collect();
+        running
+            .into_iter()
+            .flat_map(|t| t.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
+            .collect()
+    });
     if !wanted.is_empty() {
         tracing::debug!(
-            "{} as-shot whites read on the pool in {:.1} ms",
+            "{} as-shot whites read in {:.1} ms",
             wanted.len(),
             started.elapsed().as_secs_f64() * 1e3
         );
     }
-    wanted.iter().map(|(c, ..)| *c).zip(read).collect()
+    whites
 }
 
 /// Frame `from`'s edit as a sync reads it: the panel's when it is the

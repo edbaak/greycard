@@ -293,6 +293,9 @@ pub fn thumbnail(path: &std::path::Path, size: u32) -> anyhow::Result<(u32, u32,
             .ok()
             .flatten();
         let to_srgb = greycard_core::picture::ToSrgb::of_profile(icc.as_deref())?;
+        decoder.beside(crate::decode_gate::picture_copies(
+            &decoder, &to_srgb, false,
+        ))?;
         // Decoded whole: in the background, at the memory gate.
         let _room = crate::decode_gate::enter(
             || crate::decode_gate::picture_cost_of(&decoder, &to_srgb),
@@ -322,7 +325,7 @@ pub fn thumbnail(path: &std::path::Path, size: u32) -> anyhow::Result<(u32, u32,
         "a develop for want of a camera picture",
         &|| false,
     )?;
-    let frame = greycard_core::decode::decode_path_unmapped(path)?;
+    let frame = greycard_core::decode::decode_path_in_turn(path)?;
     thumbnail_of_raw(&frame, size as u32)
 }
 
@@ -423,14 +426,14 @@ fn picture_thumbnail(
     orientation: greycard_core::raw::Orientation,
     size: usize,
 ) -> (u32, u32, Vec<u8>) {
-    use greycard_core::picture::{is_float, is_sixteen};
+    use greycard_core::picture::{float_rgb, is_float, is_sixteen};
     let float = is_float(decoded);
     if to_srgb.is_srgb() && !float {
         return thumbnail_of_preview(&decoded.to_rgb8(), orientation, size);
     }
     let (w, h) = (decoded.width() as usize, decoded.height() as usize);
     let mut small = if float {
-        box_down(decoded.to_rgb32f().as_raw(), w, h, size, 1.0)
+        box_down(float_rgb(decoded).as_raw(), w, h, size, 1.0)
     } else if is_sixteen(decoded) {
         box_down(decoded.to_rgb16().as_raw(), w, h, size, 65535.0)
     } else {

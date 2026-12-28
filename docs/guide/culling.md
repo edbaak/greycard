@@ -11,7 +11,7 @@ Every frame can carry:
 
 - **a rating**, 0 to 5 stars
 - **a flag**: pick, reject, or none. A pick shows a flag on the frame's
-  tile and in the loupe, a reject a red X
+  tile and in the Loupe, a reject a red X
 - **a color label**: red, yellow, green, blue or purple
 
 Set them with the keys or from the frame menu. The keys work in the
@@ -118,10 +118,12 @@ export's **Metadata** is **None**.
 Each thumbnail shows its stars and its flag on the line under its
 picture, in the grid and the filmstrip, and you can click them there
 (see [What a thumbnail shows](library.md#what-a-thumbnail-shows)). A
-labeled frame's whole cell is tinted toward its label's color in
-both, so a run of red frames stands out. In the develop view a badge
-with the flag, the stars, and the label also shows over the picture
-for a moment after a key, and stays while the strip is hidden.
+labeled frame's whole cell is tinted toward its label's color in both,
+so a run of red frames stands out. A rating, flag, or label key also
+says its word, such as "3 stars", at the bottom of the window for a few
+seconds, in every view, and so does undoing one. In Develop a badge with
+the flag, the stars, and the label shows over the picture for a moment
+after a key, and stays while the filmstrip is hidden.
 
 A star rating given in the camera shows on the frame and goes into its
 first sidecar. A rating in an XMP beside the raw stands over the
@@ -141,12 +143,17 @@ and **Country**. It lives in Library's right panel (**I**), beside the
 grid and under **VIEW** in the Loupe, and in Develop's
 **Info** tab at the bottom of the right tool strip. Info starts with the
 frame's card: its name, when it was taken (with an asterisk if you
-shifted the time), and the exposure. Click it for the camera, the size,
-and the full time. The same card heads the Loupe's right panel, above
+shifted the time), and the exposure. Click it for the camera, its
+picture style (a Fujifilm's film simulation, say) where greycard reads
+one, the full time, and the size, which the Loupe leaves empty on
+**Camera JPEG**. A Fujifilm raw also lists what was set on top of its
+simulation: the dynamic range, Color, Chrome, Highlight, Shadow, Grain,
+and the white balance shift. Under it come the exposure mode, the
+metering, the compensation where one was set, the white balance, and a
+flash that fired. The same card heads the Loupe's right panel, above
 **VIEW**. In Develop the card is one line, the exposure, and a click
-opens the name and the rest under it. The card stays open or shut as
-you last left it, in all three places and the next time greycard
-starts.
+opens the name and the rest under it. The card stays open or shut as you
+last left it, in all three places and the next time greycard starts.
 
 Type a title and press **Enter** or **Tab**, or click a frame, to keep it;
 **Esc** puts back what was there. In the Keywords field a comma or
@@ -166,6 +173,12 @@ to put it on the rest), and titles that differ show as **Mixed**; a
 title typed there replaces all of them. **Ctrl+Z** takes back a
 keyword or a title like a rating.
 
+Under the fields, **Author** and **Copyright** show the name and the
+notice in the file itself, as set in the camera. They are there to
+read, not to type in, and a frame with neither shows neither. The ones
+you want written into your exports are in
+[Settings](settings.md#metadata).
+
 The caption and the place fields work as the title does. All of them
 are written into the frame's [exports](export.md#metadata) too.
 
@@ -180,8 +193,10 @@ You cull in Library's **Loupe**, one frame large, and in **Compare**,
 two or four side by side. From the grid, double-click a frame or
 press **E** or **Enter** for the Loupe, and
 **C** for Compare. On the camera's JPEG, moving from frame to frame
-is instant: nothing is developed. A frame you have edited shows its
-edit instead, as it does in the grid.
+is instant: nothing is developed, and a frame you have edited shows
+the camera's picture too, though the grid and the filmstrip show its
+edit. To see your edits here, set **Picture** to **Developed**
+([The picture](#the-picture)).
 
 A switch at the end of Library's toolbar chooses between its views,
 **Grid**, **Loupe**, and **Compare**, with **Lightbox** after them.
@@ -216,14 +231,14 @@ you are looking at, **Camera JPEG** or **Developed**; click the other
 to switch. In Compare, **Side by side** under it sets how many frames,
 **2** or **4**, as **V** steps them. greycard remembers the switch.
 
-- **Camera JPEG** shows each frame's own embedded JPEG, as the camera
-  made it.
-- **Developed** shows each frame as greycard develops it, with the
-  same keys: **Move on**, the word over the picture, and Ctrl+Z for
-  your ratings. Use it to check your edits at full size, or for a
-  second pass over a shoot you have edited. In the Loupe each frame
-  takes a moment to develop, as in Develop, and the camera's JPEG
-  stands in until it does.
+- **Camera JPEG** shows the picture the camera made: the JPEG beside the
+  raw when it is at least as large as the preview inside the raw, and
+  that preview otherwise.
+- **Developed** shows each frame as greycard develops it, with the same
+  keys, **Move on**, and Ctrl+Z for your ratings. Use it to check your
+  edits at full size, or for a second pass over a shoot you have edited.
+  In the Loupe each frame takes a moment to develop, as in Develop, and
+  the camera's JPEG stands in until it does.
 
 The scopes at the top of the panel read whichever picture is on
 screen, so they stay in place as you switch
@@ -232,9 +247,17 @@ screen, so they stay in place as you switch
 In Compare on **Developed**, each frame is drawn from the picture
 greycard keeps of its edit, made in the background as the grid's
 are; the camera's JPEG stands in until it is. A frame with no edit
-shows the camera's JPEG, as its thumbnail does. At 1:1 every frame is
-drawn from the camera's JPEG: the developed picture is only the size
-of the view.
+is developed as Develop would open it, and the camera's JPEG stands
+in until that picture is made. With the thumbnail cache off
+(**Keep up to** at 0 in Settings) there is nowhere to keep that
+picture, and the frame stays on the camera's JPEG. A frame shows
+"Developing" in its corner while its picture is being made. When no
+develop is coming, it names the camera picture shown (such as "Camera
+preview"): when the cache is off, its drive is offline, a model its
+edit needs is not downloaded, or the edit could not be rendered (which
+also puts a warning triangle by its name). Zoomed in past its fit, a
+frame is drawn from the camera's full JPEG: the developed picture is
+only the size of the view.
 
 ### In the Loupe and Compare
 
@@ -246,13 +269,23 @@ greycard has indexed the folder.
 - **← →** move between frames. A mouse's back and forward side
   buttons do the same, wherever the pointer is, when
   [Mouse side buttons](settings.md#mouse-side-buttons) is set to
-  **Previous or next frame**.
+  **Previous or next frame**. With **Alt** (Option on a Mac) held,
+  they do it whatever that is set to, and so does the wheel over the
+  picture, a frame a click: up for the previous, down for the next.
+  Add **Shift** to add each frame to the selection. **Alt** does the
+  same in Develop.
 - **Space** zooms to 1:1 to check focus, and back. On a CR3, CR2,
   NEF, ARW, RAF, RW2, ORF, or ORI raw it
   zooms where the camera focused, when the file says where; **Z**
-  does the same at 3:1. At 1:1 in Compare, and in the Loupe on
-  **Camera JPEG**, you see the camera's full JPEG, versions of one
-  frame excepted.
+  does the same at 3:1. In Compare the point is the open frame's, and
+  the other frames go to the same place on their own. A frame zoomed
+  in past its fit in Compare, and the Loupe on **Camera JPEG**, show
+  the camera's full JPEG. On **Developed** a Compare frame names that
+  picture in its corner while it does, and shows its developed picture
+  again at its fit. When you [compare versions](#comparing-versions),
+  only the chosen frame shows the full JPEG, since the versions share
+  it. The other frames drawn from their edits keep them and say "Edit
+  preview".
 - On the camera's JPEG the zoom stays as you move between frames, and
   a frame of another size opens centered; **Developed** opens each
   frame at fit or fill, whichever you chose last. With **Settings > Interface > Keep the zoom between
@@ -270,7 +303,10 @@ greycard has indexed the folder.
   the Loupe. With other frames chosen, they go beside it in the order
   of the grid, as many as four tiles hold. With none, the frame after
   it does. **V** in Compare steps between two and four frames. Click
-  a frame in Compare to choose it.
+  a frame in Compare to choose it. Click the chosen frame's picture
+  to zoom in where you clicked, to the zoom a click goes to in the
+  Loupe, and click again to go back to the fit. The other frames
+  follow, or stay where they are with **Shift** held.
 - In Compare, **C**, or the pin beside **Side by side** in the
   **VIEW** panel, unpins the frame and pins it again
   ([Pinning one frame](#pinning-one-frame)).
@@ -291,9 +327,11 @@ greycard has indexed the folder.
 - **Enter** or **D** goes to Develop on the frame you are on. **Esc**
   goes back to the grid.
 
-A word over the picture confirms each key, such as the new rating.
-When the key makes the frame fall outside the filter, the word says
-so too ("No stars; hidden by the filter").
+A word at the bottom of the window confirms each key, such as the new
+rating. When the key makes the frame fall outside the filter, a longer
+message says so and why, such as "IMG_0001 rated 0 and hidden by the
+filter (1 star or more); Clear the filter to see it". The **×** on
+either puts it away sooner.
 
 ### Pinning one frame
 
@@ -312,15 +350,17 @@ Then:
   it.
 - **\\** opens the pinned frame, or the one beside it, without
   moving either.
-- Hold **Shift** while you zoom or pan to move the open frame alone.
+- Hold **Shift** while you zoom or pan to move the open frame alone,
+  with **Space** and **Z** too.
   Let go and the frames move together again, each from where it was.
   A fit brings them all back to the same view.
 
 The open frame is the one marked as chosen, so ratings, flags,
 labels, and **Move on** are its own. To rate the pinned frame, click
 it: it stays where it is, and the next arrow goes back to the frames
-beside it. **Space** and **Z** zoom all of them to the same spot, and
-the status line names the pinned frame.
+beside it. A right-click opens the frame menu for the frame under the
+pointer, pinned or not. **Space** and **Z** zoom all of them to the same
+spot.
 
 **C** or the pin again unpins the frame, and Compare goes back to
 frames next to each other. So do going back to one frame, leaving the
@@ -335,21 +375,36 @@ on the original and its versions alone, side by side, each tile its
 own edit: two up for one version, three up for two, four up for three
 or more. With more than three versions, the first three are shown and
 the status line says how many were left out. Each tile's name reads
-like "IMG_0001 (Warm)", and the status line names the chosen version.
+like "IMG_0001 (Warm)".
 
 Press **Delete** on a version's tile to delete that version, after a
 confirmation; the view closes up on the rest. To keep a version as
 the frame's own edit, use **Swap with the original** on it. An arrow
 or a click past the file's cells ends the comparison.
 
-The status line says what you are looking at: "the camera JPEG",
-"a small camera preview" when the camera stored only a small one,
-"the camera's JPEG beside the raw" for a
-[raw and its JPEG](library.md#a-raw-and-its-camera-jpeg), or "the
-edit" for an edited frame.
-For a frame on a drive that is offline or on the network, culling
-shows "the local preview" greycard keeps of it, so you can cull frames
-that aren't reachable right now, or are slow to read.
+### Which picture is on screen
+
+In the Loupe on **Camera JPEG**, and on each Compare frame that shows a
+camera's picture or is zoomed in on its edit beside one that does, a
+label in the corner says which picture it is:
+
+- **Camera preview**: the JPEG inside the raw. **Small camera preview**
+  when the camera stored only a small one, which can look soft at 1:1.
+- **JPEG beside the raw**: the camera's own file, for a [raw and its
+  JPEG](library.md#a-raw-and-its-camera-jpeg). **Small JPEG beside the
+  raw** when it is a small one.
+- **Local preview**: the copy greycard keeps of a frame on a drive that
+  is offline or on the network, so you can cull frames that aren't
+  reachable right now, or are slow to read.
+- **Edit preview**: the picture greycard keeps of the frame's edit,
+  2048 pixels on its long edge, on a frame zoomed in while you
+  [compare versions](#comparing-versions) and another frame is chosen. It is softer at 1:1 than the frame is
+  in Develop.
+- **Decoding...**: the picture is still being read.
+
+A file that is not a raw has no label when it is shown from disk, since
+the file is the picture. The status line shows only when there is a message,
+such as why a frame has no picture.
 
 ### Move on
 
@@ -380,14 +435,14 @@ as the filter leaves it and in the grid's
 **Pick** chip, then **L**).
 
 Library's toolbar stays over it, as over the grid, the Loupe, and
-Compare: the filter at its left, and at its right the frame you are
-on (or it and how many others are selected), how many frames there
-are, the **Tile size** slider, and the view switch with **Lightbox**
-lit. Click **Grid**, **Loupe**, or **Compare** there to leave the
-lightbox for that view.
+Compare: the filter at its left, and at its right the **Rejects** menu,
+**Sort**, the **Tile size** slider, and the view switch with
+**Lightbox** lit. Click **Grid**, **Loupe**, or **Compare** there to
+leave the lightbox for that view.
 
 The [export queue](export.md#the-export-queue)'s lightbox keeps a bar of its own over
-the frames. Move the mouse and it comes up; leave the mouse still and
+the frames, with the frame you are on, how many frames there are, and
+**Tile size**. Move the mouse and it comes up; leave the mouse still and
 it fades after two seconds.
 
 In the lightbox:
@@ -401,16 +456,16 @@ In the lightbox:
 - The arrow keys, **Home**, and **End** move through the frames. A ring
   marks the frame you are on, and a thinner one the rest of the
   selection.
-- **Return**, or a double-click, opens the frame in the loupe.
+- **Return**, or a double-click, opens the frame in the Loupe.
   **Return**, **Esc**, or **L** there bring you back to the lightbox
   where you were.
 - The rating, flag, and label keys work as everywhere.
 - **Ctrl+Shift+S** syncs the frame you are on onto the rest of the
   selection: choose the frame that is right, Ctrl+click the ones that
-  stand out, and sync. The frame menu has the same as **Sync settings
-  of** *frame* **onto 3 other frames...**.
+  stand out, and sync. The frame menu has the same as **Sync 3 frames
+  to** *frame*...
 - In a collection in its hand order, a drag still reorders it.
-- **Tab** shows or hides the left pane.
+- **Tab** shows or hides the left panel.
 - **Esc**, **G**, or **L** leave for the grid, as do **Grid** in the
   view switch and **Close lightbox** on the frame menu. With several frames
   selected, the first **Esc** goes back to one.
@@ -439,7 +494,7 @@ top, until you open it.
   follow the top, marked "2/5" and so on, on a band of their own in
   the grid and the filmstrip. The top frame keeps the button, which
   reads "1/5". Click it or press **S** again to close the stack. In
-  culling and the loupe **S** is the soft proof, so open a stack
+  the Loupe and Compare **S** is the soft proof, so open a stack
   there by its badge on the filmstrip.
 - **Stack bursts** on the frame menu finds the bursts in the folders
   you are looking at, frames taken up to two seconds apart that look
@@ -483,9 +538,9 @@ Rejecting a frame only flags it. To get rejects out of the way, move
 them into a `rejects` folder inside their shoot's folder. Nothing is
 deleted.
 
-The actions are on the **Rejects** menu in Library's toolbar, over the
-grid, the Loupe, and Compare. The button shows the count, such as "12
-rejects", or just "Rejects" when there are none.
+The actions are on the **Rejects** menu, an icon in Library's toolbar,
+over the grid, the Loupe, and Compare. Rest the pointer on it for the
+count, such as "12 rejects", or just "Rejects" when there are none.
 
 ### Move rejects
 
@@ -512,7 +567,7 @@ Open the `rejects` folder, select the frames you want back, and use
 is on the frame menu and the **Rejects** menu, whenever part of the selection is in a `rejects`
 folder. The frames go back into the folder above with their sidecars,
 and their reject flag is taken off so the next Move rejects won't send
-them out again. There is no sheet: nothing is written over.
+them out again. It does not ask first: nothing is written over.
 
 ### Delete rejects folder
 
@@ -524,12 +579,12 @@ What it covers depends on the view:
 
 - **One folder:** that folder's `rejects` folder.
 - **All roots, or a root or folder with With subfolders on:** every
-  `rejects` folder that view lists frames in. The sheet says how many
+  `rejects` folder that view lists frames in. The menu says how many
   frames and folders, such as "Delete 30 frames from 3 rejects
   folders?".
 
 Frames on an archive are left out unless you are viewing that archive
-itself, and the sheet says how many it left alone. Delete those from
+itself, and the menu says how many it left alone. Delete those from
 the archive's own view.
 
 ### Remove rejects from an archive
@@ -546,7 +601,7 @@ or deletes them. It works on one folder at a time. See
 the Loupe or Develop, deletes the selected frames from
 disk. On a Mac, the key marked delete (⌫) does the same.
 
-Both deletes ask first. The sheet names how many frames and sidecars,
+Both deletes ask first. The menu names how many frames and sidecars,
 and from which folder. If you have an archive, it also says whether
 the frames have a copy there.
 
@@ -566,9 +621,9 @@ and keep the frame, see
 If the trash refuses a frame, the delete stops there. The frames
 before it are in the trash; that frame and the ones after it stay
 where they were, and the status line says which files went. The next
-time, the sheet also offers **Delete permanently**, which can't be
+time, the menu also offers **Delete permanently**, which can't be
 undone. Enter never presses that one. Where there is no trash at all,
-the sheet says "No trash here: this is permanent."
+the menu says "No trash here: this is permanent."
 
 ## Back and forward
 
@@ -588,4 +643,5 @@ the same frames again.
 A mouse's back and forward side buttons do the same, in every module
 and view. To have them move between frames in the Loupe and Compare
 instead, set [Mouse side buttons](settings.md#mouse-side-buttons) to
-**Previous or next frame**.
+**Previous or next frame**, or hold **Alt** as you press them.
+**Alt** makes them move between frames in Develop too.

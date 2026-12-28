@@ -781,7 +781,9 @@ pub struct RawFrame {
     pub model: String,
     /// The other names the same body is sold under (an EOS 850D is
     /// also an EOS Rebel T8i and an EOS Kiss X10i), as the decoder's
-    /// table of cameras gives them; empty for a body with one name.
+    /// table of cameras gives them, and its own as the EXIF spells it
+    /// where that is another name (a DC-G9 II is a DC-G9M2 there);
+    /// empty for a body with one name.
     pub other_names: Vec<String>,
     /// Full sensor dimensions of `samples`.
     pub width: usize,
@@ -914,11 +916,38 @@ impl DngTags {
     }
 }
 
+/// A file's `Make` and `Model` as the camera wrote them ("NIKON
+/// CORPORATION", "NIKON Z 8"), less the padding after them. Either is
+/// empty where the file has none.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CameraTags {
+    pub make: String,
+    pub model: String,
+}
+
+impl CameraTags {
+    /// The two tags less the spaces and NULs that pad them, nothing
+    /// else of them changed; none when both are blank.
+    pub fn new(make: &str, model: &str) -> Option<CameraTags> {
+        let unpadded = |s: &str| s.trim_end_matches([' ', '\0']).to_string();
+        let tags = CameraTags {
+            make: unpadded(make),
+            model: unpadded(model),
+        };
+        (tags != CameraTags::default()).then_some(tags)
+    }
+}
+
 /// What the file says about the taking: the lens, and what the camera
 /// and the lens were set to. Every field is optional, since every one
 /// is a tag a camera may leave out.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Shot {
+    /// The body as the file's own `Make` and `Model` spell it, for the
+    /// files we write; none for a picture, whose `make` and `model`
+    /// are the file's already. Everything that matches a body by name
+    /// reads the frame's tidied ones ([`RawFrame::make`]).
+    pub camera: Option<CameraTags>,
     pub lens_make: Option<String>,
     /// The lens's name as the camera wrote it (`LensModel`), or as the
     /// decoder's own lens table names it when the tag is missing.
@@ -971,6 +1000,35 @@ pub struct ShotSummary {
     pub camera: String,
     /// "50 mm · f/1.2 · 1/250 s · ISO 400".
     pub exposure: String,
+}
+
+/// How the camera was set to take the frame, beyond the exposure: the
+/// compensation, and the EXIF tags' own numbers for a display to put in
+/// words.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Taking {
+    /// The exposure compensation, in stops.
+    pub bias: Option<f64>,
+    /// `ExposureProgram`: 1 manual, 2 program, 3 aperture priority,
+    /// 4 shutter priority, 5 creative, 6 action, 7 portrait,
+    /// 8 landscape.
+    pub program: Option<u16>,
+    /// `MeteringMode`: 1 average, 2 center-weighted, 3 spot,
+    /// 4 multi-spot, 5 pattern, 6 partial.
+    pub metering: Option<u16>,
+    /// `Flash`: its lowest bit says the flash fired.
+    pub flash: Option<u16>,
+    /// `WhiteBalance`: 0 auto, 1 set by hand.
+    pub white_balance: Option<u16>,
+    /// `LightSource`: the light a white balance was set for.
+    pub light_source: Option<u16>,
+}
+
+impl Taking {
+    /// Whether the flash fired; `None` where the file does not say.
+    pub fn flash_fired(&self) -> Option<bool> {
+        self.flash.map(|f| f & 1 != 0)
+    }
 }
 
 /// The pixels a photosite of a frame whose valid area is `area` (width,
@@ -1061,6 +1119,16 @@ pub fn camera_name(make: &str, model: &str) -> String {
     }
 }
 
+/// A camera's name folded to its letters and digits, lowercase: how a
+/// camera profile's camera is compared with a frame's. "Z 5" and "Z5"
+/// are one name so, "EOS R6" and "EOS R6 Mark II" are not.
+pub fn folded_name(name: &str) -> String {
+    name.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
 /// A focal length: "50 mm".
 pub fn focal_text(mm: f32) -> String {
     format!("{} mm", number(mm))
@@ -1087,6 +1155,12 @@ pub fn aperture_text(f_number: f32) -> String {
         .copied()
         .find(|&f| (f - f_number).abs() <= 0.03 * f_number);
     format!("f/{}", number(marked.unwrap_or(f_number)))
+}
+
+/// An exposure compensation as the camera shows it, in tenths: "+0.3
+/// EV", "-1.0 EV". None for one that rounds to zero, or is no number.
+pub fn bias_text(stops: f64) -> Option<String> {
+    (stops.is_finite() && stops.abs() >= 0.05).then(|| format!("{stops:+.1} EV"))
 }
 
 /// A shutter speed: "1/250 s" under a second, "30 s" at or over one.
@@ -1373,6 +1447,7 @@ mod tests {
     #[test]
     fn a_summary_is_the_camera_then_the_triangle() {
         let shot = Shot {
+            camera: None,
             lens_model: Some("RF50mm F1.2 L USM".into()),
             lens_make: Some("Canon".into()),
             focal_length: Some(50.0),
@@ -1392,6 +1467,15 @@ mod tests {
             s.exposure,
             "50 mm \u{b7} f/1.2 \u{b7} 1/250 s \u{b7} ISO 400"
         );
+    }
+
+    #[test]
+    fn a_compensation_is_said_in_tenths_and_not_at_zero() {
+        assert_eq!(bias_text(-67.0 / 100.0).as_deref(), Some("-0.7 EV"));
+        assert_eq!(bias_text(1.0 / 3.0).as_deref(), Some("+0.3 EV"));
+        assert_eq!(bias_text(-1.0).as_deref(), Some("-1.0 EV"));
+        assert_eq!(bias_text(0.0), None);
+        assert_eq!(bias_text(f64::NAN), None);
     }
 
     #[test]

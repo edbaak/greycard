@@ -114,6 +114,9 @@ pub(crate) fn open_loaded(
     // Another folder's files, and the pictures kept are keyed by the
     // last one's numbering.
     drop_placeholder(&mut st, app);
+    // A list that opens on no frame has nothing to clear these later.
+    crate::panel::cull::clear_placeholder_words(app);
+    app.set_edit_unmade(false);
     st.culling.hold = None;
     st.culling.prefetch.want(Vec::new());
     // The frame the list is left on, for the history's back and forward.
@@ -136,8 +139,10 @@ pub(crate) fn open_loaded(
         ids.push(h.id);
     }
     // An edit not saved is in memory only: the disk's copy just read
-    // would put the older edit back.
-    let carried = crate::sidecars::carried(&st);
+    // would put the older edit back. So is one made while a move holds
+    // its frame, the later of the two when a frame has both.
+    let mut carried = crate::sidecars::carried(&st);
+    carried.extend(crate::panel::move_frames::edits_waiting(&st));
     st.sidecars = sidecars;
     st.from_row = from_row;
     let ids = ids_known.then_some(ids);
@@ -441,6 +446,19 @@ pub(crate) fn open_row(st: &mut State, app: &App, worker: &Worker, row: i32, ext
     open_frame(st, app, worker, i);
 }
 
+/// Info's lines on how the frame was shot, emptied as another frame
+/// is chosen: the last one's are not this one's.
+fn clear_shot(app: &App) {
+    app.set_shot_camera("".into());
+    app.set_shot_style("".into());
+    app.set_shot_settings("".into());
+    app.set_shot_taking("".into());
+    app.set_shot_exposure("".into());
+    app.set_shot_size("".into());
+    app.set_shot_time("".into());
+    app.set_shot_when("".into());
+}
+
 /// Frame `i` picked while its sidecar stands in from its row: it is
 /// the current frame from now, the panel shows the default edit that
 /// stands in, read-only, the status says the sidecar is being read,
@@ -450,11 +468,14 @@ pub(crate) fn open_row(st: &mut State, app: &App, worker: &Worker, row: i32, ext
 /// behind this one, and reach the frame once it is open; nothing
 /// reaches the frame that was current before the pick.
 fn pick_pending(st: &mut State, app: &App, i: usize, row: i32) {
+    app.set_edit_unmade(false);
     // A look previewed from the list was the last frame's.
     crate::panel::look_preview::end(st, app);
     // The zoom kept between frames: the view left, noted before the
     // frame changes.
     crate::panel::viewport::leaving(st, app, i);
+    // A repair's stroke or a drag under the pointer ends with its frame.
+    crate::panel::retouch::drags_dropped(st, app);
     // Leaving the frame before: its panel saved, as an open saves it,
     // unless it was itself a pick whose panel was never its own.
     if st.culling.cull.is_none()
@@ -494,6 +515,14 @@ fn pick_pending(st: &mut State, app: &App, i: usize, row: i32) {
     }
     app.set_selected(row);
     show_file_name(st, app, Some(&path));
+    clear_shot(app);
+    if st.culling.cull.is_some() {
+        // Culling has its lines from the index, so a step never
+        // blinks them.
+        crate::panel::cull::show_shot(st, app);
+        crate::panel::cull::show_style(st, app);
+        crate::panel::time_shift::show_shot_time(st, app);
+    }
     app.set_busy(true);
     let line = tr!("reading {}'s sidecar...", file_name(&path));
     app.set_status(line.as_str().into());
@@ -546,6 +575,7 @@ fn pick_pending(st: &mut State, app: &App, i: usize, row: i32) {
 /// The open proper of frame `i`, its sidecar in memory (or its root
 /// offline): the develop on the worker, or in culling its JPEG.
 pub(crate) fn open_frame(st: &mut State, app: &App, worker: &Worker, i: usize) {
+    app.set_edit_unmade(false);
     let row = row_of(st, i).map_or(-1, |r| r as i32);
     crate::panel::merge::left(app);
     // A slider held as the frame changes was the last frame's.
@@ -553,6 +583,8 @@ pub(crate) fn open_frame(st: &mut State, app: &App, worker: &Worker, i: usize) {
     // So was a turn by a drag outside the crop: the next move must
     // not set the last frame's angle on this one.
     crate::panel::crop::turn_dropped(st, app);
+    // And a repair's stroke, or a repair or a shape being dragged.
+    crate::panel::retouch::drags_dropped(st, app);
     // A look previewed from the list was the last frame's.
     crate::panel::look_preview::end(st, app);
     // So was a history row's.
@@ -664,6 +696,9 @@ pub(crate) fn open_frame(st: &mut State, app: &App, worker: &Worker, i: usize) {
         st.develop.generation += 1;
         app.set_selected(row);
         show_file_name(st, app, Some(&file));
+        // Nothing opens to say how it was shot: the index has its time.
+        clear_shot(app);
+        crate::panel::time_shift::show_shot_time(st, app);
         app.set_busy(false);
         show_history(st, app);
         crate::rows::say_offline_for(
@@ -794,12 +829,8 @@ pub(crate) fn open_frame(st: &mut State, app: &App, worker: &Worker, i: usize) {
     st.views.selected_at = Some(std::time::Instant::now());
     app.set_selected(row);
     show_file_name(st, app, Some(&file));
-    // The last file's shot is not this one's; the open says
-    // what this one was.
-    app.set_shot_camera("".into());
-    app.set_shot_exposure("".into());
-    app.set_shot_size("".into());
-    app.set_shot_time("".into());
+    // The open says what this one was.
+    clear_shot(app);
     // A frame standing in under an unreadable sidecar keeps its
     // warning on the status line, and its panel the stand-in's, so
     // nothing the panel does is recorded for it.

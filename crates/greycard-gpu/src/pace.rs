@@ -50,6 +50,75 @@ pub(crate) fn rate_of(took: Duration, queued: f64) -> f64 {
     took.as_secs_f64() / queued.max(1.0)
 }
 
+/// How long a run's submissions are let run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Budget {
+    /// One submission, where the run is split.
+    pub piece: Duration,
+    /// A run expected to take no longer than this in all is not split:
+    /// zero for one always split at [`Budget::piece`].
+    pub whole: Duration,
+}
+
+impl Budget {
+    /// A run the window waits for ([`crate::SUBMIT_BUDGET`]).
+    pub const DEFAULT: Self = Self {
+        piece: crate::SUBMIT_BUDGET,
+        whole: Duration::ZERO,
+    };
+    /// A run nobody waits on ([`crate::BACKGROUND_BUDGET`]).
+    pub const BACKGROUND: Self = Self {
+        piece: crate::BACKGROUND_BUDGET,
+        whole: Duration::ZERO,
+    };
+    /// A run made while its slider is held: the window draws the handle
+    /// beside it, so its submissions are the background's; but where
+    /// the device makes the whole of it in two frames, splitting it
+    /// only holds back the picture the hand is waiting for.
+    pub const HELD: Self = Self {
+        piece: crate::BACKGROUND_BUDGET,
+        whole: Duration::from_millis(33),
+    };
+
+    /// One submission's, for a run `expected` to take so many seconds
+    /// (none: not known).
+    pub(crate) fn submission(self, expected: Option<f64>) -> Duration {
+        if expected.is_some_and(|s| s <= self.whole.as_secs_f64()) {
+            self.whole.max(self.piece)
+        } else {
+            self.piece
+        }
+    }
+}
+
+impl From<Duration> for Budget {
+    fn from(piece: Duration) -> Self {
+        Self {
+            piece,
+            whole: Duration::ZERO,
+        }
+    }
+}
+
+/// The rate to go on at after a submission showed `measured`, from
+/// `known`. Its time holds whatever else ran on the queue ahead of it,
+/// the window's frames among it, so it is never faster than the work's
+/// own, and may be many times slower. Under a `short` budget those
+/// frames are as long as the submissions, and a rate that took them for
+/// the work's would cut the next submission shorter, to wait behind
+/// another: the fastest seen is kept. Under the default's they are
+/// little of it, and a device that slows is followed.
+pub(crate) fn rate_after(short: bool, known: Option<f64>, measured: f64) -> f64 {
+    known
+        .filter(|_| short)
+        .map_or(measured, |k| k.min(measured))
+}
+
+/// Whether `budget` is a short one, for a run the window draws beside.
+pub(crate) fn is_short(budget: Duration) -> bool {
+    budget < crate::SUBMIT_BUDGET
+}
+
 /// The share of the budget a kernel's first submission is sized to
 /// when its rate is seeded ([`Seed`]) rather than measured: it runs
 /// past the budget only if the kernel's work costs over this many
@@ -95,7 +164,11 @@ fn seeded(seed: f64, budget: Duration) -> (f64, f64) {
 /// its work and took `took`, `scale` times what the rates said: with
 /// none `known` (a probe or a seed, each alone), its own; else scaled,
 /// where its share was at least half its cap, its last the most units
-/// it has had timed.
+/// it has had timed. Under a short budget its rate is kept: a
+/// submission's time may be mostly the window's, and what one says of
+/// several kernels together would lower them all where it ran fast and
+/// raise none where it ran slow. The run as a whole mends them
+/// ([`mended`]).
 fn learned(
     known: Option<(f64, f64)>,
     took: Duration,
@@ -108,11 +181,24 @@ fn learned(
         Some((rate, last)) => {
             let cap = cap_of(Some(rate), Some(last), 0.0, budget);
             if 2.0 * units >= cap {
+                let scale = if is_short(budget) { 1.0 } else { scale };
                 (rate * scale, units.max(last))
             } else {
                 (rate, last)
             }
         }
+    }
+}
+
+/// What a run under a short budget scales its kernels' rates by, whose
+/// submissions took `spent` seconds where the rates said `foretold`:
+/// down where it was quicker, whatever the window drew beside it; never
+/// up, since the window may be the reason.
+fn mended(spent: f64, foretold: f64) -> f64 {
+    if foretold > 0.0 {
+        (spent / foretold).min(1.0)
+    } else {
+        1.0
     }
 }
 
@@ -133,6 +219,9 @@ pub(crate) struct Learned {
     /// Per kernel: seconds a unit, and the units of the submission
     /// that said so.
     rates: Mutex<Vec<Option<(f64, f64)>>>,
+    /// The last run's work, in seconds at its kernels' rates, a pixel
+    /// of its picture: what the next is expected to take.
+    work: Mutex<Option<f64>>,
     /// Workgroup rows a band where not zero, each band a submission of
     /// its own: for the tests.
     forced: AtomicU32,
@@ -160,6 +249,10 @@ pub(crate) struct Paced<'a> {
     label: &'static str,
     learned: &'a Learned,
     budget: Duration,
+    /// The picture's pixels, where the run's work is kept for the next
+    /// ([`Paced::within`]), and its units of each kernel so far.
+    pixels: Option<f64>,
+    worked: Vec<f64>,
     rates: Vec<Option<(f64, f64)>>,
     forced: u32,
     uniforms: Uniforms,
@@ -167,6 +260,10 @@ pub(crate) struct Paced<'a> {
     queued: Vec<f64>,
     /// The kernels whose rate is the [`Seed`]'s, until timed.
     seeded: Vec<bool>,
+    /// Of the submissions timed of kernels all timed before: how long
+    /// they took, and how long their rates said, in seconds.
+    spent: f64,
+    foretold: f64,
     run: PacedRun,
 }
 
@@ -191,14 +288,27 @@ impl<'a> Paced<'a> {
             label,
             learned,
             budget: crate::SUBMIT_BUDGET,
+            pixels: None,
+            worked: vec![0.0; kernels],
             rates,
             forced: learned.forced.load(Ordering::Relaxed),
             uniforms: Uniforms::new(&ctx.device, label, slots.max(1)),
             encoder: ctx.encoder(label),
             queued: vec![0.0; kernels],
             seeded: vec![false; kernels],
+            spent: 0.0,
+            foretold: 0.0,
             run: PacedRun::default(),
         }
+    }
+
+    /// The run held to `budget`, on a picture of `pixels`: expected to
+    /// take what the op's last run did, a pixel.
+    pub(crate) fn within(mut self, budget: Budget, pixels: f64) -> Self {
+        let work = *self.learned.work.lock().unwrap_or_else(|e| e.into_inner());
+        self.budget = budget.submission(work.map(|w| w * pixels));
+        self.pixels = Some(pixels);
+        self
     }
 
     /// The open submission's encoder, for a copy or a clear.
@@ -328,6 +438,7 @@ impl<'a> Paced<'a> {
             };
             record(&mut self.encoder, &self.uniforms, first, count);
             self.queued[kernel] += f64::from(count) * per_row;
+            self.worked[kernel] += f64::from(count) * per_row;
             first += count;
             if alone {
                 self.flush()?;
@@ -353,8 +464,8 @@ impl<'a> Paced<'a> {
         }
         let started = Instant::now();
         let encoder = std::mem::replace(&mut self.encoder, self.ctx.encoder(self.label));
-        self.ctx.queue.submit(Some(encoder.finish()));
-        self.ctx.wait()?;
+        let sent = self.ctx.queue.submit(Some(encoder.finish()));
+        self.ctx.wait_for(sent)?;
         let took = started.elapsed();
         self.uniforms.rewind();
         self.run.submits += 1;
@@ -367,6 +478,12 @@ impl<'a> Paced<'a> {
             } else {
                 1.0
             };
+            let timed = (self.queued.iter().zip(&self.rates).zip(&self.seeded))
+                .all(|((&units, rate), &seeded)| units == 0.0 || (rate.is_some() && !seeded));
+            if timed {
+                self.spent += took.as_secs_f64();
+                self.foretold += predicted;
+            }
             for (k, &units) in self.queued.iter().enumerate() {
                 if units == 0.0 {
                     continue;
@@ -374,7 +491,10 @@ impl<'a> Paced<'a> {
                 let seeded = std::mem::take(&mut self.seeded[k]);
                 let known = self.rates[k].filter(|_| !seeded);
                 self.rates[k] = Some(learned(known, took, units, scale, self.budget));
+                // A short budget's time may be mostly the window's, and
+                // the seed only ever slows.
                 if units >= SEED_FROM
+                    && !is_short(self.budget)
                     && let Some((rate, _)) = self.rates[k]
                 {
                     self.ctx.pace_seed.saw(rate);
@@ -393,6 +513,22 @@ impl<'a> Paced<'a> {
         let encoder = std::mem::replace(&mut self.encoder, self.ctx.encoder(self.label));
         let done = self.ctx.queue.submit(Some(encoder.finish()));
         if self.forced == 0 {
+            if is_short(self.budget) {
+                let scale = mended(self.spent, self.foretold);
+                for (rate, _) in (self.rates.iter_mut().zip(&self.worked))
+                    .filter(|&(_, &units)| units > 0.0)
+                    .filter_map(|(rate, _)| rate.as_mut())
+                {
+                    *rate *= scale;
+                }
+            }
+            if let Some(pixels) = self.pixels {
+                let work: Option<f64> = (self.worked.iter().zip(&self.rates))
+                    .filter(|&(&units, _)| units > 0.0)
+                    .map(|(&units, rate)| rate.map(|(rate, _)| units * rate / pixels))
+                    .sum();
+                *self.learned.work.lock().unwrap_or_else(|e| e.into_inner()) = work;
+            }
             *self.learned.rates.lock().unwrap_or_else(|e| e.into_inner()) =
                 std::mem::take(&mut self.rates);
         }
@@ -412,7 +548,9 @@ impl<'a> Paced<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SEED_SHARE, cap_for, cap_of, learned, rate_of, seeded};
+    use super::{
+        Budget, SEED_SHARE, cap_for, cap_of, learned, mended, rate_after, rate_of, seeded,
+    };
     use std::time::Duration;
 
     /// An untimed kernel with no seed is a probe (its cap the probe's);
@@ -457,6 +595,46 @@ mod tests {
             (probe.0 - 2e-9).abs() < 1e-18 && probe.1 == 1e6,
             "{probe:?}"
         );
+    }
+
+    /// A held slider's run is whole where it is expected to take two
+    /// frames at most, and in short submissions where it is longer or
+    /// not known; the others' submissions are what they are told.
+    #[test]
+    fn a_held_run_is_split_only_past_two_frames() {
+        let held = Budget::HELD;
+        assert_eq!(held.submission(None), crate::BACKGROUND_BUDGET);
+        assert_eq!(held.submission(Some(0.2)), crate::BACKGROUND_BUDGET);
+        assert_eq!(held.submission(Some(0.02)), held.whole);
+        assert!(super::is_short(held.whole));
+        for budget in [Budget::DEFAULT, Budget::BACKGROUND] {
+            assert_eq!(budget.submission(Some(0.001)), budget.piece);
+        }
+    }
+
+    /// Under a short budget a submission that waited behind the window's
+    /// frames slows no rate, however many do; a run that was quicker
+    /// than its rates said quickens them. Under the default a submission
+    /// moves its rate both ways.
+    #[test]
+    fn a_short_submission_s_wait_slows_no_rate() {
+        let short = Duration::from_millis(8);
+        let known = (1e-8, 4e5);
+        let mut now = known;
+        for _ in 0..10 {
+            now = learned(Some(now), Duration::from_millis(68), 8e5, 8.5, short);
+        }
+        assert_eq!(now, (1e-8, 8e5));
+        assert_eq!(mended(0.5, 0.1), 1.0);
+        assert_eq!(mended(0.05, 0.1), 0.5);
+        assert_eq!(mended(0.0, 0.0), 1.0);
+        assert_eq!(rate_after(true, Some(1e-8), 8e-8), 1e-8);
+        assert_eq!(rate_after(true, Some(1e-8), 5e-9), 5e-9);
+        assert_eq!(rate_after(false, Some(1e-8), 8e-8), 8e-8);
+        assert_eq!(rate_after(true, None, 8e-8), 8e-8);
+        let b = Duration::from_millis(250);
+        let slower = learned(Some((1e-8, 2e7)), Duration::from_millis(400), 2e7, 2.0, b);
+        assert_eq!(slower.0, 2e-8);
     }
 
     /// The rate of a submission is its time over its units, and the

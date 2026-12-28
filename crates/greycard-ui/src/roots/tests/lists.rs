@@ -553,7 +553,7 @@ fn an_offline_frame_is_culled_from_its_local_preview_and_its_file_is_not_read() 
         st.window.write_sidecars = true;
         st.views.library.roots.add(&a).unwrap();
         st.views.library.roots.add(&b).unwrap();
-        recount(&mut st);
+        recount(&mut st, &app);
     }
     let away = dir.join("b-away");
     greycard_core::testing::rename_retry(&b, &away);
@@ -667,25 +667,10 @@ fn an_offline_frame_is_culled_from_its_local_preview_and_its_file_is_not_read() 
     assert!(!read(&z), "nothing of z's file read");
     assert!(!read(&zz), "nor of zz's");
     assert_eq!(disk_reads_under(&away), 0);
-    // Its words on the status line.
-    let named = [crate::panel::cull::Named {
-        file: zi,
-        size: (300, 200),
-        small: false,
-        own: true,
-        local: crate::cull::Origin::Local,
-        version: None,
-    }];
-    let line = crate::panel::cull::cull_status(
-        state.borrow().culling.cull.as_ref().unwrap(),
-        zi,
-        0.0,
-        true,
-        &named,
-    );
-    assert!(
-        line.starts_with("culling: the local preview, 300 \u{d7} 200, fitted"),
-        "{line}"
+    // Status line is empty at rest. The pill names the picture.
+    assert_eq!(
+        crate::panel::cull::cull_status(state.borrow().culling.cull.as_ref().unwrap(), zi),
+        ""
     );
     // The same view with a's root on a network mount: its frame
     // asks for its local preview and its file, every preview of
@@ -776,7 +761,7 @@ fn all_roots_lists_the_archives_copy_when_the_local_one_is_away() {
         st.views.library.roots.add(&a).unwrap();
         st.views.library.roots.add(&nas).unwrap();
         st.views.library.roots.set_archive(&nas, true);
-        recount(&mut st);
+        recount(&mut st, &app);
     }
     let listed = |state: &Rc<Shared>| {
         let mut files = state.borrow().files.clone();
@@ -858,7 +843,7 @@ fn an_offline_root_is_listed_dimmed_and_its_frames_left_alone() {
         st.window.write_sidecars = true;
         st.views.library.roots.add(&a).unwrap();
         st.views.library.roots.add(&b).unwrap();
-        recount(&mut st);
+        recount(&mut st, &app);
     }
     // b unplugged: the folder gone from the disk.
     let away = dir.join("b-away");

@@ -44,6 +44,29 @@ fn saved_filters_round_trip_and_are_found_by_what_they_ask() {
     crate::testing::remove_dir_retry(&dir);
 }
 
+/// Each editor writes through a file of its own: another's, half
+/// written beside the filters, is left alone, and nothing else is left.
+#[test]
+fn the_filters_are_written_through_a_file_of_this_process_alone() {
+    let dir = crate::testing::scratch_dir("filter-presets-partial");
+    let file = dir.join(FILE);
+    let other = dir.join("filter-presets.json.partial");
+    std::fs::write(&other, "another editor's, half written").unwrap();
+    let mut store = Store::load(Some(file.clone()));
+    store.add("Harbor", kept("harbor", 0));
+    assert_eq!(Store::load(Some(file)).list, store.list);
+    assert_eq!(
+        std::fs::read_to_string(&other).unwrap(),
+        "another editor's, half written"
+    );
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left.len(), 2, "{left:?}");
+    crate::testing::remove_dir_retry(&dir);
+}
+
 /// A file that will not parse is left as it is on loading, and copied
 /// aside, over an older copy, before the first save writes over it;
 /// the saves after that copy nothing again.

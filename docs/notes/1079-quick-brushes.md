@@ -1,8 +1,9 @@
-# Quick Brushes
+# §1079. Quick Brushes (2026-12-26)
 
-Draft for [issue 458](https://github.com/jessolmstead/greycard/issues/458).
-This is a design to prototype and refine through use, not an accepted
-design or a description of a feature already in greycard.
+For [issue 458](https://github.com/jessolmstead/greycard/issues/458).
+The twelve built-in brushes are done, a minus and a plus for each of six
+local sliders; the user's own brushes and saved defaults are the design
+they are the start of.
 
 ## Purpose
 
@@ -132,26 +133,53 @@ The work is proposed in two stages:
 The core behavior should not depend on which activation path invoked it.
 The first stage still needs a discoverable way to choose and manage brushes.
 
-### First prototype
+### The built-in brushes
 
-Test-drive built-in **Midtones**, **Exposure**, **Highlights**, **Shadows**,
-**Saturation**, and **Clarity** brushes, each with a minus and a plus, from
-**+ Quick Brush** before implementing user-defined brushes or their management
-interface. The Midtones brushes start at -2 and +2 EV. Midtones is
-not the same control or scale as Capture One's Brightness. The other starting
-values are Exposure ±1 EV, Highlights and Shadows ±2 EV, Saturation ±50%,
-and Clarity ±50. These settings are provisional. Shortcuts remain unassigned
-while available keys are reviewed.
+**Exposure**, **Highlights**, **Midtones**, **Shadows**, **Saturation**,
+and **Clarity**, each with a minus and a plus, are activated from
+**+ Quick Brush**, ahead of the user's own brushes and the management
+interface. Each sets one local slider and leaves the others alone:
 
-**Testing only:** use disposable image copies and sidecars in a test
-environment. The prototype will not add sidecar backup or migration
-machinery; discard its test sidecars when finished.
+| Brushes | Start |
+|---|---|
+| Exposure (-) / (+) | -1 / +1 EV |
+| Highlights (-) / (+) | -2 / +2 EV |
+| Midtones (-) / (+) | -2 / +2 EV |
+| Shadows (-) / (+) | -2 / +2 EV |
+| Saturation (-) / (+) | -50% / +50% |
+| Clarity (-) / (+) | -50 / +50 |
 
-The prototype should exercise creating and returning to the same mask,
-editing it, and retaining its settings per image. It is not the complete
-first stage: user-defined brushes, default management, and a discoverable
-management interface remain to be built. The toolbar and individual
-icons remain in the later interface stage.
+**Midtones** is measured in EV, and is not the same control or scale as
+Capture One's Brightness. Shortcuts remain unassigned while available
+keys are reviewed.
+
+They create and return to the same mask, and keep its settings per
+image. They are not the complete first stage: user-defined brushes,
+default management, and a discoverable management interface remain to be
+built. The toolbar and individual icons remain in the later interface
+stage.
+
+## The brush's settings are the hand's
+
+A brush's Size, Feather, Opacity, and operation say what the next
+stroke will be, and each stroke keeps its own. So they are kept with the
+mask and written in the sidecar, and two edits that differ in them alone
+are the same edit. Two things follow.
+
+**Out of the develop key.** Neither the settings nor which brush made
+the mask changes a pixel, so the develop key leaves out both, and the
+pictures kept of a frame stand when a size moves. An export's
+fingerprint and the edit written into the exported file leave them out
+too, so an export after a change of size alone is still current.
+
+**Out of the history.** The ordinary brush's size is no step, and this
+one's is not either: a history of sizes tried buries the strokes, and an
+Undo of a stroke that also put back the size would change the tool in
+hand. A change to the settings is written onto the current state in
+place, and an Undo, a Redo, a history row, or a snapshot restored carries
+the live settings over to the mask it arrives at. A mask that an Undo
+removed comes back with the settings it had when it went. A state's id
+does not cover the settings, since they change under it.
 
 ## Implementation considerations
 
@@ -179,11 +207,11 @@ These are starting points to investigate, not decisions:
 ### Feasibility findings
 
 The existing adjustment holds both the local look and the mask; the
-existing brush records each stroke's properties. Activating the
-prototype can reuse mask selection, shape placement, and the local
-Exposure slider. Activation itself needs no new rendering operation.
-Flow is shared by ordinary and Quick Brushes; its stroke accumulation
-and compatibility are described in [Brush Flow](brush-flow.md).
+existing brush records each stroke's properties. Activating a brush
+reuses mask selection, shape placement, and the mask's own sliders,
+with no new rendering operation. Flow is shared by ordinary and Quick
+Brushes; its stroke accumulation and compatibility are described in
+[Brush Flow](brush-flow.md).
 
 The current brush controls live in the window and set the next stroke.
 The last-used values therefore need to be recorded separately from
@@ -191,53 +219,44 @@ the strokes, including when a value changes without another stroke.
 An association must use an identity independent of the mask's
 editable name.
 
-Adding that information to an adjustment's edit state would let history
-and virtual copies carry it, but needs integration with sparse
-serialization and the sidecar's feature-level write floor. Older builds
-that do not know that floor open affected sidecars read-only rather
-than overwrite the new fields. Check this with actual round trips and
-older-reader compatibility tests; ordinary edits must keep their
-existing serialization and floor.
+That information is in the adjustment's edit state, so virtual copies
+carry it, under a level of its own in the sidecar's write floor (40).
+Older builds that do not know that floor open affected sidecars
+read-only rather than overwrite the new fields; ordinary edits keep
+their existing serialization and floor. An id a build does not know is
+kept and written back as it is.
 
 The existing fresh-mask behavior is not this feature's empty-mask rule:
 it protects an ordinary new mask once the user changes its settings,
 whereas a newly activated quick brush is removed on switching away
-without a stroke even if its settings changed. Cleanup must also be
-examined at frame and editor transitions, not only mask selection.
+without a stroke even if its settings changed, at a change of frame or
+tab as well as of mask. A new mask given any shape is no longer
+unused, and an unused one is never recorded, so it is in no history
+state and no sidecar.
 
 The keyboard dispatcher uses a shared binding table and a window handler.
 Any shortcut should go through that path and respect its existing
 focus and view guards.
 
-## Questions before implementation
+## Open questions
 
-- How should identity and last-used properties travel with copied,
-  pasted, or synchronized masks when there is no association collision?
-  How should replacement and history restoration handle collisions?
-- What happens to an associated mask if its user-defined brush is
-  renamed or deleted, or its definition is unavailable on another
-  computer? The existing edit must remain usable.
-- Does "per image" mean each virtual copy and history state separately?
-  How should switching frames, closing the editor, undo, and redo treat
-  a newly created mask without a stroke?
-- If a new brush mask gets another shape, or a stroke is undone or
-  erased before switching away, when is it considered unused?
-- Which brush properties are saved, including the Add/Subtract/Erase
-  mode? How are existing controls and shortcuts restored on activation?
-- Which built-in brushes and greycard-local tool settings are useful,
+- What does the panel show for an associated mask whose user-defined
+  brush is renamed or deleted, or is not on this computer? The mask
+  itself stays usable, and keeps its association.
+- Which further built-in brushes and greycard-local tool settings are useful,
   and how should the management interface, toolbar, icons, and shortcuts
   work?
 
-## Checks for the eventual implementation
+## Checks
 
 Tests should cover creating and reactivating a brush without resetting
 its edits; properties affecting only later strokes; local settings
 affecting the painted mask; per-image save and reload; defaults and
 factory reset without changing existing masks; the one-mask and
-16-mask limits; and empty-mask cleanup. Copy, history, compatibility,
-and missing-definition cases need tests once their behavior is agreed.
-For the first prototype, also test that a duplicate or pasted mask
-that would collide is retained without an association, and that older
-builds are protected from overwriting the new sidecar fields.
+16-mask limits; and empty-mask cleanup. They also cover that a duplicate
+or pasted mask that would collide is retained without an association,
+that settings alone make no step and survive an Undo and a reload, that
+an unknown id is kept, and that older builds are protected from
+overwriting the new sidecar fields.
 Manual testing should also cover choosing, painting, returning to a
 brush, changing defaults, and switching images.

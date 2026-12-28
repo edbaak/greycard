@@ -1298,6 +1298,44 @@ fn banded_dispatches_are_the_whole_to_the_bit() {
     assert!(structure_radius(3101, 800) >= STRUCTURE_COARSE_FROM_RADIUS);
 }
 
+/// Under a budget shorter than any submission the local contrast is in
+/// many more of them, and the picture and the viewport's are the
+/// default's to the bit.
+#[test]
+fn a_short_budget_splits_the_run_and_not_the_picture() {
+    let Some(ctx) = context() else {
+        return;
+    };
+    let (w, h) = (2601usize, 301usize);
+    let uploaded = ctx.upload(&scene(w, h)).expect("uploads");
+    let options = all(0.5, -0.7, 0.9);
+    let run = |budget: greycard_gpu::Budget| {
+        let _ = ctx.take_local_contrast_run();
+        let (out, _) = ctx
+            .local_contrast_within(&uploaded, &options, 4.0, budget)
+            .expect("runs");
+        let submits = ctx.take_local_contrast_run().submits;
+        let view = ctx
+            .viewport_texture(w as u32, h as u32)
+            .expect("a viewport texture");
+        ctx.local_contrast_to_viewport_within(&uploaded, &options, 4.0, &view, budget)
+            .expect("runs");
+        let rows = ctx.read_viewport_rows(&view, 0, h as u32).expect("reads");
+        (
+            submits,
+            bits(&ctx.download(&out).expect("reads").data),
+            rows,
+        )
+    };
+    // Twice, so every kernel is timed.
+    run(greycard_gpu::Budget::DEFAULT);
+    let whole = run(greycard_gpu::Budget::DEFAULT);
+    let short = run(std::time::Duration::from_nanos(1).into());
+    assert!(short.0 > whole.0, "{} against {}", short.0, whole.0);
+    assert!(short.1 == whole.1, "the picture");
+    assert!(short.2 == whole.2, "the viewport's");
+}
+
 /// On a merge with headroom, the GPU shifts Clarity's and Structure's
 /// shadow fade and luminance floor by the headroom and matches both the
 /// CPU reference and the reference frame's shadow contrast.

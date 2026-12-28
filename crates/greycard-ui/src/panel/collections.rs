@@ -606,7 +606,7 @@ fn remove_from(
     let view = {
         let mut st = state.borrow_mut();
         let name = name_of(&st, id);
-        let on = landing(&st, id, pairs);
+        let (on, key) = landing(&st, id, pairs);
         let Some(c) = st.views.collections.collection_mut(id) else {
             return;
         };
@@ -625,20 +625,29 @@ fn remove_from(
             .into(),
         );
         tracing::info!("collection {name}: {n} taken out");
-        (st.views.view.collection() == Some(id)).then(|| (st.views.view.clone(), on))
+        (st.views.view.collection() == Some(id)).then(|| (st.views.view.clone(), on, key))
     };
     // Opened again rather than merged: a merge keeps the frame on
     // screen in the list, and a frame taken out of the collection is
     // to leave it, for the one `landing` names.
-    if let Some((view, on)) = view {
-        crate::roots::open_view_on(state, app, worker, view, on);
+    if let Some((view, on, key)) = view
+        && crate::roots::open_view_on(state, app, worker, view, on)
+        && let Some(key) = key
+    {
+        crate::panel::go_to_folder::choose(&mut state.borrow_mut(), key);
     }
 }
 
 /// The frame collection `id`'s view opens on after `pairs` leave it:
 /// the frame on screen when it stays, else the shown frame that takes
-/// its place as after a delete (`cull::stand_in_row`).
-fn landing(st: &State, id: &str, pairs: &HashSet<Pair<'_>>) -> crate::roots::On {
+/// its place as after a delete (`cull::stand_in_row`). With it the
+/// frame's version too, when it is a row of the browser: the read finds
+/// a file by its path, and would open the first of its cells.
+fn landing(
+    st: &State,
+    id: &str,
+    pairs: &HashSet<Pair<'_>>,
+) -> (crate::roots::On, Option<crate::versions::Key>) {
     let gone = |cell: usize| {
         frames_of(st, &[cell])
             .first()
@@ -647,9 +656,14 @@ fn landing(st: &State, id: &str, pairs: &HashSet<Pair<'_>>) -> crate::roots::On 
     match st.current {
         Some(c) if st.views.view.collection() == Some(id) && gone(c) => {
             let row = crate::cull::stand_in_row(&st.views.shown, c, gone);
-            crate::roots::On::Frame(row.and_then(|r| st.path_at(st.views.shown[r]).cloned()))
+            let key = row.and_then(|r| st.key_of(st.views.shown[r]));
+            let on = crate::roots::On::Frame(key.as_ref().map(|k| k.path.clone()));
+            (on, key)
         }
-        _ => crate::roots::On::Screen,
+        current => {
+            let shown = current.filter(|&c| crate::panel::browser::row_of(st, c).is_some());
+            (crate::roots::On::Screen, shown.and_then(|c| st.key_of(c)))
+        }
     }
 }
 
@@ -658,7 +672,7 @@ fn landing(st: &State, id: &str, pairs: &HashSet<Pair<'_>>) -> crate::roots::On 
 /// of the indexer not yet done. A file moved is missing at its old path
 /// until the pass reaches the folder it went to, and a rebuilt index has
 /// every file missing until its passes are done.
-fn indexing(st: &State) -> bool {
+pub(crate) fn indexing(st: &State) -> bool {
     st.views.library.starting
         || st.views.library.launch_left > 0
         || st.views.index.as_ref().is_some_and(|i| {

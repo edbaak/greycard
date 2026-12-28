@@ -350,7 +350,7 @@ fn run_one(
             HighlightMode::InpaintOpposed | HighlightMode::Segments => {
                 let clips = TEST_GAINS.map(|g| g * CLIP_MAGIC);
                 let opposed = inpaint_opposed(&cfa, w, h, pattern, clips)?.0;
-                cfa = if cli.highlights == HighlightMode::Segments {
+                let rebuilt = if cli.highlights == HighlightMode::Segments {
                     inpaint_segments(
                         &cfa,
                         &opposed,
@@ -362,8 +362,9 @@ fn run_one(
                     )?
                     .0
                 } else {
-                    opposed
+                    opposed.into_owned()
                 };
+                cfa = rebuilt;
                 ceiling = TEST_GAINS.iter().copied().fold(1.0, f32::max);
             }
             HighlightMode::Clip => {}

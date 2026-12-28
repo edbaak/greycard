@@ -142,6 +142,20 @@ for l in $libs; do
         exit 1
     fi
 done
+# A library made before withhold.rs went into it loads and runs, and
+# leaves the models slow on an AMD card without Resizable BAR with only
+# a line in the log to say so.
+case "$host" in
+x86_64-*-linux-*)
+    if ! nm -D --defined-only "$build/libonnxruntime.so" |
+        grep -qw greycard_weights_on_card; then
+        echo "package.sh: $build/libonnxruntime.so does not export" \
+            "greycard_weights_on_card; run scripts/ort-dylib.sh release" \
+            "again" >&2
+        exit 1
+    fi
+    ;;
+esac
 
 # A command tried three times, a minute apart. A signature with a
 # secure timestamp asks Apple's timestamp server, which is down now

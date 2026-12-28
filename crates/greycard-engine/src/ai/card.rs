@@ -5,6 +5,36 @@
 //! and kept, and the shorts a job takes when it ends.
 
 use super::*;
+use greycard_ai::denoise::{CardLoad, CardWarmUp};
+
+/// What the walk has said of the shorts it met ([`Ai::shorts_said`]).
+#[derive(Clone)]
+pub(super) struct ShortsSaid {
+    short: Option<String>,
+    fill_short: bool,
+    short_failed: bool,
+    short_figures: Option<(u64, u64)>,
+    hit_short: bool,
+    short_ours: bool,
+}
+
+/// The card as a removal began ([`Ai::began`]).
+#[derive(Clone, Copy)]
+pub(super) struct Began {
+    /// What this process had of it, where known.
+    used: Option<u64>,
+    /// Whether a UNet was held open.
+    unet: bool,
+}
+
+/// What a let-go for an op of the develop gave where the card stayed
+/// short of the op ([`Ai::give_back_for_op`]).
+pub(super) struct Unhelped {
+    /// The sessions that went, by name.
+    held: std::collections::BTreeSet<&'static str>,
+    /// The bytes they gave back.
+    gave: u64,
+}
 
 /// How many times an export or a merge asks the card for a model it is
 /// short of, and how long it waits between: three asks, ten seconds in
@@ -108,8 +138,10 @@ fn give_back_hold(
     }
 }
 
-/// Whether a merge runs now, for [`give_back_due`]'s answer.
-fn merge_running() -> bool {
+/// Whether a merge runs now, for [`give_back_due`]'s answer, and for a
+/// denoise run ahead ([`Ai::denoise_ahead_room`]), which gives way to
+/// one.
+pub(crate) fn merge_running() -> bool {
     give_back_lock().is_none()
 }
 
@@ -120,7 +152,7 @@ fn merge_running() -> bool {
 /// that refuses is in it.
 fn card_offer_now() -> Option<u64> {
     #[cfg(any(test, feature = "testing"))]
-    if FREE_BY_TEST.with(|f| f.borrow().is_some()) {
+    if free_is_by_test() {
         return None;
     }
     offer_as_size(
@@ -198,14 +230,15 @@ impl Drop for WindowLoan {
     }
 }
 
-/// Which of the learned masks' sessions were loaded on the CPU for the
-/// card's memory ([`Ai::mask_room`]).
+/// Which of the learned masks' sessions, and LaMa's, were loaded on the
+/// CPU for the card's memory ([`Ai::mask_room`], [`Ai::lama_room`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct CpuChosen {
     pub(super) sam: bool,
     pub(super) sam3: bool,
     pub(super) subject: bool,
     pub(super) sky: bool,
+    pub(super) lama: bool,
 }
 
 /// What was let go for a learned mask, in words for the log: "the
@@ -391,6 +424,13 @@ pub fn card_free_now() -> Option<(u64, String)> {
     Some((free, card))
 }
 
+/// Whether a test on this thread has set the free figures
+/// ([`set_free_by_test`]): the machine's own card is then not read.
+#[cfg(any(test, feature = "testing"))]
+fn free_is_by_test() -> bool {
+    FREE_BY_TEST.with(|f| f.borrow().is_some())
+}
+
 /// The next of the free figures a test on this thread has set, if it
 /// has set any.
 #[cfg(any(test, feature = "testing"))]
@@ -432,18 +472,44 @@ pub fn op_fits(need: u64) -> bool {
 /// to make a working set of `need` bytes, with [`CARD_MARGIN`] over
 /// it, or none when it has: asked again after `give_back` has let go
 /// of the working sets the ops keep, which a develop makes again (as a
-/// learned mask asks a second time, §610). Where the card's free
-/// memory is not known (unified memory, a CPU adapter, an adapter not
-/// yet probed) the op runs, and a card that fails it all the same
-/// fails that frame's op alone.
-pub fn op_room(need: u64, what: &str, give_back: impl FnOnce()) -> Option<String> {
+/// learned mask asks a second time, §610); and, short still, once more
+/// after `models`, told the need and what is free, has let go of the
+/// idle models' kept sessions ([`Ai::give_back_for_op`]). They load
+/// again at their next use, about a second for LaMa and two to eight
+/// for the remove's UNet, where the op on the CPU can take fifteen at
+/// 102 MP. Where the card's free memory is not known (unified memory, a
+/// CPU adapter, an adapter not yet probed) the op runs, and a card that
+/// fails it all the same fails that frame's op alone.
+pub fn op_room(
+    need: u64,
+    what: &str,
+    give_back: impl FnOnce(),
+    models: impl FnOnce(u64, u64) -> bool,
+) -> Option<String> {
     let (free, _) = card_free_if_probed()?;
     if free >= need + CARD_MARGIN {
         return None;
     }
     give_back();
+    let (before, card) = card_free_if_probed()?;
+    let why = short_of(&card, before, need + CARD_MARGIN, what, None)?;
+    if !models(need, before) {
+        return Some(why);
+    }
     let (free, card) = card_free_if_probed()?;
-    short_of(&card, free, need + CARD_MARGIN, what, None)
+    let short = short_of(&card, free, need + CARD_MARGIN, what, None);
+    tracing::info!(
+        "{what}: the idle models' sessions let go, {} GiB free before and {} after, {} asked: {}",
+        gib_said(before),
+        gib_said(free),
+        gib_said(need + CARD_MARGIN),
+        if short.is_none() {
+            "on the card"
+        } else {
+            "short still, on the CPU"
+        }
+    );
+    short
 }
 
 /// The card given back once a fill's model has run in any of `ais`,
@@ -484,10 +550,9 @@ pub fn give_back_card(ais: &mut [&mut Ai], force: bool) -> bool {
         );
         return false;
     }
-    let held = ais.iter().any(|a| a.holds_sessions());
-    for ai in ais.iter_mut() {
-        ai.drop_sessions();
-    }
+    let held = ais
+        .iter_mut()
+        .fold(false, |held, ai| ai.let_go_sessions() | held);
     let unet = greycard_ai::remove::let_go_unet();
     #[cfg(any(test, feature = "testing"))]
     let unet = ais
@@ -510,7 +575,7 @@ pub fn give_back_card(ais: &mut [&mut Ai], force: bool) -> bool {
     true
 }
 
-/// Whether [`give_back_card`] is to be asked now: a fill's model ran,
+/// Whether [`give_back_card`] is to be asked now: a fill's model ran
 /// no merge runs, and the card's free memory is known. It reads the
 /// card again and keeps the sessions while there is room. Asked under
 /// the queue's lock, so the give-back itself waits until it is let go.
@@ -535,6 +600,14 @@ pub fn denoise_room(model: &Model, tile: usize) -> Result<(), CardShort> {
         Some(why) => Err(CardShort(why)),
         None => Ok(()),
     }
+}
+
+/// Whether a removal of `window` run at `size` may be run at 512
+/// instead: one at 1024 whose window 512 would not take down by more
+/// than [`greycard_ai::remove::FACTOR`].
+fn falls_to_512(window: Window, size: usize) -> bool {
+    const SMALL: usize = 512;
+    size > SMALL && window.width.max(window.height) <= greycard_ai::remove::FACTOR * SMALL
 }
 
 impl Ai {
@@ -584,12 +657,12 @@ impl Ai {
         patch: &Patch,
         window: Window,
     ) -> Result<usize, NoFill> {
-        use greycard_ai::remove::{FACTOR, MAX};
+        use greycard_ai::remove::MAX;
         const SMALL: usize = 512;
         let Some(size) = greycard_ai::remove::run_size(window.width, window.height) else {
             return Ok(MAX);
         };
-        if size <= SMALL || window.width.max(window.height) > FACTOR * SMALL {
+        if !falls_to_512(window, size) {
             return self.room_for_remove_at(patch, window, size).map(|()| size);
         }
         let cold = remove_needs(size, false);
@@ -606,7 +679,7 @@ impl Ai {
                 .room_for_remove_at(patch, window, SMALL)
                 .map(|()| SMALL);
         }
-        if !self.fill_fallback && !self.due_at_512_for(patch, window) {
+        if !self.last_ask_at_1024(patch, window) {
             let first = self.room_for_remove_at(patch, window, size);
             if first.is_err() {
                 self.short_at_1024.insert(patch.id, (patch.clone(), window));
@@ -721,27 +794,461 @@ impl Ai {
         // sessions, letting it go gives nothing back, and the queue's
         // next fill would open it again.
         let keep_unet = self.unet_held_elsewhere(patch, size);
-        let refuse = |ai: &mut Ai, why: String| {
-            ai.fill_short = true;
-            ai.short_failed = true;
-            // As the card will be once the window's pictures are back.
-            let free = ai.free_restored().unwrap_or(0);
-            ai.short_figures = Some((need(ai), free));
-            ai.short = Some(why.clone());
-            let needs = need(ai);
-            let ours = ai.short_ours;
-            ai.refused.insert(
-                patch.id,
-                (patch.clone(), window, free, needs, why.clone(), ours),
-            );
-            NoFill::Failed(why)
-        };
         let small = move |offer| removal_small(size, offer);
         // The last of our own to let go, the window's pictures, is a
         // removal's alone.
         match self.room(&what, &need, &small, keep_unet, true, true) {
             Ok(()) => Ok(()),
-            Err(why) => Err(refuse(self, why)),
+            Err(why) => {
+                let needs = need(self);
+                Err(self.refuse_removal(patch, window, needs, why))
+            }
+        }
+    }
+
+    /// `patch`'s removal in `window` refused for the card's memory,
+    /// `needs` asked of it: said, and kept with what is free now.
+    fn refuse_removal(&mut self, patch: &Patch, window: Window, needs: u64, why: String) -> NoFill {
+        self.fill_short = true;
+        self.short_failed = true;
+        // As the card will be once the window's pictures are back.
+        let free = self.free_restored().unwrap_or(0);
+        self.short_figures = Some((needs, free));
+        self.short = Some(why.clone());
+        let ours = self.short_ours;
+        self.refused.insert(
+            patch.id,
+            (patch.clone(), window, free, needs, why.clone(), ours),
+        );
+        NoFill::Failed(why)
+    }
+
+    /// The shorts met so far, to put back once one after them was
+    /// handled and is no refusal ([`Ai::say_shorts`]).
+    pub(super) fn shorts_said(&self) -> ShortsSaid {
+        ShortsSaid {
+            short: self.short.clone(),
+            fill_short: self.fill_short,
+            short_failed: self.short_failed,
+            short_figures: self.short_figures,
+            hit_short: self.hit_short,
+            short_ours: self.short_ours,
+        }
+    }
+
+    /// The shorts as they were ([`Ai::shorts_said`]).
+    pub(super) fn say_shorts(&mut self, said: ShortsSaid) {
+        self.short = said.short;
+        self.fill_short = said.fill_short;
+        self.short_failed = said.short_failed;
+        self.short_figures = said.short_figures;
+        self.hit_short = said.hit_short;
+        self.short_ours = said.short_ours;
+    }
+
+    /// Whether the last ask of `patch`'s removal at 1024 is this one: a
+    /// short of 1024 now runs at 512 ([`Ai::room_for_remove`]).
+    pub(super) fn last_ask_at_1024(&self, patch: &Patch, window: Window) -> bool {
+        self.fill_fallback || self.due_at_512_for(patch, window)
+    }
+
+    /// `patch`'s removal of `window` run at `side`, the card asked again
+    /// right before each of its graphs is loaded ([`Ai::room_for_load`]):
+    /// the removal's own check was made once, and another program may
+    /// have taken the memory since. Short of a graph, none is loaded and
+    /// the removal ends in [`greycard_ai::runtime::Error::Short`],
+    /// refused as the check before it refuses ([`Ai::refuse_removal`]);
+    /// or, at its last ask at 1024 (`last`), it runs at 512 if the card
+    /// has room for that. The answer is the side it ran at.
+    pub(super) fn run_removal(
+        &mut self,
+        patch: &Patch,
+        window: Window,
+        (side, last): (usize, bool),
+        (input, hole): (&greycard_ai::Rgbf, &[f32]),
+        told: &mut dyn FnMut(usize, usize),
+    ) -> greycard_ai::runtime::Result<(greycard_ai::Rgbf, usize)> {
+        use greycard_ai::runtime::Error;
+        const SMALL: usize = 512;
+        let said = self.shorts_said();
+        let began = self.began();
+        let made = self.run_removal_at(patch, window, (side, began), (input, hole), told);
+        let Err(Error::Short(why)) = made else {
+            // A graph refused, then given room by the remove's own
+            // sessions, was no refusal.
+            self.settle_shorts(patch, said);
+            return made.map(|made| (made, side));
+        };
+        if !falls_to_512(window, side) {
+            return Err(Error::Short(why));
+        }
+        if !last {
+            // Asked again once the card is given back across the models.
+            self.short_at_1024.insert(patch.id, (patch.clone(), window));
+            return Err(Error::Short(why));
+        }
+        // What the run at 1024 left is still its own, now and at the
+        // loads after it.
+        self.room_to_fall(patch, window, began)
+            .map_err(Error::Short)?;
+        tracing::info!(
+            "fill {}: the card fell short of a removal at {side} while it ran: runs at 512, the window of {}x{} taken down to it",
+            patch.name(),
+            window.width,
+            window.height
+        );
+        self.settle_shorts(patch, said.clone());
+        let made = self.run_removal_at(patch, window, (SMALL, began), (input, hole), told);
+        if !matches!(made, Err(Error::Short(_))) {
+            self.settle_shorts(patch, said);
+        }
+        let made = made?;
+        self.stepped_down = true;
+        #[cfg(any(test, feature = "testing"))]
+        self.ran_at_by_test.push((patch.name(), SMALL));
+        Ok((made, SMALL))
+    }
+
+    /// No short of `patch`'s removal stands: the shorts as before it
+    /// (`said`), but that an export's walk met one, and no refusal kept.
+    fn settle_shorts(&mut self, patch: &Patch, said: ShortsSaid) {
+        let met = self.hit_short;
+        self.say_shorts(said);
+        self.hit_short = met;
+        self.refused.remove(&patch.id);
+    }
+
+    /// [`Ai::run_removal`] at `side` alone. The remove is out of this
+    /// while it runs, so what makes room for a graph drops every other
+    /// session and leaves the removal in hand.
+    fn run_removal_at(
+        &mut self,
+        patch: &Patch,
+        window: Window,
+        (side, began): (usize, Began),
+        (input, hole): (&greycard_ai::Rgbf, &[f32]),
+        told: &mut dyn FnMut(usize, usize),
+    ) -> greycard_ai::runtime::Result<greycard_ai::Rgbf> {
+        let mut remove = self.remove.take().expect("the remove, loaded before");
+        let made =
+            remove.remove_window_asking(input, hole, remove_seed(patch), side, told, &mut |load| {
+                self.room_for_load(patch, window, load, began)
+            });
+        self.remove = Some(remove);
+        // A give-back on the way said nothing of the remove's is held.
+        self.removes_ran = true;
+        made
+    }
+
+    /// Room on the card for one graph of `patch`'s removal, about to be
+    /// loaded ([`load_asks`]), by the free figure the removal's own
+    /// check reads. Short, what that check lets go goes ([`Ai::room`]),
+    /// the lent models' sessions first, which would keep ONNX Runtime's
+    /// context and all it holds; short still, the removal is refused in
+    /// that check's words. But the decoder comes after the UNet has run,
+    /// and what the figures call short may still run: a UNet held is let
+    /// go for it, and where that is blocked, by a merge or by whoever
+    /// has the UNet, it is loaded all the same.
+    fn room_for_load(
+        &mut self,
+        patch: &Patch,
+        window: Window,
+        load: greycard_ai::remove::Load,
+        began: Began,
+    ) -> Result<(), String> {
+        use greycard_ai::remove::Part;
+        // Worked out again at each ask: a give-back between them may let
+        // a held UNet go.
+        let need = move |ai: &Ai| load_asks(load, ai.taken_since(began));
+        let needs = need(self);
+        let (free, had) = (self.free_memory().map(|(f, _)| f), self.card_used());
+        let mut blocked = false;
+        let gib = |b: Option<u64>| b.map_or("not known".to_string(), |b| gib_said(b) + " GiB");
+        let of = format!(
+            "fill {}: the {:?} at {}",
+            patch.name(),
+            load.part,
+            load.graph
+        );
+        if free.is_some_and(|f| f < needs) {
+            tracing::info!(
+                "{of}: {} free on the card before its load, short of the {} GiB it asks",
+                gib(free),
+                gib_said(needs)
+            );
+            blocked = !self.give_back_lent();
+            if load.part == Part::Decoder {
+                let short = |ai: &Ai| ai.free_memory().is_some_and(|(f, _)| f < need(ai));
+                // Not left to `room`, which lets nothing of ours go for
+                // an export that met a short before.
+                if !blocked && short(self) {
+                    self.give_back_own(false);
+                    blocked = self.holds_unet();
+                }
+                blocked &= short(self);
+            }
+        }
+        if blocked && load.part == Part::Decoder {
+            self.room_if_any(load.size, &need);
+            tracing::debug!(
+                "{of}: loaded with {} free on the card, {} GiB asked: what would make room is held elsewhere",
+                gib(self.free_memory().map(|(f, _)| f)),
+                gib_said(need(self))
+            );
+            return Ok(());
+        }
+        let room = self.room_running(patch, window, load.size, &need);
+        tracing::debug!(
+            "{of}: the card asked before its load: {} free, {} used, {} as the removal began, {} GiB asked; now {} free, {} GiB asked: {}",
+            gib(free),
+            gib(had),
+            gib(began.used),
+            gib_said(needs),
+            gib(self.free_memory().map(|(f, _)| f)),
+            gib_said(need(self)),
+            if room.is_ok() { "loaded" } else { "refused" }
+        );
+        room
+    }
+
+    /// Room on the card for `patch`'s removal, short at 1024 while it
+    /// ran, to run at 512: the check before a removal, but what the run
+    /// at 1024 left counts as its own, and no margin is asked.
+    fn room_to_fall(&mut self, patch: &Patch, window: Window, began: Began) -> Result<(), String> {
+        let need = move |ai: &Ai| running_asks(512, false, ai.taken_since(began));
+        self.room_running(patch, window, 512, &need)
+    }
+
+    /// Room on the card for what `patch`'s removal at `size`, already
+    /// running, asks (`need`); short after the give-backs, the removal is
+    /// refused ([`Ai::refuse_removal`]).
+    fn room_running(
+        &mut self,
+        patch: &Patch,
+        window: Window,
+        size: usize,
+        need: &dyn Fn(&Ai) -> u64,
+    ) -> Result<(), String> {
+        let small = move |offer| removal_small(size, offer);
+        let what = format!("a removal at {size}");
+        let Err(why) = self.room(&what, need, &small, false, true, true) else {
+            return Ok(());
+        };
+        // Said by the whole removal's need, as the check before it says
+        // it, never by one graph's.
+        let whole = remove_needs(size, self.unet_held(patch, size)).max(need(self));
+        let why = self
+            .free_memory()
+            .and_then(|(free, card)| {
+                let by = match small(self.card_offer()) {
+                    Some(it) => Holder::Small(it),
+                    None if self.short_ours => Holder::Editor,
+                    None => Holder::Other,
+                };
+                short_by(&card, free, whole, &what, by)
+            })
+            .unwrap_or(why);
+        self.refuse_removal(patch, window, whole, why.clone());
+        Err(why)
+    }
+
+    /// What [`Ai::room`] can still let go for a removal at `size` that
+    /// goes on whatever it finds: no wait of an export's, and nothing
+    /// said short.
+    fn room_if_any(&mut self, size: usize, need: &dyn Fn(&Ai) -> u64) {
+        let said = self.shorts_said();
+        let patience = self.patience.take();
+        let release = !patience.as_ref().is_some_and(|p| (p.canceled)());
+        let small = move |offer| removal_small(size, offer);
+        let what = format!("a removal at {size}");
+        let _ = self.room(&what, need, &small, false, release, patience.is_none());
+        self.patience = patience;
+        self.say_shorts(said);
+    }
+
+    /// The WebGPU sessions of the models lent for the round and of the
+    /// holders on other threads let go ([`Ai::lend_others`],
+    /// [`Elsewhere`]); this one's own are [`Ai::give_back_own`]'s. Not
+    /// while a merge runs: false then.
+    fn give_back_lent(&mut self) -> bool {
+        let Some(_hold) = give_back_lock() else {
+            return false;
+        };
+        for a in self.lent.iter_mut().flatten() {
+            #[cfg(any(test, feature = "testing"))]
+            if let Some(free) = self.free_memory_by_test.as_mut() {
+                *free += a.freed_by_test;
+            }
+            a.drop_webgpu_sessions();
+            if let Some(r) = a.remove.as_mut() {
+                r.let_go_sessions();
+            }
+        }
+        for e in &self.elsewhere {
+            e.let_go_webgpu();
+        }
+        true
+    }
+
+    /// The WebGPU sessions kept idle by this, by the models lent to it
+    /// ([`Ai::lend_others`]), by `others`, the worker's that are not
+    /// lent, and by the holders on other threads ([`Elsewhere`]), let go
+    /// for an op of the develop short of the card for `need` bytes with
+    /// `free` there ([`op_room`]), with the UNet held between removals:
+    /// every one, as one left keeps ONNX Runtime's context and all it
+    /// holds. So none goes where one is in use, by a merge or on another
+    /// thread, nor where `need` is past what the backend offers this
+    /// process, which nothing we hold changes. The UNet goes first: one
+    /// still there is being opened ahead of a removal on a thread of its
+    /// own ([`greycard_ai::remove::prepare`]), and a session dropped
+    /// beside that would race it for the context.
+    ///
+    /// A let-go that left the card short all the same is kept in mind:
+    /// the same sessions, or fewer, loaded again stay where what they
+    /// gave then would leave it short now. Another session held, more
+    /// free, or a smaller op is asked afresh.
+    ///
+    /// What the models made is kept, and each loads again at its next
+    /// use. True when any went.
+    pub fn give_back_for_op(&mut self, others: &mut [&mut Ai], need: u64, free: u64) -> bool {
+        let asked = need + CARD_MARGIN;
+        if self.card_budget().is_some_and(|budget| asked > budget) {
+            return false;
+        }
+        let Some(_hold) = give_back_lock() else {
+            return false;
+        };
+        let held = self.held_for_op(others);
+        if held.is_empty() {
+            return false;
+        }
+        if let Some(last) = &self.op_unhelped
+            && held.is_subset(&last.held)
+            && free.saturating_add(last.gave) < asked
+        {
+            tracing::debug!(
+                "the idle models' sessions kept: letting them go gave {} GiB last, short of the op all the same",
+                gib_said(last.gave)
+            );
+            return false;
+        }
+        let mut all: Vec<&mut Ai> = vec![self];
+        all.extend(others.iter_mut().map(|a| &mut **a));
+        if all
+            .iter()
+            .flat_map(|a| &a.elsewhere)
+            .any(|e| e.webgpu_in_use())
+        {
+            return false;
+        }
+        let unet = greycard_ai::remove::let_go_unet();
+        #[cfg(any(test, feature = "testing"))]
+        let unet = all
+            .iter_mut()
+            .fold(unet, |unet, ai| ai.let_go_unet_by_test() | unet);
+        if greycard_ai::remove::unet_open() {
+            return unet;
+        }
+        for e in all.iter().flat_map(|a| &a.elsewhere) {
+            if e.holds_webgpu() && !e.let_go_webgpu() {
+                return unet;
+            }
+        }
+        for ai in all {
+            for a in ai.lent.iter_mut().flatten() {
+                a.let_go_webgpu_sessions();
+            }
+            ai.let_go_webgpu_sessions();
+        }
+        greycard_ai::runtime::trim_heap();
+        self.op_unhelped = card_free_if_probed()
+            .filter(|&(after, _)| after < asked)
+            .map(|(after, _)| Unhelped {
+                held,
+                gave: after.saturating_sub(free),
+            });
+        true
+    }
+
+    /// The WebGPU sessions [`Ai::give_back_for_op`] would let go, by
+    /// name; a UNet being opened is among them.
+    fn held_for_op(&self, others: &[&mut Ai]) -> std::collections::BTreeSet<&'static str> {
+        let mut held = std::collections::BTreeSet::new();
+        let ours = std::iter::once(self).chain(others.iter().map(|a| &**a));
+        for ai in ours.flat_map(|a| std::iter::once(a).chain(a.lent.iter().flatten())) {
+            held.extend(ai.other_webgpu_sessions());
+            if ai.remove.as_ref().is_some_and(Remove::holds_vae) {
+                held.insert("the remove's VAE");
+            }
+            if ai.holds_unet() {
+                held.insert("the remove's UNet");
+            }
+            if ai.elsewhere.iter().any(|e| e.holds_webgpu()) {
+                held.insert("another thread's");
+            }
+        }
+        held
+    }
+
+    /// Every WebGPU session this holds let go, the remove's too, for an
+    /// op of the develop: a removal refused and a depth kept as failed
+    /// for the card's room are then asked again.
+    fn let_go_webgpu_sessions(&mut self) {
+        self.drop_webgpu_sessions();
+        if let Some(r) = self.remove.as_mut() {
+            r.let_go_sessions();
+        }
+        self.refused.clear();
+        self.depth_card_freed();
+    }
+
+    /// What this process has of the card now: the budget it is offered
+    /// less what is free of it. Not known, none. The backend gives both
+    /// in one answer, but they are kept apart, and another thread may ask
+    /// between the two reads here: the figure is then off by what changed
+    /// in that moment.
+    fn card_used(&self) -> Option<u64> {
+        let (free, _) = self.free_memory()?;
+        Some(self.card_budget()?.saturating_sub(free))
+    }
+
+    /// Whether a UNet is held open, its weights in use.
+    fn holds_unet(&self) -> bool {
+        let held = greycard_ai::remove::unet_open();
+        #[cfg(any(test, feature = "testing"))]
+        let held = held || self.unet_by_test.is_some();
+        held
+    }
+
+    /// The card as a removal begins, for [`Ai::taken_since`].
+    fn began(&self) -> Began {
+        Began {
+            used: self.card_used(),
+            unet: self.holds_unet(),
+        }
+    }
+
+    /// What this process has taken of the card since a removal `began`,
+    /// but for the weights of a UNet held open, then or now, which are in
+    /// use: what its earlier graphs left in ONNX Runtime's context, or
+    /// the driver has not given back yet, no shortage as another
+    /// program's would be. Whether anything keeps the context is not
+    /// asked: an export's or a merge's sessions are not all in sight from
+    /// here, and with the context gone the figure falls back by itself.
+    /// None where the figures are not known.
+    fn taken_since(&self, began: Began) -> u64 {
+        let live = |held| {
+            if held {
+                greycard_ai::remove::UNET_ON_CARD
+            } else {
+                0
+            }
+        };
+        match (began.used, self.card_used()) {
+            (Some(then), Some(now)) => {
+                (now + live(began.unet)).saturating_sub(then + live(self.holds_unet()))
+            }
+            _ => 0,
         }
     }
 
@@ -810,12 +1317,83 @@ impl Ai {
         Ok(())
     }
 
+    /// Where LaMa is loaded for a fill in tiles of `tile` pixels, on a
+    /// machine whose models run on WebGPU: asked right before its load
+    /// and the run, and before the run alone of a session held
+    /// ([`lama_needs`]), since ONNX Runtime does not survive a buffer
+    /// the card has not the memory for. Short, the lent models' sessions
+    /// go, then our own, then what a develop makes again ([`Ai::room`]);
+    /// short still, LaMa runs on the CPU, as a learned mask does
+    /// ([`Ai::mask_room`]), at 1.7 s a tile of 1024 to the card's 0.25.
+    /// So a fill is never refused for the card's memory, nothing is said
+    /// short, and an export does not wait on it. On the CPU for that, it
+    /// stays there across the give-backs ([`Ai::let_go_sessions`]),
+    /// nothing more let go for it, until a fill finds the card with the
+    /// room.
+    pub(super) fn lama_room(&mut self, tile: usize) -> Vec<Provider> {
+        if self.providers.is_empty() {
+            self.providers = Provider::available();
+        }
+        let elsewhere = |f: &Fill| f.provider() != Provider::WebGpu;
+        if !self.providers.contains(&Provider::WebGpu)
+            || (!self.cpu_chosen.lama && self.fill.as_ref().is_some_and(elsewhere))
+        {
+            return self.providers.clone();
+        }
+        let need = |ai: &Ai| {
+            let held = ai.fill.as_ref().filter(|f| !elsewhere(f));
+            lama_needs(held.map(Fill::last_tile), tile)
+        };
+        let short = |ai: &Ai| ai.free_memory().is_some_and(|(free, _)| free < need(ai));
+        if self.cpu_chosen.lama {
+            if short(self) {
+                return vec![Provider::Cpu];
+            }
+            self.cpu_chosen.lama = false;
+            self.fill = None;
+        }
+        if short(self) {
+            self.give_back_lent();
+        }
+        let said = self.shorts_said();
+        let patience = self.patience.take();
+        let small = |offer| too_small(lama_needs(None, tile), offer).then_some("it");
+        // An export's masks have the engine let nothing go either.
+        let room = self.room("LaMa", &need, &small, false, patience.is_none(), false);
+        self.patience = patience;
+        self.say_shorts(said);
+        if room.is_ok() {
+            return self.providers.clone();
+        }
+        tracing::info!("LaMa runs on the CPU: the card is short of it");
+        // A session on the card the give-back left goes now.
+        self.fill = None;
+        self.cpu_chosen.lama = true;
+        vec![Provider::Cpu]
+    }
+
+    /// [`Ai::drop_sessions`] to give the card back, and whether any was
+    /// held: but LaMa's on the CPU for the card's memory
+    /// ([`Ai::lama_room`]), which holds none of it, stays, or every fill
+    /// after would load it again.
+    fn let_go_sessions(&mut self) -> bool {
+        let lama = self.cpu_chosen.lama;
+        let on_cpu = if lama { self.fill.take() } else { None };
+        let held = self.holds_sessions();
+        self.drop_sessions();
+        self.fill = on_cpu;
+        self.cpu_chosen.lama = lama;
+        held
+    }
+
     /// The card has the room for a learned mask: the masks' sessions
     /// loaded on the CPU for its memory go, so the next is the card's.
     /// A session loaded on the card since, or one on the CPU of its own
-    /// accord, stays.
+    /// accord, stays; so does LaMa's, which asks more than a small mask
+    /// and asks for itself ([`Ai::lama_room`]).
     fn leave_cpu(&mut self) {
         let chosen = std::mem::take(&mut self.cpu_chosen);
+        self.cpu_chosen.lama = chosen.lama;
         let on_cpu = |p: Provider| p == Provider::Cpu;
         if chosen.sam && self.sam.as_ref().is_some_and(|s| on_cpu(s.providers().0)) {
             self.sam = None;
@@ -832,8 +1410,8 @@ impl Ai {
     }
 
     /// The learned masks' sessions on the card dropped, by each one's
-    /// own provider: SAM's, the People model's, Subject's, and the sky
-    /// model's. What they made is kept.
+    /// own provider: SAM's, the People model's, Subject's, the sky
+    /// model's, and the Depth model's. What they made is kept.
     fn drop_card_masks(&mut self) {
         let on_card = |p: Provider| p != Provider::Cpu;
         if self.sam.as_ref().is_some_and(|s| on_card(s.providers().0)) {
@@ -847,6 +1425,13 @@ impl Ai {
         }
         if self.sky.as_ref().is_some_and(|s| on_card(s.provider())) {
             self.sky = None;
+        }
+        if self
+            .depth_session
+            .as_ref()
+            .is_some_and(|s| on_card(s.provider()))
+        {
+            self.depth_session = None;
         }
     }
 
@@ -881,6 +1466,14 @@ impl Ai {
     /// the open frame's masks and fills on the worker's thread.
     pub fn set_card_release(&mut self, release: Option<CardRelease>) {
         self.card_release = release;
+    }
+
+    /// What says, as a fill is made, whether its patch is still in the
+    /// edit: the worker sets it for a round of fills, and a fill whose
+    /// patch has gone is given up between its parts
+    /// ([`NoFill::GivenUp`]).
+    pub fn set_fill_wanted(&mut self, wanted: Option<super::fill::FillWanted>) {
+        self.fill_wanted = wanted;
     }
 
     /// Whether a release is set ([`Ai::set_card_release`]), for a test
@@ -928,6 +1521,238 @@ impl Ai {
         self.denoise_room_at(model, tile)
     }
 
+    /// Where the learned denoiser `model` would run for a frame nobody
+    /// waits on yet (the next one, denoised while the open one is looked
+    /// at), or why it is not to begin now. [`Ai::denoise_room_for`] for
+    /// a run that takes nothing from anyone: at its own tile or the
+    /// largest smaller one the card has room for as it stands, its
+    /// weights counted where it is still to be loaded, and beside any
+    /// other model held with [`KEEP_FLOOR`] to spare, so that model's
+    /// next run is not short for it. Short of them all it is refused, and
+    /// nothing given back: no model's session, nor the engine's sets, nor
+    /// the window's pictures. Not beside a merge, a model at work on
+    /// another thread, or the remove's UNet, held or being opened, nor in
+    /// the place of another tier the open frame loaded. Refused, no short
+    /// is left for a job after it to find.
+    ///
+    /// Where the card's free memory is not known, it does not run: not
+    /// known is not room, for a run nobody asked for.
+    pub fn denoise_ahead_room(&mut self, model: &'static Model) -> Result<DenoiseOn, String> {
+        if merge_running() {
+            return Err("a merge runs".into());
+        }
+        if self.elsewhere.iter().any(|e| e.webgpu_in_use()) {
+            return Err("another model runs".into());
+        }
+        if self.holds_unet() {
+            return Err("the remove's model is open or being opened".into());
+        }
+        let on = self.denoiser.as_ref().filter(|(id, _)| *id == model.id);
+        if on.is_none() && self.denoiser.is_some() && !self.denoiser_ahead {
+            return Err("another tier of the denoiser is open".into());
+        }
+        let on_card = match on {
+            Some((_, d)) => d.provider() == Provider::WebGpu,
+            None => self.providers().contains(&Provider::WebGpu),
+        };
+        if !on_card {
+            return Ok(DenoiseOn::Card);
+        }
+        let Some((free, _)) = self.free_memory() else {
+            return Err("the card's free memory is not known".into());
+        };
+        let tile = self.denoise_tile(model);
+        let loaded = self.denoiser_provider(model).is_some();
+        let beside =
+            self.holds_beside_the_denoiser() || self.elsewhere.iter().any(|e| e.holds_webgpu());
+        let needs = |t: usize| {
+            denoise_needs_of(model, t)
+                + if loaded { 0 } else { DENOISE_WEIGHTS }
+                + if beside { KEEP_FLOOR } else { 0 }
+        };
+        let found = std::iter::once(tile)
+            .chain(DENOISE_SMALLER_TILES)
+            .filter(|&t| t <= tile)
+            .find(|&t| free >= needs(t));
+        match found {
+            Some(t) if t == tile => Ok(DenoiseOn::Card),
+            Some(t) => Ok(DenoiseOn::Tile(t)),
+            None => Err(format!(
+                "the card has {} GiB free, and it needs {} at its smallest tile",
+                gib_said(free),
+                gib_said(needs(denoise_least(tile))),
+            )),
+        }
+    }
+
+    /// Whether a model's session other than the learned denoiser's is
+    /// held here.
+    fn holds_beside_the_denoiser(&self) -> bool {
+        let held = self.subject.is_some()
+            || self.sam.is_some()
+            || self.sky.is_some()
+            || self.fill.is_some()
+            || self.remove.is_some()
+            || self.sam3.is_some()
+            || self.depth_session.is_some();
+        // A test's sessions are another model's.
+        #[cfg(any(test, feature = "testing"))]
+        let held = held || self.freed_by_test > 0;
+        held
+    }
+
+    /// A run for a frame nobody waits on begins, with the learned
+    /// denoiser `model`: until [`Ai::ahead_ends`], whatever it asks the
+    /// card for, nothing is let go to make the room
+    /// ([`Ai::give_back_own`]). Whether the open frame has that denoiser
+    /// loaded, for the end.
+    pub fn ahead_begins(&mut self, model: &'static Model) -> bool {
+        self.takes_nothing = true;
+        self.denoiser_provider(model).is_some() && !self.denoiser_ahead
+    }
+
+    /// The run ahead is over, to its end or not. A denoiser it loaded is
+    /// let go where the window's work would be short beside it; one the
+    /// open frame loaded (`open_s`) stays, and so does every other model.
+    pub fn ahead_ends(&mut self, open_s: bool) {
+        self.takes_nothing = false;
+        self.denoiser_ahead = !open_s && self.denoiser.is_some();
+        self.let_go_ahead();
+    }
+
+    /// The learned denoiser a run ahead loaded let go, where the card has
+    /// less than [`KEEP_FLOOR`] and [`CARD_MARGIN`] free with it held:
+    /// that session alone, never another model's.
+    fn let_go_ahead(&mut self) {
+        let on_card = self
+            .denoiser
+            .as_ref()
+            .is_some_and(|(_, d)| d.provider() == Provider::WebGpu);
+        if !(self.denoiser_ahead && on_card) {
+            return;
+        }
+        let Some((free, card)) = self.free_memory() else {
+            return;
+        };
+        if free >= KEEP_FLOOR + CARD_MARGIN {
+            return;
+        }
+        self.denoiser = None;
+        self.denoiser_ahead = false;
+        greycard_ai::runtime::trim_heap();
+        tracing::info!(
+            "{card}: the denoiser let go after its run ahead, {} GiB free with it held",
+            gib_said(free)
+        );
+    }
+
+    /// The card was lost in a run ahead: the sessions held on it are dead
+    /// with it, and each is loaded again at its next use.
+    pub fn lost_ahead(&mut self) {
+        self.drop_sessions();
+        self.denoiser_ahead = false;
+    }
+
+    /// `run` on these models, the shorts it meets forgotten: those of a
+    /// run nobody waits on are not the open frame's to say.
+    pub fn shorts_apart<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let said = self.shorts_said();
+        let out = run(self);
+        self.say_shorts(said);
+        out
+    }
+
+    /// How to load the learned denoiser `model`, as the card has the room
+    /// for its warm-up there ([`greycard_ai::denoise::card_warm_up`]), on
+    /// a machine whose models run on WebGPU: asked right before the load,
+    /// since ONNX Runtime does not survive a buffer the card has not the
+    /// memory for. Nothing is asked where the load opens no session on
+    /// the card, as where an NPU runs the denoiser.
+    ///
+    /// Short of the whole tile a race against the NPU warms up on, the
+    /// NPU is loaded without the card where it may run the denoiser, and
+    /// the race left for a load with the room; else the card warms up on
+    /// a small input ([`Ai::denoise_small_load_room`]), as it does on a
+    /// machine with no NPU. A tile smaller than its own may yet run there,
+    /// so a load is not refused for the whole one's room, and nothing is
+    /// given back for it.
+    pub fn denoise_load_room(&mut self, model: &'static Model) -> Result<CardLoad, CardShort> {
+        if !self.providers().contains(&Provider::WebGpu) {
+            return Ok(CardLoad::AsGiven);
+        }
+        let warm_up = self
+            .store
+            .as_ref()
+            .map(|s| greycard_ai::denoise::card_warm_up(s, model, &self.providers));
+        let (tile, spare) = match warm_up {
+            Some(CardWarmUp::Nothing) => return Ok(CardLoad::AsGiven),
+            Some(CardWarmUp::Whole { tile, spare }) => (tile, spare),
+            Some(CardWarmUp::Small) | None => {
+                self.denoise_small_load_room(model)?;
+                return Ok(CardLoad::AsGiven);
+            }
+        };
+        let needs = denoise_load_needs(model, Some(tile));
+        let Some((free, card)) = self.free_memory().filter(|(free, _)| *free < needs) else {
+            return Ok(CardLoad::AsGiven);
+        };
+        tracing::info!(
+            "{card} has {} GiB free, short of the {} GiB the learned denoiser's load takes to \
+             warm up at a tile of {tile}: {}",
+            gib_said(free),
+            gib_said(needs),
+            if spare {
+                "loaded on the NPU alone, and not timed against the card"
+            } else {
+                "warmed up on a small input"
+            }
+        );
+        if spare {
+            return Ok(CardLoad::Without);
+        }
+        self.denoise_small_load_room(model)?;
+        Ok(CardLoad::Small)
+    }
+
+    /// Room on the card to load the learned denoiser `model` and warm it
+    /// up on a small input. Short once our own memory is given back and
+    /// an export has waited ([`Ai::room`]), it is refused as a run short
+    /// at every tile is ([`Ai::denoise_room_at`]), and in the same words,
+    /// its own tile's: a card short of the load is short of every run.
+    pub fn denoise_small_load_room(&mut self, model: &'static Model) -> Result<(), CardShort> {
+        let needs = denoise_load_needs(model, None);
+        let small = move |offer| too_small(needs, offer).then_some("it");
+        let what = "the learned denoiser's load";
+        let Err(mut why) = self.room(what, &|_| needs, &small, false, true, false) else {
+            return Ok(());
+        };
+        let tile = self.denoise_tile(model);
+        if let Some(w) = self.free_memory().and_then(|(free, card)| {
+            let small = denoise_small(model, tile, self.card_offer());
+            let need = denoise_needs_of(model, tile);
+            short_of(&card, free, need, &what_at(tile), small)
+        }) {
+            why = w;
+        }
+        self.short = Some(why.clone());
+        self.short_failed = true;
+        Err(CardShort(why))
+    }
+
+    /// The tile the learned denoiser `model` runs at on the card: as it
+    /// was last loaded, else as a load would choose; in a test that sets
+    /// the card's memory, the default.
+    fn denoise_tile(&self, model: &'static Model) -> usize {
+        if let Some((tiling, _)) = self.denoiser_tiling(model) {
+            return tiling.tile;
+        }
+        #[cfg(any(test, feature = "testing"))]
+        if self.free_memory_by_test.is_some() {
+            return greycard_ai::denoise::DEFAULT_TILE;
+        }
+        greycard_ai::denoise::webgpu_tile(model)
+    }
+
     /// [`Ai::denoise_room_for`] for a denoiser on the card at `tile`.
     /// Short after its own give-back, the engine's working sets let go,
     /// and an export's waits ([`Ai::room`]): the largest of
@@ -936,7 +1761,7 @@ impl Ai {
     /// and the engine's own denoise stands in, or an export fails. The
     /// log says what was chosen and why. Where the card's memory is not
     /// known it runs as it is.
-    pub(crate) fn denoise_room_at(
+    pub fn denoise_room_at(
         &mut self,
         model: &'static Model,
         tile: usize,
@@ -1323,14 +2148,14 @@ impl Ai {
     /// merge's own models never give back), nor where the card's free
     /// memory is not known (unified memory). True when anything went.
     fn give_back_own(&mut self, keep_unet: bool) -> bool {
-        if self.free_memory().is_none() {
+        // Nor for a run nobody asked for ([`Ai::ahead_begins`]).
+        if self.takes_nothing || self.free_memory().is_none() {
             return false;
         }
         let Some(_hold) = give_back_lock() else {
             return false;
         };
-        let held = self.holds_sessions();
-        self.drop_sessions();
+        let held = self.let_go_sessions();
         let unet = !keep_unet && greycard_ai::remove::let_go_unet();
         #[cfg(any(test, feature = "testing"))]
         let unet = unet | (!keep_unet && self.let_go_unet_by_test());
@@ -1504,7 +2329,7 @@ impl Ai {
     /// it set ([`Ai::card_by_test`]).
     fn card_size(&self) -> Option<u64> {
         #[cfg(any(test, feature = "testing"))]
-        if self.free_memory_by_test.is_some() || self.fill_by_test.is_some() {
+        if self.free_memory_by_test.is_some() || self.fill_by_test.is_some() || free_is_by_test() {
             return self.card_by_test.flatten();
         }
         greycard_ai::runtime::webgpu_memory()
@@ -1681,6 +2506,12 @@ impl Ai {
             depth_lenses: _,
             depth_kept: _,
             depth_awaiting_fp16: _,
+            denoiser_ahead: _,
+            takes_nothing: _,
+            #[cfg(any(test, feature = "testing"))]
+                denoiser_by_test: _,
+            #[cfg(any(test, feature = "testing"))]
+                tiling_by_test: _,
             depth_given: _,
             #[cfg(any(test, feature = "testing"))]
             depth_test_loaded,
@@ -1714,8 +2545,10 @@ impl Ai {
             failed: _,
             windows: _,
             shown: _,
+            unmade: _,
             hidden_keys: _,
             refused: _,
+            op_unhelped: _,
             short_at_1024: _,
             due_at_512: _,
             lama_past_four: _,
@@ -1746,6 +2579,8 @@ impl Ai {
                 scene_runs: _,
             #[cfg(any(test, feature = "testing"))]
                 fill_by_test: _,
+            #[cfg(any(test, feature = "testing"))]
+                ram_by_test: _,
             #[cfg(any(test, feature = "testing"))]
                 f16_by_test: _,
             #[cfg(any(test, feature = "testing"))]
@@ -1779,6 +2614,7 @@ impl Ai {
             fill_short: _,
             mask_short: _,
             card_release: _,
+            fill_wanted: _,
             on_cpu: _,
             mask_cpu: _,
             stepped_down: _,
@@ -1837,6 +2673,12 @@ impl Ai {
             depth_lenses: _,
             depth_kept: _,
             depth_awaiting_fp16: _,
+            denoiser_ahead: _,
+            takes_nothing: _,
+            #[cfg(any(test, feature = "testing"))]
+                denoiser_by_test: _,
+            #[cfg(any(test, feature = "testing"))]
+                tiling_by_test: _,
             depth_given: _,
             #[cfg(any(test, feature = "testing"))]
                 depth_test_loaded: _,
@@ -1870,8 +2712,10 @@ impl Ai {
             failed: _,
             windows: _,
             shown: _,
+            unmade: _,
             hidden_keys: _,
             refused: _,
+            op_unhelped: _,
             short_at_1024: _,
             due_at_512: _,
             lama_past_four: _,
@@ -1902,6 +2746,8 @@ impl Ai {
                 scene_runs: _,
             #[cfg(any(test, feature = "testing"))]
                 fill_by_test: _,
+            #[cfg(any(test, feature = "testing"))]
+                ram_by_test: _,
             #[cfg(any(test, feature = "testing"))]
                 f16_by_test: _,
             #[cfg(any(test, feature = "testing"))]
@@ -1935,6 +2781,7 @@ impl Ai {
             fill_short: _,
             mask_short: _,
             card_release: _,
+            fill_wanted: _,
             on_cpu: _,
             mask_cpu: _,
             stepped_down: _,

@@ -102,8 +102,8 @@ pub struct Group {
     /// [`FITTED_FOLDER`]. None for a run of the match.
     pub look: Option<String>,
     /// True when this group was split out as a named camera recipe
-    /// (e.g. Fujifilm DR100 recipe with >= 20 frames), rather than a
-    /// base picture style.
+    /// (e.g. Fujifilm DR100, DR200, or DR400 recipe with >= 20 frames),
+    /// rather than a base picture style.
     pub recipe: bool,
 }
 
@@ -214,7 +214,7 @@ pub fn survey_library(
         let mut frames = Vec::new();
         let mut recipes = Vec::new();
         for f in lib.style_frames(&g, roots)? {
-            recipes.push(f.recipe);
+            recipes.push((f.recipe, f.lifted));
             frames.push(Frame {
                 path: f.path,
                 taken: f.taken,
@@ -258,6 +258,10 @@ pub(crate) enum Surveyed {
         exif: Box<greycard_library::Exif>,
         fixed: bool,
         recipe: Option<String>,
+        /// True for a lifted Fujifilm frame (DR200/DR400): pools into
+        /// its recipe group with `fixed = false` so DR100 frames are
+        /// preferred when 20 or more exist.
+        lifted: bool,
     },
     /// No style to group by, a merge of ours, or a file that would
     /// not read.
@@ -316,6 +320,7 @@ fn read_raw(path: &Path) -> Surveyed {
             exif: Box::new(greycard_library::Exif::from_probe(&probe)),
             fixed: style.is_fixed(),
             recipe: style.recipe,
+            lifted: probe.exposure_lift.is_some_and(|v| v != 0.0),
         },
         Err(e) => {
             tracing::warn!("{}: {e}", path.display());
@@ -390,6 +395,7 @@ pub(crate) fn survey_with(
             exif,
             fixed,
             recipe,
+            lifted,
         } = r
         else {
             no_style += 1;
@@ -421,7 +427,7 @@ pub(crate) fn survey_with(
             lens: exif.lens,
             fixed,
         });
-        entry.1.push(recipe);
+        entry.1.push((recipe, lifted));
     }
     let mut groups = split_recipes(by_key.into_values().collect());
     for g in &mut groups {
@@ -434,28 +440,34 @@ pub(crate) fn survey_with(
     }
 }
 
-type RecipeGroup = (Group, Vec<Option<String>>);
+type RecipeGroup = (Group, Vec<(Option<String>, bool)>);
 
-/// Split any deterministic DR100 recipe that has at least [`MIN_FRAMES`]
-/// frames out of its base group into its own fixed group, named
-/// `"{style}, {recipe}"`. Neutral frames, DR > 100% frames, and recipes
-/// with fewer than [`MIN_FRAMES`] frames stay in the base group (which
-/// is dropped if nothing remains in it).
+/// Split any deterministic recipe (DR100, or lifted DR200/DR400) that
+/// has at least [`MIN_FRAMES`] frames out of its base group into its
+/// own group, named `"{style}, {recipe}"`. Inside the recipe group,
+/// DR100 frames are marked `fixed = true` and lifted DR200/DR400 frames
+/// stay `fixed = false`, so [`sample`] prefers DR100 when at least
+/// [`MIN_FRAMES`] exist and fills from lifted frames of that same
+/// recipe otherwise. Neutral frames and recipes with fewer than
+/// [`MIN_FRAMES`] frames stay in the base group (which is dropped if
+/// nothing remains in it).
 fn split_recipes(groups: Vec<RecipeGroup>) -> Vec<Group> {
     let mut out = Vec::new();
     for (mut base, recipes) in groups {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for r in recipes.iter().flatten() {
-            *counts.entry(r.clone()).or_insert(0) += 1;
+        for (r, _) in &recipes {
+            if let Some(r) = r {
+                *counts.entry(r.clone()).or_insert(0) += 1;
+            }
         }
         let mut by_recipe: BTreeMap<String, Vec<Frame>> = BTreeMap::new();
         let mut kept = Vec::new();
         let frames = std::mem::take(&mut base.frames);
-        for (mut frame, recipe) in frames.into_iter().zip(recipes) {
+        for (mut frame, (recipe, lifted)) in frames.into_iter().zip(recipes) {
             if let Some(r) = recipe
                 && counts.get(r.as_str()).copied().unwrap_or(0) >= MIN_FRAMES
             {
-                frame.fixed = true;
+                frame.fixed = !lifted;
                 by_recipe.entry(r).or_default().push(frame);
             } else {
                 kept.push(frame);
@@ -2308,6 +2320,7 @@ mod tests {
             }),
             fixed: n.is_multiple_of(3),
             recipe: None,
+            lifted: false,
         }
     }
 
@@ -2319,18 +2332,23 @@ mod tests {
         let read = |path: &Path| {
             let n: usize = path.file_stem().unwrap().to_string_lossy().parse().unwrap();
             // 20 frames of recipe A, 10 of recipe B (< 20, stays in base),
-            // 5 neutral fixed, 3 DR200 (no recipe).
-            let (fixed, recipe) = if n < 20 {
+            // 5 neutral fixed, 3 neutral DR200 (no recipe).
+            let (fixed, recipe, lifted) = if n < 20 {
                 (
                     false,
                     Some("Color +2, Chrome Weak, Highlight -0.5, Shadow -0.5".into()),
+                    false,
                 )
             } else if n < 30 {
-                (false, Some("Color +3, Highlight -1, Shadow -1".into()))
+                (
+                    false,
+                    Some("Color +3, Highlight -1, Shadow -1".into()),
+                    false,
+                )
             } else if n < 35 {
-                (true, None)
+                (true, None, false)
             } else {
-                (false, None)
+                (false, None, true)
             };
             Surveyed::Styled {
                 maker: "Fujifilm".into(),
@@ -2344,11 +2362,12 @@ mod tests {
                 }),
                 fixed,
                 recipe,
+                lifted,
             }
         };
         let survey = survey_with(&files, &read, &|_, _| {}, &AtomicBool::new(false));
         assert_eq!(survey.groups.len(), 2);
-        // Base group keeps the 5 neutral + 10 sub-20 recipe + 3 DR200 frames.
+        // Base group keeps the 5 neutral + 10 sub-20 recipe + 3 neutral DR200 frames.
         let base = &survey.groups[0];
         assert_eq!(base.style, "Fujifilm Astia");
         assert_eq!(base.frames.len(), 18);
@@ -2365,6 +2384,105 @@ mod tests {
         );
         assert_eq!(rec.frames.len(), 20);
         assert_eq!(rec.fixed(), 20);
+    }
+
+    #[test]
+    fn lifted_dr_recipes_pool_into_same_group_preferring_dr100() {
+        // 24 pure-DR400 recipe A, 20 DR100 + 15 DR400 recipe B,
+        // 8 DR100 + 16 DR200 recipe C, 10 DR100 + 5 DR400 recipe D (< 20),
+        // 4 neutral DR400 frames.
+        let total = 24 + 35 + 24 + 15 + 4;
+        let files: Vec<PathBuf> = (0..total)
+            .map(|i| PathBuf::from(format!("/s/{}/{i:03}.RAF", ["a", "b"][i % 2])))
+            .collect();
+        let read = |path: &Path| {
+            let n: usize = path.file_stem().unwrap().to_string_lossy().parse().unwrap();
+            let (recipe, lifted) = if n < 24 {
+                (Some("Color +2, Highlight -2, Shadow +2".into()), true)
+            } else if n < 44 {
+                (Some("Color +3, Highlight -1".into()), false)
+            } else if n < 59 {
+                (Some("Color +3, Highlight -1".into()), true)
+            } else if n < 67 {
+                (Some("Chrome Strong, Highlight -1".into()), false)
+            } else if n < 83 {
+                (Some("Chrome Strong, Highlight -1".into()), true)
+            } else if n < 93 {
+                (Some("Shadow +1".into()), false)
+            } else if n < 98 {
+                (Some("Shadow +1".into()), true)
+            } else {
+                (None, true)
+            };
+            Surveyed::Styled {
+                maker: "Fujifilm".into(),
+                key: "Fujifilm Classic Neg.".into(),
+                exif: Box::new(greycard_library::Exif {
+                    camera: "Fujifilm GFX 50R".into(),
+                    make: "FUJIFILM".into(),
+                    model: "GFX 50R".into(),
+                    taken: Some(format!("2026-01-01 {:02}:{:02}:00", n / 60, n % 60)),
+                    ..Default::default()
+                }),
+                fixed: false,
+                recipe,
+                lifted,
+            }
+        };
+        let survey = survey_with(&files, &read, &|_, _| {}, &AtomicBool::new(false));
+        assert_eq!(survey.groups.len(), 4);
+
+        // Base group keeps only the 15 sub-20 recipe D + 4 neutral DR400 frames.
+        let base = &survey.groups[0];
+        assert_eq!(base.style, "Fujifilm Classic Neg.");
+        assert_eq!(base.frames.len(), 19);
+        assert_eq!(base.fixed(), 0);
+
+        // Mixed recipe C (8 DR100 + 16 DR200): pools all 24 into sample.
+        let rec_c = survey
+            .groups
+            .iter()
+            .find(|g| g.style == "Fujifilm Classic Neg., Chrome Strong, Highlight -1")
+            .unwrap();
+        assert!(rec_c.recipe);
+        assert_eq!(rec_c.frames.len(), 24);
+        assert_eq!(rec_c.fixed(), 8);
+        assert_eq!(rec_c.left_out(), 0);
+        assert_eq!(rec_c.candidates(), 24);
+
+        // Pure DR400 recipe A (0 DR100 + 24 DR400): splits out and plans a Fit.
+        let rec_a = survey
+            .groups
+            .iter()
+            .find(|g| g.style == "Fujifilm Classic Neg., Color +2, Highlight -2, Shadow +2")
+            .unwrap();
+        assert!(rec_a.recipe);
+        assert_eq!(rec_a.frames.len(), 24);
+        assert_eq!(rec_a.fixed(), 0);
+        assert_eq!(rec_a.candidates(), 24);
+        assert!(matches!(
+            plan(
+                std::slice::from_ref(rec_a),
+                &HashMap::new(),
+                DisplayCurve::Channels,
+                false
+            )[0],
+            Plan::Fit { .. }
+        ));
+
+        // Mixed recipe B (20 DR100 + 15 DR400): DR100 wins exclusively.
+        let rec_b = survey
+            .groups
+            .iter()
+            .find(|g| g.style == "Fujifilm Classic Neg., Color +3, Highlight -1")
+            .unwrap();
+        assert!(rec_b.recipe);
+        assert_eq!(rec_b.frames.len(), 35);
+        assert_eq!(rec_b.fixed(), 20);
+        assert_eq!(rec_b.left_out(), 15);
+        let sampled_b = sample(&rec_b.frames, SAMPLE);
+        assert_eq!(sampled_b.len(), 20);
+        assert!(sampled_b.iter().all(|f| f.fixed));
     }
 
     /// Four raws at a time, finishing in whatever order the reads take,

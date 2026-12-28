@@ -2,7 +2,6 @@ use std::rc::Rc;
 
 use crate::tr;
 use greycard_edit::curve::Channel;
-use greycard_edit::grading::Range;
 use greycard_edit::mask::Shape;
 use greycard_edit::{
     BaseSource, Color, Curves, Demosaic, Edit, Grain, Learned, Light, LocalWhite, Look, Mixer,
@@ -12,8 +11,8 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::panel::assets::{show_looks, show_profiles};
 use crate::panel::color::{
-    band_model, band_values, draw_wheels, grade_model, panel_tint, panel_white, read_grading,
-    show_bw_band, show_grade_range, show_mixer_band, show_tint,
+    band_model, band_values, panel_tint, panel_white, read_grading, show_bw_band, show_grading,
+    show_mixer_band, show_tint,
 };
 use crate::panel::crop::{read_geometry, show_geometry};
 use crate::panel::cull::{control_over_frame, leave_cull};
@@ -121,7 +120,8 @@ pub(crate) fn current_turn(st: &State) -> u8 {
 }
 
 /// How long the controls must rest before a develop starts, but for a
-/// held develop slider's ([`develop_held`]).
+/// held develop slider's ([`develop_held`]) and a section's switch with
+/// no develop in flight ([`only_a_switch`]).
 pub(crate) const DEBOUNCE_MS: u64 = 300;
 
 /// The slider a timing run moves: `--time-sharpen` the sharpen's
@@ -343,15 +343,31 @@ pub(crate) fn refused_waiting(st: &mut State, app: &App) -> bool {
 /// where the slider was let go: it is sent now, and the develop of the
 /// older value gives way to it. So is the develop in full of a drag
 /// drawn reduced ([`full_owed`]), whether or not a move waits; any
-/// other drag's last develop is the picture already.
+/// other drag's last develop is the picture already. Under a film the
+/// reduced print of where it was let go lands first, and the one in full
+/// follows its answer ([`last_print_due`]).
 pub(crate) fn slider_released(st: &mut State, app: &App, worker: &Worker) {
     if st.develop.save_timer.running() {
         st.develop.save_timer.restart();
     }
     st.develop.held_reduced.said = None;
-    if move_waits(st) || full_owed(st) {
+    if last_print_due(st) {
+        if move_waits(st) {
+            let by = st.develop.held_reduced.by;
+            send_develop_as(st, app, worker, Sending::Held(by));
+        }
+    } else if move_waits(st) || full_owed(st) {
         send_develop(st, app, worker);
     }
+}
+
+/// Whether a drag's reduced print is still to land, under a film at fit.
+/// It is let land, of the drag's last move, before the whole print is
+/// asked for: it stays up while that is made, where the worker would
+/// else make a quick one with a weaker grain
+/// (`greycard_engine::worker`'s `held::print_up`).
+fn last_print_due(st: &State) -> bool {
+    in_flight(st) && full_owed(st) && st.develop.edit.film.acts() && st.develop.zoom == 0.0
 }
 
 /// Whether the edit's last develop sent was a held slider's reduced one
@@ -367,7 +383,8 @@ pub(crate) fn full_owed(st: &State) -> bool {
 /// held. Asked as a tab changes and on every frame.
 pub(crate) fn full_when_due(st: &mut State, app: &App, worker: &Worker) {
     let held = app.global::<crate::SliderHold>().get_held();
-    if full_owed(st) && st.culling.cull.is_none() && (!held || st.develop.zoom > 0.0) {
+    let due = !held && !last_print_due(st) || st.develop.zoom > 0.0;
+    if full_owed(st) && st.culling.cull.is_none() && due {
         if !held {
             st.develop.held_reduced.said = None;
         }
@@ -406,8 +423,8 @@ pub(crate) fn hold_ends(app: &App) {
 /// it due.
 pub(crate) fn schedule_save(st: &mut State, app_weak: slint::Weak<App>) {
     // The history's Reset to Original follows the panel at once, not
-    // the step the timer records; and a wheel in hand is put down by
-    // a control of another section.
+    // the step the timer records; and a wheel or the curve's dropper
+    // in hand is put down by a control of another section.
     if let Some(app) = app_weak.upgrade() {
         if refused_waiting(st, &app) {
             return;
@@ -415,6 +432,7 @@ pub(crate) fn schedule_save(st: &mut State, app_weak: slint::Weak<App>) {
         let panel = read_edit(&app, &st.develop.edit, st.develop.target);
         crate::panel::reset::show_panel_resettable(st, &app, &panel);
         crate::panel::color::keep_wheel(st, &app);
+        crate::panel::curve::keep_dropper(st, &app, &panel);
         // Timed for the log, only while it takes debug: the clock is not
         // read otherwise.
         let timed = tracing::enabled!(tracing::Level::DEBUG).then(std::time::Instant::now);
@@ -666,7 +684,9 @@ fn record_owed(st: &mut State) {
         return;
     }
     let held = held_edits(st);
-    for edit in owed {
+    for mut edit in owed {
+        // An unpainted Quick Brush's mask is no state, here as in a save.
+        crate::panel::mask::discard_empty_brush(&mut edit);
         if let Some(edit) = overrides_ended(st, edit)
             && let Some(mut line) = st.line_mut(c)
         {
@@ -722,6 +742,9 @@ fn overrides_ended(st: &mut State, edit: Edit) -> Option<Edit> {
 /// a preset or a paste over it), without writing the sidecar; true
 /// when that was news to the history. Nothing while the panel is the
 /// command line's overrides unmoved ([`panel_state`]), or in culling.
+///
+/// A Quick Brush's settings moved alone are no news to the history, so
+/// they are written here: the caller writes only what it is told of.
 pub(crate) fn record_panel(st: &mut State, app: &App) -> bool {
     // Never in culling, for the reason `save_edit` gives.
     if st.culling.cull.is_some() {
@@ -738,10 +761,19 @@ pub(crate) fn record_panel(st: &mut State, app: &App) -> bool {
     // The stocks a first change named, on show.
     crate::panel::film::show_stocks(app, &edit.film);
     let at = spot(st, c);
-    let recorded = panel_state(st, edit)
-        .is_some_and(|edit| st.line_mut(c).is_some_and(|mut l| l.record(edit)));
+    let (mut recorded, mut brush) = (false, false);
+    if let Some(edit) = panel_state(st, edit)
+        && let Some(mut line) = st.line_mut(c)
+    {
+        brush = line.keep_brush_settings(&edit);
+        recorded = line.record(edit);
+    }
     // A step owed recorded first is news too.
-    recorded || spot(st, c) != at
+    let news = recorded || spot(st, c) != at;
+    if brush && !news {
+        crate::sidecars::save_sidecar_if_writable(st, c);
+    }
+    news
 }
 
 /// Record `edit` as the current file's, and write its sidecar if that
@@ -826,14 +858,18 @@ fn save_edit_with(st: &mut State, mut edit: Edit, rested: bool) -> bool {
         return st.line(c).is_some_and(|l| *l.current() != edit);
     }
     let held = if rested { held_edits(st) } else { Vec::new() };
+    // What a Quick Brush's next stroke is set to is written with the
+    // mask, and is no step.
+    let mut brush = false;
     let recorded = st.line_mut(c).is_some_and(|mut l| {
+        brush = l.keep_brush_settings(&edit);
         if rested {
             l.record_rested(edit, &held)
         } else {
             l.record(edit)
         }
     });
-    if !recorded && spot(st, c) == at {
+    if !recorded && !brush && spot(st, c) == at {
         return false;
     }
     crate::sidecars::save_sidecar_if_writable(st, c);
@@ -995,33 +1031,45 @@ fn develop_at_rest(
 /// Develop `st.edit` now, at a new generation, in place of any develop
 /// waiting on the rest.
 fn send_develop(st: &mut State, app: &App, worker: &Worker) {
-    send_develop_by(st, app, worker, None);
+    send_develop_as(st, app, worker, Sending::Whole);
 }
 
-/// [`send_develop`], reduced `by` a factor for a held slider, the
-/// develop in full owed after it.
-fn send_develop_by(st: &mut State, app: &App, worker: &Worker, by: Option<u32>) {
+/// How a develop is sent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Sending {
+    /// The edit's own, waited for.
+    Whole,
+    /// Along the drag of a held slider, in short submissions so that its
+    /// handle is drawn between them (`worker::Job::DevelopHeld`):
+    /// reduced by a factor, the develop in full owed after it, or in
+    /// full.
+    Held(Option<u32>),
+}
+
+/// [`send_develop`], sent `how`.
+fn send_develop_as(st: &mut State, app: &App, worker: &Worker, how: Sending) {
     if !develops_here(st) {
         return;
     }
     st.develop.debounce.stop();
     st.develop.generation += 1;
     st.develop.live = Some((st.develop.generation, false));
-    st.develop.held_reduced.owed = by.map(|_| st.develop.generation);
+    st.develop.held_reduced.owed =
+        matches!(how, Sending::Held(Some(_))).then_some(st.develop.generation);
     app.set_status(tr!("developing...").into());
     app.set_busy(true);
     let edit = edit_to_develop(app, &st.develop.edit);
     let generation = st.develop.generation;
     let (turn, of) = (current_turn(st), develop_of(st));
-    worker.send(match by {
-        Some(factor) => Job::DevelopHeld {
+    worker.send(match how {
+        Sending::Held(factor) => Job::DevelopHeld {
             edit,
             generation,
             turn,
             of,
             factor,
         },
-        None => Job::Develop {
+        Sending::Whole => Job::Develop {
             edit,
             generation,
             turn,
@@ -1047,6 +1095,39 @@ fn only_the_white(was: &Edit, now: &Edit) -> bool {
     was.white_balance != now.white_balance && whitened == *now
 }
 
+/// Whether `now` is `was` with a section the engine develops switched
+/// on or off. A click is the whole of the change, so its develop is sent
+/// at once; one made while a develop is in flight waits for the rest, so
+/// a run of clicks asks for one develop at its start and one after it.
+fn only_a_switch(was: &Edit, now: &Edit) -> bool {
+    let mut switched = was.clone();
+    for (to, from) in [
+        (&mut switched.noise.enabled, now.noise.enabled),
+        (&mut switched.lens.enabled, now.lens.enabled),
+        (&mut switched.detail.enabled, now.detail.enabled),
+        (&mut switched.sharpen.enabled, now.sharpen.enabled),
+        (&mut switched.retouch.enabled, now.retouch.enabled),
+        (&mut switched.negative.enabled, now.negative.enabled),
+        (&mut switched.film.enabled, now.film.enabled),
+        (&mut switched.lens_blur.enabled, now.lens_blur.enabled),
+        (
+            &mut switched.effects.bloom.enabled,
+            now.effects.bloom.enabled,
+        ),
+        (
+            &mut switched.effects.halation.enabled,
+            now.effects.halation.enabled,
+        ),
+        (
+            &mut switched.effects.diffusion.enabled,
+            now.effects.diffusion.enabled,
+        ),
+    ] {
+        *to = from;
+    }
+    was != now && switched == *now
+}
+
 /// Whether `now` is `was` with another Texture, Clarity, Structure, or
 /// Dehaze of the picture's own.
 fn only_the_detail(was: &Edit, now: &Edit) -> bool {
@@ -1058,19 +1139,38 @@ fn only_the_detail(was: &Edit, now: &Edit) -> bool {
     was.detail != now.detail && moved == *now
 }
 
+/// Whether `now` is `was`, a film's print, with another Exposure, which
+/// the film spends, or another of the Effects or of the film's own
+/// values.
+fn only_the_print(was: &Edit, now: &Edit) -> bool {
+    let mut moved = was.clone();
+    moved.light.exposure = now.light.exposure;
+    moved.effects = now.effects;
+    moved.film = now.film.clone();
+    was.film.acts() && now.film.acts() && was != now && moved == *now
+}
+
 /// What the develop of a held slider's move from `was` is reduced by:
-/// Texture, Clarity, Structure, or Dehaze on a view at fit that shows the picture
-/// at half its size or under, and an edit nothing of which is drawn over
-/// the whole picture's size. None is in full, as every other slider's
-/// is. Said in the log, once a drag, for the four.
+/// Texture, Clarity, Structure, or Dehaze, or under a film what its print
+/// is made by, on a view at fit that shows the picture at half its size
+/// or under, and an edit nothing of which is drawn over the whole
+/// picture's size. None is in full, as every other slider's is, and as
+/// these are on a device not trusted with the reduced picture. Said in
+/// the log, once a drag, for these.
 fn held_by(st: &mut State, was: &Edit) -> Option<u32> {
-    if !only_the_detail(was, &st.develop.edit) {
+    let now = &st.develop.edit;
+    if !only_the_detail(was, now) && !only_the_print(was, now) {
         return None;
     }
     let seen = st.develop.seen_told.filter(|_| st.develop.zoom == 0.0);
-    let by = seen
-        .filter(|_| greycard_engine::stages::may_reduce_held(&st.develop.edit))
-        .and_then(|s| greycard_engine::stages::held_factor(s.zoom));
+    let by = match greycard_engine::stages::held_purpose(
+        &st.develop.edit,
+        seen.map(|s| s.zoom),
+        !st.develop.held_in_full,
+    ) {
+        greycard_engine::stages::Purpose::Held(factor) => Some(factor),
+        _ => None,
+    };
     if st.develop.held_reduced.said != Some(by) {
         st.develop.held_reduced.said = Some(by);
         let (w, h) = st.develop.shown_size;
@@ -1092,7 +1192,9 @@ fn held_by(st: &mut State, was: &Edit) -> Option<u32> {
 /// and a later move takes its place, since what is sent is `st.edit` as
 /// it stands then. One that changed nothing (a drag on past the track's
 /// end) is nothing to develop. False for a white balance's, which the
-/// viewport draws: it waits on the rest.
+/// viewport draws: it waits on the rest. Under a film a reduced move does
+/// not wait for a develop in full, a whole print, sent at a pause
+/// ([`print_at_a_pause`]) or by the drag before: that gives way to it.
 fn develop_held(st: &mut State, app: &App, worker: &Worker, was: &Edit) -> bool {
     if *was == st.develop.edit {
         return true;
@@ -1102,14 +1204,52 @@ fn develop_held(st: &mut State, app: &App, worker: &Worker, was: &Edit) -> bool 
     }
     let by = held_by(st, was);
     st.develop.held_reduced.by = by;
-    if in_flight(st) {
+    st.develop.held_reduced.paused = false;
+    let whole_print = by.is_some() && st.develop.edit.film.acts() && !full_owed(st);
+    if in_flight(st) && !whole_print {
         st.develop.live = Some((st.develop.generation, true));
         // A rest begun before the press sends nothing beside it.
         st.develop.debounce.stop();
     } else {
-        send_develop_by(st, app, worker, by);
+        send_develop_as(st, app, worker, Sending::Held(by));
     }
     true
+}
+
+/// The whole print, once a slider held under a film has been still for
+/// [`DEBOUNCE_MS`]: at once, or as the reduced develop still in flight
+/// lands ([`develop_answered`]). Started over by every move, and nothing
+/// for a drag developed in full.
+fn print_at_a_pause(
+    st: &mut State,
+    state: Rc<Shared>,
+    worker: Rc<Worker>,
+    app_weak: slint::Weak<App>,
+) {
+    if st.develop.held_reduced.by.is_none() || !st.develop.edit.film.acts() {
+        st.develop.held_pause.stop();
+        return;
+    }
+    st.develop.held_pause.start(
+        slint::TimerMode::SingleShot,
+        std::time::Duration::from_millis(DEBOUNCE_MS),
+        move || {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let st = &mut *state.borrow_mut();
+            // Let go, or left with its frame or for culling, the drag has
+            // had its develop in full, or needs none.
+            let held = app.global::<crate::SliderHold>().get_held();
+            if !held || !full_owed(st) || st.culling.cull.is_some() {
+                return;
+            }
+            st.develop.held_reduced.paused = true;
+            if !in_flight(st) {
+                send_develop(st, &app, &worker);
+            }
+        },
+    );
 }
 
 /// Whether a held slider's move waits on the develop in flight.
@@ -1121,17 +1261,27 @@ fn move_waits(st: &State) -> bool {
 /// flight, and a move that waited on it is sent. Told at its first
 /// answer, the first round's where a settle follows, so the next move's
 /// develop has the settle give way rather than wait for it. A reduced
-/// one answered with its slider gone is followed by the one in full.
+/// one answered with its slider gone, or still for a while under a film
+/// ([`print_at_a_pause`]), is followed by the one in full; under a film
+/// by the reduced one of the move that waited first ([`last_print_due`]).
 pub(crate) fn develop_answered(st: &mut State, app: &App) {
     let waited = move_waits(st);
     st.develop.live = None;
     let held = app.global::<crate::SliderHold>().get_held();
-    if !(waited || full_owed(st) && !held) {
+    let paused = st.develop.held_reduced.paused;
+    if !(waited || full_owed(st) && (!held || paused)) {
         return;
     }
-    let by = (st.develop.held_reduced.by).filter(|_| held && st.develop.zoom == 0.0);
+    let last = waited && st.develop.edit.film.acts();
+    let moving = held && !paused;
+    let by = (st.develop.held_reduced.by).filter(|_| (moving || last) && st.develop.zoom == 0.0);
+    let how = if moving || by.is_some() {
+        Sending::Held(by)
+    } else {
+        Sending::Whole
+    };
     if let Some(worker) = WORKER.with(|w| w.borrow().clone()) {
-        send_develop_by(st, app, &worker, by);
+        send_develop_as(st, app, &worker, how);
     }
 }
 
@@ -1327,7 +1477,7 @@ pub(crate) fn read_edit(app: &App, base: &Edit, target: Option<usize>) -> Edit {
             }
             brush.radius = app.get_brush_size().clamp(0.002, 0.5);
             brush.feather = app.get_brush_feather().clamp(0.0, 1.0);
-            brush.flow = app.get_brush_flow().clamp(0.0, 1.0);
+            brush.opacity = app.get_brush_flow().clamp(0.0, 1.0);
             brush.dab_flow = app.get_brush_dab_flow().clamp(0.01, 1.0);
             brush.op = greycard_edit::brush::Op::from_name(app.get_brush_op().as_str())
                 .unwrap_or_default();
@@ -1884,14 +2034,7 @@ pub(crate) fn show_edit(st: &State, edit: &Edit, app: &App, target: Option<usize
     app.set_negative_black(edit.negative.black[0]);
     app.set_negative_white(edit.negative.white[0]);
     app.set_negative_auto_black_white(edit.negative.auto_black_white);
-    app.set_grading_enabled(look.grading.enabled);
-    app.set_grade_hues(grade_model(&Range::ALL.map(|r| look.grading.wheel(r).hue)));
-    app.set_grade_saturations(grade_model(
-        &Range::ALL.map(|r| look.grading.wheel(r).saturation),
-    ));
-    app.set_grade_balance(look.grading.balance);
-    show_grade_range(app);
-    draw_wheels(app);
+    show_grading(app, &look.grading);
     app.set_tint_enabled(look.tint.enabled);
     app.set_tint_hue(look.tint.hue);
     app.set_tint_amount(look.tint.amount);
@@ -1948,6 +2091,7 @@ pub(crate) fn show_edit(st: &State, edit: &Edit, app: &App, target: Option<usize
     // The look as the panel now holds it, the baseline for the next
     // change (see `mask::look_edited`).
     *st.develop.look_seen.borrow_mut() = Some(read_look(app));
+    crate::panel::curve::dropper_over(st, app, edit, target);
     // The headers' resets, by this edit against the frame's Original.
     crate::panel::section_reset::show_section_resets(st, app, edit, target);
 }
@@ -2206,8 +2350,8 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
         });
     }
     // A change the engine must see: the viewport previews what it can
-    // at once, and the develop follows a held slider, or waits until
-    // the controls rest.
+    // at once, and the develop follows a held slider or a section's
+    // switch, or waits until the controls rest.
     {
         let (state, worker, app_weak) = (state.clone(), worker.clone(), app.as_weak());
         app.on_develop_changed(move || {
@@ -2275,11 +2419,16 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             // again behind this one; its change rides in this
             // develop, the panel read above.
             let send_now = std::mem::take(&mut st.develop.send_now);
-            if send_now {
+            // A section's switch goes at once too, unless a develop is
+            // in flight.
+            let switched = !in_flight(&st) && only_a_switch(&was, &st.develop.edit);
+            if send_now || switched {
                 st.develop.debounce.stop();
                 send_develop(&mut st, &app, &worker);
             } else if !held || !develop_held(&mut st, &app, &worker, &was) {
                 develop_at_rest(&mut st, state.clone(), worker.clone(), app.as_weak());
+            } else if was != st.develop.edit {
+                print_at_a_pause(&mut st, state.clone(), worker.clone(), app.as_weak());
             }
         });
     }

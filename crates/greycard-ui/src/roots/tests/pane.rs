@@ -29,7 +29,7 @@ fn the_pane_lists_the_roots_with_their_counts() {
     let mut st = state.borrow_mut();
     st.views.index_reader = Some(greycard_library::Library::open_read_only(&db).unwrap());
     st.views.library.roots.add(&a).unwrap();
-    recount(&mut st);
+    recount(&mut st, &app);
     show(&st, &app);
     let chips = app.get_library_roots();
     assert_eq!(chips.row_count(), 1);
@@ -50,7 +50,7 @@ fn the_pane_lists_the_roots_with_their_counts() {
     let mut st = state.borrow_mut();
     st.views.library.roots.add(&b).unwrap();
     st.views.view = View::Roots(None);
-    recount(&mut st);
+    recount(&mut st, &app);
     show(&st, &app);
     assert_eq!(app.get_library_all_count(), 4);
     assert!(app.get_library_all_on());
@@ -795,7 +795,7 @@ fn a_roots_row_opens_the_root_as_the_switch_says() {
         st.views.index_reader = Some(greycard_library::Library::open_read_only(&db).unwrap());
         st.views.sort = crate::sort::Kept::by_name();
         st.views.library.roots.add(&root).unwrap();
-        recount(&mut st);
+        recount(&mut st, &app);
     }
     let path = root.to_string_lossy().into_owned();
     let pick = |p: &str| {
@@ -883,7 +883,7 @@ fn a_roots_row_opens_the_root_as_the_switch_says() {
     {
         let mut st = state.borrow_mut();
         st.views.index_reader = Some(greycard_library::Library::open_read_only(&db).unwrap());
-        recount(&mut st);
+        recount(&mut st, &app);
     }
     pick(&path);
     assert_eq!(state.borrow().views.view, own);
@@ -951,7 +951,7 @@ fn a_roots_count_changing_moves_nothing_in_the_left_pane() {
                 .list
                 .push(crate::collections::Collection::new(&format!("c{k}")));
         }
-        recount(&mut st);
+        recount(&mut st, &app);
     }
     open_view(&state, &app, &worker, View::Roots(Some(archive.clone())));
     land_all(&state, &app, &worker);

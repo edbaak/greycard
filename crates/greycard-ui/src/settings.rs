@@ -10,10 +10,12 @@
 //! never closes cleanly. Trouble either way is ignored: a
 //! preference is not worth an error, and the defaults are good. A file
 //! that will not parse is set aside as `settings.json.bad` rather than
-//! written over, and only a change writes the file again.
+//! written over, and only a change writes the file again. One that will
+//! not read is left as it is.
 
 use std::path::{Path, PathBuf};
 
+use greycard_engine::settings::MOST_FILE;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use greycard_engine::settings::Shared;
@@ -257,6 +259,13 @@ pub struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     pub mask_rows: Option<u32>,
+    /// Filmstrip layout and thumbnail display preferences. Written on change
+    /// and omitted when equal to the default.
+    #[serde(
+        deserialize_with = "strip_look_leniently",
+        skip_serializing_if = "StripLook::is_default"
+    )]
+    pub strip_look: StripLook,
     /// Whether a rating, flag or label key in culling moves the
     /// selection on to the next frame. Off by default: the key and
     /// the arrow are two presses until a culler asks for one.
@@ -368,6 +377,11 @@ pub struct Settings {
     /// Off by default: a folder's own frames are the cheap way into a
     /// large archive. Written as the switch is flipped.
     pub folder_tree_subfolders: bool,
+    /// The folders made from a row's menu in FOLDERS that the index has
+    /// no frame in yet: kept in their root's tree, which is the index's
+    /// and would not show them, until a frame is found in them or they
+    /// are gone from the disk.
+    pub made_folders: Vec<PathBuf>,
     /// Whether the CAMERA PROFILE list shows every camera's profiles,
     /// grouped by camera, or only the open frame's camera's. Off by
     /// default. A view of the list, not part of any edit. Written as
@@ -423,6 +437,12 @@ pub struct Settings {
     /// `panel::crop::aspect_key` spells it ("3:2", "Custom 7:3"):
     /// what "Last used" opens under. Written as it is picked.
     pub crop_last: String,
+    /// The Portrait switch "Last used" opens with, where it was last
+    /// turned against the frame's way up: true for a tall crop even
+    /// on a wide frame, false for a wide one even on a tall frame.
+    /// None (and a file from before it) follows each frame. Written
+    /// as the switch is turned or a ratio picked.
+    pub crop_last_portrait: Option<bool>,
     /// The ratios typed in the crop's custom box and kept in its aspect
     /// list, as the box reads them ("7:3", "2.7:1"), the latest first, a
     /// few at most. Written as one is accepted.
@@ -507,9 +527,10 @@ pub struct Settings {
 
 /// The Settings sheet's categories, top to bottom, by the names the
 /// sheet shows.
-pub const CATEGORIES: [&str; 7] = [
+pub const CATEGORIES: [&str; 8] = [
     "Interface",
     "Library",
+    "Filmstrip",
     "Editing",
     "Export",
     "Models",
@@ -765,6 +786,88 @@ where
             Ok(true)
         }
     }
+}
+
+/// Persisted filmstrip layout and thumbnail display options.
+///
+/// Edge-to-edge mode (`Tiling::Fitted`) hides the name and bottom rating rows
+/// without overwriting `names` or `ratings`, so those choices return if the
+/// user switches back to tiles. Defaults to flexible-width tiles with all elements
+/// shown and ratings below the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct StripLook {
+    pub(crate) layout: crate::strip::Tiling,
+    pub(crate) names: bool,
+    pub(crate) ratings: crate::strip::Ratings,
+    pub(crate) marks: bool,
+    pub(crate) dividers: bool,
+}
+
+impl Default for StripLook {
+    fn default() -> Self {
+        StripLook {
+            layout: crate::strip::Tiling::default(),
+            names: true,
+            ratings: crate::strip::Ratings::Below,
+            marks: true,
+            dividers: true,
+        }
+    }
+}
+
+impl StripLook {
+    fn is_default(&self) -> bool {
+        *self == StripLook::default()
+    }
+}
+
+/// Lenient deserializer for `strip_look`: unknown layout/ratings values or
+/// wrongly typed switches fall back field-by-field to defaults, and any
+/// non-object value falls back to `StripLook::default()`.
+fn strip_look_leniently<'de, D>(d: D) -> Result<StripLook, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let default = StripLook::default();
+    let serde_json::Value::Object(map) = serde_json::Value::deserialize(d)? else {
+        tracing::warn!("settings: strip_look is not an object, using default");
+        return Ok(default);
+    };
+    let switch = |key: &str, default: bool| match map.get(key) {
+        Some(serde_json::Value::Bool(b)) => *b,
+        None => default,
+        Some(other) => {
+            tracing::warn!("settings: strip_look.{key}: {other} is not a switch");
+            default
+        }
+    };
+    let layout = match map.get("layout") {
+        None => default.layout,
+        Some(value) => value
+            .as_str()
+            .and_then(crate::strip::Tiling::named)
+            .unwrap_or_else(|| {
+                tracing::warn!("settings: strip_look.layout: {value} is no layout");
+                default.layout
+            }),
+    };
+    let ratings = match map.get("ratings") {
+        None => default.ratings,
+        Some(value) => value
+            .as_str()
+            .and_then(crate::strip::Ratings::named)
+            .unwrap_or_else(|| {
+                tracing::warn!("settings: strip_look.ratings: {value} is no place");
+                default.ratings
+            }),
+    };
+    Ok(StripLook {
+        layout,
+        names: switch("names", default.names),
+        ratings,
+        marks: switch("marks", default.marks),
+        dividers: switch("dividers", default.dividers),
+    })
 }
 
 /// A pane's size: a positive number, else none, so a hand edit never
@@ -1120,6 +1223,7 @@ impl Default for Settings {
             right_width: None,
             strip_photo: None,
             mask_rows: None,
+            strip_look: StripLook::default(),
             cull_move_on: false,
             loupe_cull: false,
             cull_developed: false,
@@ -1139,6 +1243,7 @@ impl Default for Settings {
             filter_tabs: Vec::new(),
             filter_tabs_loupe: Vec::new(),
             folder_tree_subfolders: false,
+            made_folders: Vec::new(),
             profiles_all_cameras: false,
             thumb_cache_mb: greycard_library::thumbs::DEFAULT_CAP / (1024 * 1024),
             preview_cache_mb: greycard_library::thumbs::DEFAULT_PREVIEW_CAP / (1024 * 1024),
@@ -1151,6 +1256,7 @@ impl Default for Settings {
             sync_shift: SyncShift::default(),
             crop_start: "Original".into(),
             crop_last: "Free".into(),
+            crop_last_portrait: None,
             crop_saved_aspects: Vec::new(),
             crop_overlay: "Thirds".into(),
             crop_overlay_turn: 0,
@@ -1224,7 +1330,8 @@ pub fn install_id() -> Option<String> {
 /// waits a moment for the other's write before taking it.
 fn install_id_at(file: &Path) -> Option<String> {
     let read = || {
-        let text = std::fs::read_to_string(file).ok()?;
+        let bytes = greycard_core::fs::read_regular(file, MOST_FILE).ok()?;
+        let text = String::from_utf8(bytes).ok()?;
         let id = text.trim();
         (id.len() == 16 && id.chars().all(|c| c.is_ascii_hexdigit())).then(|| id.to_string())
     };
@@ -1313,9 +1420,19 @@ impl Settings {
 
     /// The start's read: the settings, and whether the file would not
     /// parse and was set aside, so the close knows the defaults it
-    /// holds are no one's choice.
+    /// holds are no one's choice. After one that would not read,
+    /// `change_at` writes nothing to it for the whole run.
     pub fn load_at_start() -> (Self, bool) {
-        path().map(|p| Self::read(&p, true)).unwrap_or_default()
+        let Some(path) = path() else {
+            return Default::default();
+        };
+        let (settings, found) = Self::read(&path, true);
+        if found == Found::Unread
+            && let Ok(mut u) = UNREAD.lock()
+        {
+            u.insert(path);
+        }
+        (settings, found == Found::SetAside)
     }
 
     /// The file as a run that writes none reads it (a headless import
@@ -1357,35 +1474,61 @@ impl Settings {
     /// Read the file at `path`, change it, and write it back when the
     /// change changed something. A file that will not parse was set
     /// aside by the read, so what is written is the defaults and the
-    /// change, never over what the user had.
+    /// change, never over what the user had. One that would not read
+    /// may be whole, so nothing is written: not now, nor in a run whose
+    /// start could not read it, since the window's lists and choices
+    /// are then the defaults even once the file reads again.
     pub fn change_at(path: &std::path::Path, change: impl FnOnce(&mut Self)) -> Self {
-        let read = Self::load_from(path);
+        let (read, found) = Self::read(path, true);
         let mut changed = read.clone();
         change(&mut changed);
-        if changed != read {
-            changed.save_to(path);
+        if changed == read {
+            return changed;
         }
+        if found == Found::Unread || UNREAD.lock().is_ok_and(|u| u.contains(path)) {
+            let why = if found == Found::Unread {
+                "would not read"
+            } else {
+                "would not read at the start"
+            };
+            let said = format!(
+                "settings {}: a change not saved, the file {why}",
+                path.display()
+            );
+            // Every landed develop comes here: warned of once.
+            if first(&SKIPPED, path) {
+                tracing::warn!("{said}");
+            } else {
+                tracing::debug!("{said}");
+            }
+            return changed;
+        }
+        changed.save_to(path);
         changed
     }
 
-    /// The file, and whether it was set aside. None there is the
+    /// The file, and how it was found. None there is the
     /// defaults; one that will not read is the defaults, with a
     /// warning, since they then appear from nowhere. One that will not
     /// parse is moved aside as `.json.bad` (`aside`), over an older
     /// one, so no write of this run's can put a typo out of reach.
-    fn read(path: &std::path::Path, aside: bool) -> (Self, bool) {
-        let bytes = match std::fs::read(path) {
+    fn read(path: &std::path::Path, aside: bool) -> (Self, Found) {
+        let bytes = match greycard_core::fs::read_regular(path, MOST_FILE) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Default::default(),
             Err(e) => {
-                tracing::warn!("settings {}: {e}; defaults", path.display());
-                return Default::default();
+                if first(&FAILED, path) {
+                    tracing::warn!("settings {}: {e}; defaults", path.display());
+                } else {
+                    tracing::debug!("settings {}: {e}; defaults", path.display());
+                }
+                return (Self::default(), Found::Unread);
             }
         };
         let e = match serde_json::from_slice::<Self>(&bytes) {
             Ok(mut settings) => {
                 settings.carry_start_view();
-                return (settings, false);
+                return (settings, Found::AsIs);
             }
             Err(e) => e,
         };
@@ -1413,7 +1556,7 @@ impl Settings {
                 aside.display()
             ),
         }
-        (Self::default(), true)
+        (Self::default(), Found::SetAside)
     }
 
     /// An earlier build's `start_view` carried over: "Library" opens the
@@ -1478,6 +1621,34 @@ impl Settings {
     }
 }
 
+/// How `Settings::read` found the file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Found {
+    /// Read, not there, or broken and left where it is.
+    #[default]
+    AsIs,
+    /// It would not parse and was moved aside.
+    SetAside,
+    /// It is there, or may be, and would not read.
+    Unread,
+}
+
+/// The settings files the start could not read (`Settings::change_at`).
+static UNREAD: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// The settings files a change was not saved to, and those a read
+/// failed on, each warned of once (`first`).
+static SKIPPED: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+static FAILED: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Whether `path` is new to `said`, and in it from now on.
+fn first(said: &std::sync::Mutex<std::collections::BTreeSet<PathBuf>>, path: &Path) -> bool {
+    said.lock().is_ok_and(|mut s| s.insert(path.to_path_buf()))
+}
+
 /// The settings files this process has written (`Settings::written`).
 static WRITTEN: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
@@ -1506,6 +1677,19 @@ mod tests {
         crate::testing::remove_dir_retry(&dir);
     }
 
+    /// A pipe in the settings' place is the defaults at once, and stays:
+    /// nothing is written over a file that was not read.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_the_settings_place_is_refused() {
+        let dir = crate::testing::scratch_dir("settings-pipe");
+        let (file, path) = (dir.join("settings.json"), dir.join("settings.json"));
+        let read = move || Settings::load_from(&path) == Settings::default();
+        assert!(greycard_core::testing::read_of_a_pipe(&file, read));
+        assert!(file.symlink_metadata().is_ok());
+        crate::testing::remove_dir_retry(&dir);
+    }
+
     /// A file that will not parse is moved aside, over an older one,
     /// and read as the defaults; a change then writes the defaults and
     /// the change, and one that changes nothing writes nothing.
@@ -1531,6 +1715,70 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&aside).unwrap(), "{ not json");
         crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// A file that is there and will not read is left as it is by a
+    /// change, which comes back made over the defaults.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_will_not_read_is_never_written_over() {
+        let dir = crate::testing::scratch_dir("settings-unread");
+        let file = dir.join("settings.json");
+        let kept = deny(&file);
+        let changed = Settings::change_at(&file, |s| s.ui_scale = 125);
+        assert_eq!(changed.ui_scale, 125);
+        allow(&file);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), kept);
+        // It reads again: the next change is written over it.
+        Settings::change_at(&file, |s| s.ui_scale = 125);
+        let read = Settings::load_from(&file);
+        assert_eq!((read.ui_scale, read.language.as_str()), (125, "fr"));
+        crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// A file the start could not read is not written by that run, even
+    /// once it reads: what the window holds is the defaults.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_unread_at_the_start_is_left_for_the_run() {
+        let dir = crate::testing::scratch_dir("settings-unread-start");
+        let file = dir.join("settings.json");
+        let kept = deny(&file);
+        use_file(Some(file.clone()));
+        assert_eq!(Settings::load_at_start(), (Settings::default(), false));
+        allow(&file);
+        let changed = Settings::change(|s| s.ui_scale = 125);
+        assert_eq!((changed.ui_scale, changed.language.as_str()), (125, "fr"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), kept);
+        // The read and the skipped save have each been warned of.
+        assert!(!first(&FAILED, &file) && !first(&SKIPPED, &file));
+        use_file(None);
+        crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// A settings file with French chosen, then a link to itself put in
+    /// its place, which no read follows, root's included: what it held.
+    #[cfg(unix)]
+    fn deny(file: &Path) -> String {
+        let mine = Settings {
+            language: "fr".into(),
+            ..Settings::default()
+        };
+        mine.save_to(file);
+        // rename allowed: Unix only, on a scratch file no pool or worker holds
+        std::fs::rename(file, file.with_extension("held")).unwrap();
+        std::os::unix::fs::symlink(file, file).unwrap();
+        let e = std::fs::read(file).unwrap_err();
+        assert_ne!(e.kind(), std::io::ErrorKind::NotFound);
+        std::fs::read_to_string(file.with_extension("held")).unwrap()
+    }
+
+    /// The file put back as `deny` found it, if nothing took its place.
+    #[cfg(unix)]
+    fn allow(file: &Path) {
+        assert!(file.is_symlink(), "the unread file was written over");
+        // rename allowed: Unix only, on a scratch file no pool or worker holds
+        std::fs::rename(file.with_extension("held"), file).unwrap();
     }
 
     /// The install id is made once, at random, kept beside the settings
@@ -1782,6 +2030,7 @@ mod tests {
                 sidecars_in_folder: true,
                 jpegs_apart: true,
                 lens_on_new: false,
+                default_preset: "Portraits/soft-agx.gcp".into(),
                 last_file: "/home/x/Pictures/IMG_0001.CR3".into(),
                 author: "Zoë Ångström".into(),
                 copyright: "© 2026 Zoë Ångström".into(),
@@ -1828,6 +2077,13 @@ mod tests {
             right_width: Some(420.0),
             strip_photo: Some(150.0),
             mask_rows: Some(4),
+            strip_look: StripLook {
+                layout: crate::strip::Tiling::Fitted,
+                names: false,
+                ratings: crate::strip::Ratings::Hidden,
+                marks: false,
+                dividers: false,
+            },
             cull_move_on: true,
             loupe_cull: true,
             cull_developed: true,
@@ -1860,6 +2116,7 @@ mod tests {
             filter_tabs: vec!["attribute".into(), "metadata".into()],
             filter_tabs_loupe: vec!["text".into()],
             folder_tree_subfolders: true,
+            made_folders: vec!["/home/x/Pictures/b/new".into()],
             profiles_all_cameras: true,
             thumb_cache_mb: 1024,
             preview_cache_mb: 20000,
@@ -1912,6 +2169,7 @@ mod tests {
             },
             crop_start: "Last used".into(),
             crop_last: "Custom 7:3".into(),
+            crop_last_portrait: Some(true),
             crop_saved_aspects: vec!["7:3".into(), "2.7:1".into()],
             crop_overlay: "Golden spiral".into(),
             crop_overlay_turn: 3,
@@ -1944,6 +2202,7 @@ mod tests {
                         height: 2160,
                     }),
                     full_screen: true,
+                    title_inside: true,
                 },
             )]
             .into(),
@@ -1979,6 +2238,7 @@ mod tests {
         assert!(read.preset_folds.is_empty());
         // And from before the folder tree, a folder's own frames.
         assert!(!read.folder_tree_subfolders);
+        assert!(read.made_folders.is_empty());
         // And from before every camera's profiles, this camera's.
         assert!(!read.profiles_all_cameras);
         // And from before the previews' own cap, 8 GB of them.
@@ -2441,6 +2701,89 @@ mod tests {
         }
     }
 
+    /// The strip's look: not written at its default, and a switch of
+    /// the wrong kind reads as its default and costs the file nothing.
+    #[test]
+    fn the_strips_look_is_read_leniently() {
+        let read: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(read.strip_look, StripLook::default());
+        let written = serde_json::to_string(&read).unwrap();
+        assert!(!written.contains("strip_look"), "{written}");
+        let fitted = StripLook {
+            layout: crate::strip::Tiling::Fitted,
+            ..StripLook::default()
+        };
+        let read: Settings =
+            serde_json::from_str(r#"{"strip_look": {"layout": "fitted"}}"#).unwrap();
+        assert_eq!(read.strip_look, fitted);
+        let read: Settings = serde_json::from_str(r#"{"strip_look": {"layout": "even"}}"#).unwrap();
+        assert_eq!(read.strip_look.layout, crate::strip::Tiling::Even);
+        let read: Settings =
+            serde_json::from_str(r#"{"strip_look": {"layout": "fitted"}}"#).unwrap();
+        let again: Settings = serde_json::from_str(&serde_json::to_string(&read).unwrap()).unwrap();
+        assert_eq!(again.strip_look, fitted);
+        let read: Settings = serde_json::from_str(
+            r#"{"ui_scale": 150, "strip_look": {"layout": "wide", "names": false, "marks": 0, "dividers": false}}"#,
+        )
+        .unwrap();
+        assert_eq!(read.ui_scale, 150);
+        assert_eq!(
+            read.strip_look,
+            StripLook {
+                names: false,
+                dividers: false,
+                ..StripLook::default()
+            }
+        );
+        // Where a rating shows, by name. Any other word is the default.
+        for (text, ratings) in [
+            (
+                r#"{"strip_look": {"ratings": "photo"}}"#,
+                crate::strip::Ratings::Photo,
+            ),
+            (
+                r#"{"strip_look": {"ratings": "hidden"}}"#,
+                crate::strip::Ratings::Hidden,
+            ),
+            (
+                r#"{"strip_look": {"ratings": true}}"#,
+                crate::strip::Ratings::Below,
+            ),
+            (
+                r#"{"strip_look": {"ratings": "above"}}"#,
+                crate::strip::Ratings::Below,
+            ),
+            (
+                r#"{"strip_look": {"ratings": 2}}"#,
+                crate::strip::Ratings::Below,
+            ),
+        ] {
+            let read: Settings = serde_json::from_str(text).expect(text);
+            assert_eq!(read.strip_look.ratings, ratings, "{text}");
+        }
+        let hidden = StripLook {
+            ratings: crate::strip::Ratings::Hidden,
+            ..StripLook::default()
+        };
+        let written = serde_json::to_string(&Settings {
+            strip_look: hidden,
+            ..Settings::default()
+        })
+        .unwrap();
+        assert!(written.contains(r#""ratings":"hidden""#), "{written}");
+        let again: Settings = serde_json::from_str(&written).unwrap();
+        assert_eq!(again.strip_look, hidden);
+        for text in [
+            r#"{"ui_scale": 150, "strip_look": "fitted"}"#,
+            r#"{"ui_scale": 150, "strip_look": null}"#,
+            r#"{"ui_scale": 150, "strip_look": [true]}"#,
+        ] {
+            let read: Settings = serde_json::from_str(text).expect(text);
+            assert_eq!(read.ui_scale, 150, "{text}");
+            assert_eq!(read.strip_look, StripLook::default(), "{text}");
+        }
+    }
+
     /// The panes' sizes: written only when dragged from the default,
     /// and a size that is no positive number read as the default, the
     /// rest of the file standing.
@@ -2553,8 +2896,8 @@ mod tests {
             r#"{"ui_scale": 150, "section_orders": {"develop": "look"}}"#,
         )
         .unwrap();
-        let (read, set_aside) = Settings::read(&path, true);
-        assert!(!set_aside);
+        let (read, found) = Settings::read(&path, true);
+        assert_eq!(found, Found::AsIs);
         assert_eq!(read.ui_scale, 150);
         assert!(!dir.join("settings.json.bad").exists());
         crate::testing::remove_dir_retry(&dir);

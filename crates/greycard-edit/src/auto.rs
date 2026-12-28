@@ -105,6 +105,9 @@ const BLACKS_LIMIT: f32 = 0.3;
 /// foot hangs from the top by (`HIGHLIGHTS_SPAN`).
 pub const WHITES_PIVOT: (f32, f32) = (-2.5, 0.0);
 pub const SPAN: (f32, f32) = (1.6, 3.5);
+/// The most a print's pivot is over mid grey (`PRINT_PIVOT_TOP` in the
+/// finish).
+pub const PRINT_PIVOT_TOP: f32 = 0.8;
 /// Whites down's roll over display white (issue 132), shared by the
 /// finish (`whites_roll`), the shader, and Auto's model: the slope over
 /// its knee, how soft its two corners are, in stops either side, and the
@@ -519,6 +522,38 @@ pub fn auto_light(h: &Histogram, baseline: f32) -> LightChanges {
 ///   at the default, after the exposure, and Blacks so no more goes to
 ///   black.
 pub fn auto_light_kept(h: &Histogram, baseline: f32, headroom: Option<Headroom>) -> LightChanges {
+    auto_light_on(h, baseline, headroom, None)
+}
+
+/// [`auto_light_kept`] for a frame a film prints, `h` its scene before
+/// the film. The film spends the Exposure and the baseline, so the
+/// Exposure is aimed at the scene as with no film; the four tone sliders
+/// act on the print, so theirs are aimed by where it has the scene's
+/// tones: `print` gives, in stops over mid grey, where it lays a grey so
+/// many stops over mid grey at the exposure the film takes. A film's
+/// shoulder holds most of what Highlights and Whites would, and the
+/// paper's black is the picture's, so Blacks stays at none. The finish
+/// pulls no kept range over a print, so a merge's `headroom` is stops of
+/// its exposure alone.
+pub fn auto_light_printed(
+    h: &Histogram,
+    baseline: f32,
+    headroom: f32,
+    print: &dyn Fn(f32) -> f32,
+) -> LightChanges {
+    let headroom = (headroom > 0.0).then_some(Headroom {
+        stops: headroom,
+        range: [0.0; 2],
+    });
+    auto_light_on(h, baseline, headroom, Some(print))
+}
+
+fn auto_light_on(
+    h: &Histogram,
+    baseline: f32,
+    headroom: Option<Headroom>,
+    print: Option<&dyn Fn(f32) -> f32>,
+) -> LightChanges {
     if h.total() == 0 {
         return LightChanges::default();
     }
@@ -528,7 +563,16 @@ pub fn auto_light_kept(h: &Histogram, baseline: f32, headroom: Option<Headroom>)
     let shift = headroom.map_or(0.0, |k| k.stops);
     let body = baseline - shift;
     let q = |at: f32| h.quantile(at) + shift;
-    let pull = |exposure: f32| headroom.and_then(|k| Pull::of(k, exposure));
+    // Where the tone sliders find a tone `g` after the exposure, in stops
+    // over a mid grey that display white is `SCENE_WHITE` over: where the
+    // scene has it, or where the print does, which is read with the
+    // baseline on and reaches display white at that many stops itself.
+    let lands = |g: f32| print.map_or(g, |p| p(g + body));
+    let pull = |exposure: f32| {
+        headroom
+            .filter(|_| print.is_none())
+            .and_then(|k| Pull::of(k, exposure))
+    };
     let pulled = |g: f32, exposure: f32, highlights: f32| {
         pull(exposure).map_or(g, |p| p.at_pixel(g, Pull::share(highlights)))
     };
@@ -563,7 +607,7 @@ pub fn auto_light_kept(h: &Histogram, baseline: f32, headroom: Option<Headroom>)
         exposure = exposure.max((MIDDLE - CUT_SHADOWS - q(CUT_AT)).min(0.0));
         // Highlights' limit pulls a merge's kept range as far as it
         // reaches.
-        let p97 = pulled(q(HIGHLIGHTS_AT.0) + exposure, exposure, -TONE_LIMIT);
+        let p97 = pulled(lands(q(HIGHLIGHTS_AT.0) + exposure), exposure, -TONE_LIMIT);
         let over = p97 - (SCENE_WHITE - HIGHLIGHTS_AT.1);
         let beyond = over - TONE_LIMIT / HIGHLIGHTS_PULL;
         if beyond > 0.0 {
@@ -575,11 +619,14 @@ pub fn auto_light_kept(h: &Histogram, baseline: f32, headroom: Option<Headroom>)
     let refused = (exposure - asked.min(0.0)).max(0.0).min(-asked.min(0.0));
     let mut exposure = hundredth(exposure);
 
-    let p97 = q(HIGHLIGHTS_AT.0) + exposure;
+    let p97 = lands(q(HIGHLIGHTS_AT.0) + exposure);
     let highlights = (-(p97 - (SCENE_WHITE - HIGHLIGHTS_AT.1)).max(0.0) * HIGHLIGHTS_PULL)
         .min(-refused / HIGHLIGHTS_PEAK)
         .max(-TONE_LIMIT);
-    let p3 = q(SHADOWS_AT.0) + exposure + body;
+    let p3 = match print {
+        None => q(SHADOWS_AT.0) + exposure + body,
+        Some(_) => lands(q(SHADOWS_AT.0) + exposure),
+    };
     let shadows = ((SHADOWS_AT.1 - p3).max(0.0) * SHADOWS_PULL).min(TONE_LIMIT);
 
     let (lo, hi) = (h.quantile(BLACKS_AT), h.quantile(WHITES_AT));
@@ -598,10 +645,18 @@ pub fn auto_light_kept(h: &Histogram, baseline: f32, headroom: Option<Headroom>)
     // subject's brightest channel came within a hundredth of a stop of
     // white and showed flat white; aimed under the band, a merge's Auto
     // took a stop off its exposure.
-    let top = pulled(hi + exposure, exposure, highlights) + highlights * HIGHLIGHTS_AT_TOP;
+    let top = pulled(lands(hi + exposure), exposure, highlights) + highlights * HIGHLIGHTS_AT_TOP;
     let median = q(0.5) + exposure;
     let p99 = q(0.99) + exposure;
-    let f = (p99 - (p99 - median).clamp(SPAN.0, SPAN.1)).clamp(WHITES_PIVOT.0, WHITES_PIVOT.1);
+    let foot = |on: f32| {
+        (p99 - (p99 - median).clamp(SPAN.0, SPAN.1) + on).clamp(WHITES_PIVOT.0, WHITES_PIVOT.1)
+    };
+    // Over a print the finish reads the span with the baseline on, and
+    // pivots where the print has the foot.
+    let f = match print {
+        None => foot(0.0),
+        Some(p) => p(foot(body)).min(PRINT_PIVOT_TOP),
+    };
     let reach = SCENE_WHITE - f;
     let mut whites = if top - f > 0.5 {
         reach - (top - f) * reach / (reach - WHITE_MARGIN)
@@ -623,15 +678,20 @@ pub fn auto_light_kept(h: &Histogram, baseline: f32, headroom: Option<Headroom>)
     // Read on each pixel's brightest channel, since a channel reaches
     // white before the luminance does: the white point's gain rises
     // with the luminance, so holding the channel holds the pixel.
-    let clipped = h.peak_over(SCENE_WHITE - shift);
+    // A print's shoulder keeps the lights under white, so over one the
+    // bound is always the second, at the exposure the film takes.
+    let clipped = match print {
+        None => h.peak_over(SCENE_WHITE - shift),
+        Some(_) => 0.0,
+    };
     let start = if clipped > 0.0 {
-        h.peak_quantile(1.0 - clipped) + shift
+        h.peak_quantile(1.0 - clipped) + shift + exposure
     } else {
-        h.peak_quantile(WHITES_HELD) + WHITE_MARGIN + shift
+        lands(h.peak_quantile(WHITES_HELD) + shift + exposure) + WHITE_MARGIN
     };
     // Rounded down to the hundredth the slider shows, which only
     // clips less.
-    whites = (whites.min(SCENE_WHITE - exposure - start) * 100.0).floor() / 100.0;
+    whites = (whites.min(SCENE_WHITE - start) * 100.0).floor() / 100.0;
     // And a frame the default clips is never stretched toward it.
     if clipped > 0.0 {
         whites = whites.min(0.0);
@@ -651,7 +711,11 @@ pub fn auto_light_kept(h: &Histogram, baseline: f32, headroom: Option<Headroom>)
     let gain = 2f32.powf(baseline + exposure);
     let at = MID_GREY * 2f32.powf(lo) * gain;
     let floor = MID_GREY * 2f32.powf(h.quantile(h.dark_share())) * gain;
-    let crush = (at * BLACK_KEEP).min(floor) / MID_GREY * stretch;
+    // Over a print none: the paper's black is the picture's.
+    let crush = match print {
+        None => (at * BLACK_KEEP).min(floor) / MID_GREY * stretch,
+        Some(_) => 0.0,
+    };
     // Rounded toward none, which only crushes less.
     let blacks = -((crush.min(BLACKS_LIMIT) * 100.0).floor() / 100.0);
 
@@ -715,6 +779,69 @@ mod tests {
         let a = auto_light(&h, 0.8);
         assert!(a.exposure.abs() <= 0.1, "{a:?}");
         assert_eq!(a.highlights, -TONE_LIMIT, "{a:?}");
+    }
+
+    /// A print with a negative's shoulder and a paper's blacks: mid grey
+    /// at mid grey, its white 0.85 and its black 0.004.
+    fn paper(g: f32) -> f32 {
+        let x = 2f32.powf(1.3 * g);
+        ((0.004 + 0.846 * x / (x + 3.806)) / MID_GREY).log2()
+    }
+
+    /// Over a print Auto sets the Exposure it sets with no film, since
+    /// the film takes it, and aims the tone sliders on the print: where
+    /// the shoulder has the lights under white already, Highlights and
+    /// Whites leave them to it, and the top lands under display white.
+    #[test]
+    fn over_a_print_the_tone_sliders_aim_at_the_print() {
+        for (lo, hi) in [(-7.0, 2.4), (-9.0, -1.0), (-4.0, 1.0)] {
+            let h = spread(lo, hi, 20_000);
+            let scene = auto_light(&h, 0.8);
+            let film = auto_light_printed(&h, 0.8, 0.0, &paper);
+            assert_eq!(film.exposure, scene.exposure, "{lo} to {hi}");
+            let q = |at: f32| paper(h.quantile(at) + 0.8 + film.exposure);
+            assert!(film.highlights >= scene.highlights, "{film:?} {scene:?}");
+            // Nothing the print holds under white goes over it.
+            let (median, p99) = (
+                h.quantile(0.5) + 0.8 + film.exposure,
+                h.quantile(0.99) + 0.8 + film.exposure,
+            );
+            let foot =
+                (p99 - (p99 - median).clamp(SPAN.0, SPAN.1)).clamp(WHITES_PIVOT.0, WHITES_PIVOT.1);
+            let pivot = paper(foot).min(PRINT_PIVOT_TOP);
+            let top = whites_lands(q(1.0), film.whites, pivot);
+            assert!(top <= 0.0, "{lo} to {hi}: {top} {film:?}");
+            // And a frame with room under the paper's white is opened to
+            // a little under display white.
+            if film.whites > 0.0 && lo > -8.0 {
+                assert!(top > -0.6, "{lo} to {hi}: {top} {film:?}");
+            }
+            // The paper's black is left to it.
+            assert_eq!(film.blacks, 0.0, "{film:?}");
+        }
+    }
+
+    /// A film that prints every tone where the scene has it leaves Auto
+    /// what it was, on a body whose zero is the scene's.
+    #[test]
+    fn a_print_that_is_the_scene_sets_what_the_scene_does() {
+        let h = spread(-6.0, 1.5, 20_000);
+        let print = auto_light_printed(&h, 0.0, 0.0, &|g| g);
+        let scene = auto_light(&h, 0.0);
+        assert!(
+            (print.whites - scene.whites).abs() <= 0.011,
+            "{print:?} {scene:?}"
+        );
+        assert_eq!(
+            LightChanges {
+                whites: 0.0,
+                ..print
+            },
+            LightChanges {
+                whites: 0.0,
+                ..scene
+            }
+        );
     }
 
     #[test]

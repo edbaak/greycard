@@ -4,6 +4,7 @@ use std::rc::Rc;
 use greycard_core::CameraProfile;
 use greycard_core::color::{Matrix3, resolve_white_balance};
 use greycard_edit::grading::{Grading, Range, Wheel};
+use greycard_edit::harmony::{Harmony, Rule};
 use greycard_edit::mixer::BANDS;
 use greycard_edit::{Edit, LocalWhite, Tint, WhiteBalance, WhiteShift};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
@@ -101,6 +102,11 @@ pub(crate) fn choose_grade_range(app: &App, i: usize) {
     show_grade_range(app);
     draw_wheels(app);
     app.window().request_redraw();
+}
+
+/// The grading wheel `hand` is, `wheel-hand`'s 0 to 2.
+fn range_of(hand: i32) -> Range {
+    Range::from_index(hand.max(0) as usize).unwrap_or(Range::Highlights)
 }
 
 /// `wheel-hand` for the tint's ring; 0 to 2 are the grading wheels.
@@ -248,13 +254,12 @@ fn drag_to(app: &App, d: &mut WheelDrag, at: (f32, f32)) {
         show_tint(app);
         app.window().request_redraw();
     } else {
-        let i = (d.hand.max(0) as usize).min(2);
-        let mut hues = grade_values(app.get_grade_hues());
-        let mut sats = grade_values(app.get_grade_saturations());
-        (hues[i], sats[i]) = (hue, amount);
-        app.set_grade_hues(grade_model(&hues));
-        app.set_grade_saturations(grade_model(&sats));
-        choose_grade_range(app, i);
+        let range = range_of(d.hand);
+        change_wheels(app, |g| {
+            g.turn(range, hue);
+            g.wheel_mut(range).saturation = amount;
+        });
+        choose_grade_range(app, range.index());
     }
     app.set_wheel_guide(wheel_guide(d.hold(), (hue, amount), hand_size(app, d.hand)));
 }
@@ -413,14 +418,13 @@ pub(crate) fn set_hand_hue(app: &App, hand: i32, hue: f32, chroma: f32) {
         app.set_tint_amount(picked_amount(app.get_tint_amount(), chroma));
         show_tint(app);
     } else {
-        let i = (hand.max(0) as usize).min(2);
-        let mut hues = grade_values(app.get_grade_hues());
-        hues[i] = hue;
-        app.set_grade_hues(grade_model(&hues));
-        let mut sats = grade_values(app.get_grade_saturations());
-        sats[i] = picked_amount(sats[i], chroma);
-        app.set_grade_saturations(grade_model(&sats));
-        choose_grade_range(app, i);
+        let range = range_of(hand);
+        change_wheels(app, |g| {
+            g.turn(range, hue);
+            let w = g.wheel_mut(range);
+            w.saturation = picked_amount(w.saturation, chroma);
+        });
+        choose_grade_range(app, range.index());
     }
     app.invoke_view_changed();
 }
@@ -470,6 +474,7 @@ pub(crate) fn read_grading(app: &App) -> Grading {
     let mut grading = Grading {
         enabled: app.get_grading_enabled(),
         balance: app.get_grade_balance().clamp(-1.0, 1.0),
+        harmony: read_harmony(app),
         ..Grading::default()
     };
     for range in Range::ALL {
@@ -481,9 +486,106 @@ pub(crate) fn read_grading(app: &App) -> Grading {
     grading
 }
 
-/// Update the three wheels' vector markers, and populate or resize
-/// their cached backdrops when the enlarged wheel or display size
-/// changes.
+/// The harmony as the panel holds it.
+fn read_harmony(app: &App) -> Option<Harmony> {
+    let h = app.get_grade_harmony();
+    Some(Harmony {
+        rule: Rule::from_name(&h.rule)?,
+        anchor: range_of(h.anchor),
+        swapped: h.swapped,
+    })
+}
+
+/// The harmony menu's key for no rule.
+const NO_RULE: &str = "off";
+
+/// The wheels and the harmony of `grading` onto the panel, and what
+/// follows from the harmony for its controls.
+fn put_wheels(app: &App, grading: &Grading) {
+    let place = |r: Range| r.index() as i32;
+    app.set_grade_hues(grade_model(&grading.hues()));
+    app.set_grade_saturations(grade_model(
+        &Range::ALL.map(|r| grading.wheel(r).saturation),
+    ));
+    app.set_grade_harmony(match grading.harmony {
+        Some(h) => {
+            let [first, second] = h.others();
+            crate::GradeHarmony {
+                rule: h.rule.name().into(),
+                anchor: place(h.anchor),
+                swapped: h.swapped,
+                swaps: h.rule.swaps(),
+                first: place(first),
+                second: place(second),
+                free: h.free().map_or(-1, place),
+            }
+        }
+        None => crate::GradeHarmony {
+            rule: NO_RULE.into(),
+            free: -1,
+            ..Default::default()
+        },
+    });
+}
+
+/// A change to the wheels by [`Grading`]'s own ways, which keep a
+/// harmony's wheels together: every hue the panel sets goes through
+/// here.
+fn change_wheels(app: &App, change: impl FnOnce(&mut Grading)) {
+    let mut grading = read_grading(app);
+    change(&mut grading);
+    put_wheels(app, &grading);
+}
+
+/// The grading onto the panel, whole: an edit shown, or a reset.
+pub(crate) fn show_grading(app: &App, grading: &Grading) {
+    app.set_grading_enabled(grading.enabled);
+    app.set_grade_balance(grading.balance);
+    put_wheels(app, grading);
+    show_grade_range(app);
+    draw_wheels(app);
+}
+
+/// A linked wheel's offset from the anchor as the panel writes it: a
+/// sign and whole degrees, none on a hue the same as the anchor's.
+fn offset_words(offset: f32) -> String {
+    match offset {
+        o if o > 0.0 => format!("+{o:.0}\u{b0}"),
+        o if o < 0.0 => format!("\u{2212}{:.0}\u{b0}", -o),
+        _ => "0\u{b0}".into(),
+    }
+}
+
+/// How far out a linked wheel's tick runs, of the rim's radius.
+const TICK: [f32; 2] = [0.8, 0.94];
+
+/// Wheel `range` of `grading` as its harmony has it, in a wheel `n`
+/// pixels across: its offset, and the tick at its hue just inside the
+/// rim, on [`wheel_guide`]'s coordinates. Nothing on a free wheel.
+pub(crate) fn wheel_link(grading: &Grading, range: Range, n: usize) -> crate::WheelLink {
+    let Some((h, offset)) = grading
+        .harmony
+        .and_then(|h| h.offset(range).map(|o| (h, o)))
+    else {
+        return crate::WheelLink::default();
+    };
+    let rim = 0.5 - 1.0 / n as f32;
+    let (s, c) = grading.wheel(range).hue.to_radians().sin_cos();
+    let [(x0, y0), (x1, y1)] = TICK.map(|t| (0.5 + t * rim * c, 0.5 - t * rim * s));
+    crate::WheelLink {
+        linked: true,
+        anchor: range == h.anchor,
+        offset: offset_words(offset).into(),
+        x0,
+        y0,
+        x1,
+        y1,
+    }
+}
+
+/// Update the three wheels' vector markers and their harmony's ticks
+/// and offsets, and populate or resize their cached backdrops when the
+/// enlarged wheel or display size changes.
 pub(crate) fn draw_wheels(app: &App) {
     let grading = read_grading(app);
     let big = app.get_grade_big();
@@ -513,6 +615,11 @@ pub(crate) fn draw_wheels(app: &App) {
         })
         .collect();
     app.set_grade_markers(ModelRc::new(VecModel::from(markers)));
+    let links: Vec<crate::WheelLink> = Range::ALL
+        .iter()
+        .map(|&r| wheel_link(&grading, r, sizes[r.index()]))
+        .collect();
+    app.set_grade_links(ModelRc::new(VecModel::from(links)));
 }
 
 /// Fallback backdrop widths before layout or in headless tests.
@@ -1329,8 +1436,12 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, _worker: &Rc<Worker>) {
     // at the press, at a move, or at the key itself (`grade-keys`).
     // One drag at a time, the grading's or the tint's.
     let drag: Rc<std::cell::Cell<Option<WheelDrag>>> = Rc::default();
+    // The hues before each of the last two presses in a wheel, the
+    // older first: a double click's own two, which it undoes.
+    let pressed: Rc<std::cell::Cell<[Option<[f32; 3]>; 2]>> = Rc::default();
     {
         let (state, app_weak, drag) = (state.clone(), app.as_weak(), drag.clone());
+        let pressed = pressed.clone();
         app.on_grade_press(move |i, x, y, shift, control| {
             let Some(app) = app_weak.upgrade() else {
                 return;
@@ -1338,6 +1449,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, _worker: &Rc<Worker>) {
             let w = (i.max(0) as usize).min(2) as i32;
             let mut d = WheelDrag::press(w, Hold::of(shift, control), hand_values(&app, w), (x, y));
             take_wheel(&mut state.borrow_mut(), &app, w);
+            pressed.set([pressed.get()[1], Some(read_grading(&app).hues())]);
             drag_to(&app, &mut d, (x, y));
             drag.set(Some(d));
         });
@@ -1385,31 +1497,38 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, _worker: &Rc<Worker>) {
             let Some(app) = app_weak.upgrade() else {
                 return;
             };
-            let i = (app.get_grade_range().max(0) as usize).min(2);
-            let mut hues = grade_values(app.get_grade_hues());
-            let mut sats = grade_values(app.get_grade_saturations());
-            hues[i] = app.get_grade_hue().rem_euclid(360.0);
-            sats[i] = app.get_grade_saturation().clamp(0.0, 1.0);
-            app.set_grade_hues(grade_model(&hues));
-            app.set_grade_saturations(grade_model(&sats));
+            let range = range_of(app.get_grade_range());
+            change_wheels(&app, |g| {
+                g.turn(range, app.get_grade_hue().rem_euclid(360.0));
+                g.wheel_mut(range).saturation = app.get_grade_saturation().clamp(0.0, 1.0);
+            });
             draw_wheels(&app);
             app.invoke_view_changed();
         });
     }
+    // A wheel put back to nothing. In a harmony that is its strength
+    // alone, and the hues are put back to what they were before the
+    // double click's first press, which turned every linked wheel to
+    // the pointer.
     {
-        let app_weak = app.as_weak();
+        let (app_weak, pressed) = (app.as_weak(), pressed.clone());
         app.on_grade_double(move |i| {
             let Some(app) = app_weak.upgrade() else {
                 return;
             };
-            let i = (i.max(0) as usize).min(2);
-            let mut hues = grade_values(app.get_grade_hues());
-            let mut sats = grade_values(app.get_grade_saturations());
-            hues[i] = 0.0;
-            sats[i] = 0.0;
-            app.set_grade_hues(grade_model(&hues));
-            app.set_grade_saturations(grade_model(&sats));
-            choose_grade_range(&app, i);
+            let range = range_of(i);
+            let before = pressed.take()[0];
+            change_wheels(&app, |g| {
+                if g.harmony.is_some_and(|h| h.links(range))
+                    && let Some(hues) = before
+                {
+                    for r in Range::ALL {
+                        g.wheel_mut(r).hue = hues[r.index()];
+                    }
+                }
+                g.clear(range);
+            });
+            choose_grade_range(&app, range.index());
             app.invoke_view_changed();
         });
     }
@@ -1419,9 +1538,39 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, _worker: &Rc<Worker>) {
             let Some(app) = app_weak.upgrade() else {
                 return;
             };
-            app.set_grade_hues(grade_model(&[0.0; 3]));
-            app.set_grade_saturations(grade_model(&[0.0; 3]));
-            app.set_grade_balance(0.0);
+            // All of it but the section's switch.
+            show_grading(
+                &app,
+                &Grading {
+                    enabled: app.get_grading_enabled(),
+                    ..Grading::default()
+                },
+            );
+            app.invoke_view_changed();
+        });
+    }
+    // The harmony: a rule chosen links the wheels from the one the
+    // sliders act on, the anchor until a rule is chosen again.
+    {
+        let app_weak = app.as_weak();
+        app.on_grade_rule(move |name| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let anchor = range_of(app.get_grade_range());
+            change_wheels(&app, |g| g.harmonize(Rule::from_name(&name), anchor));
+            show_grade_range(&app);
+            draw_wheels(&app);
+            app.invoke_view_changed();
+        });
+    }
+    {
+        let app_weak = app.as_weak();
+        app.on_grade_swap(move || {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            change_wheels(&app, Grading::swap);
             show_grade_range(&app);
             draw_wheels(&app);
             app.invoke_view_changed();

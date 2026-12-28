@@ -60,7 +60,7 @@ const COUNTED: [AccessibleRole; 3] = [
 /// switch, a row of choices' group) drops a count under its pin. Raise
 /// a pin when a place gains controls; lower one only for a control
 /// taken out on purpose.
-const LEAST: [(&str, [usize; 3]); 39] = [
+const LEAST: [(&str, [usize; 3]); 41] = [
     ("Cull", [51, 20, 15]),
     ("the Crop tab", [54, 1, 1]),
     ("the Develop tab", [77, 20, 16]),
@@ -87,6 +87,7 @@ const LEAST: [(&str, [usize; 3]); 39] = [
     ("the model sheet", [79, 20, 16]),
     ("the overwrite sheet", [80, 20, 16]),
     ("the preset group sheet", [79, 20, 16]),
+    ("the folder sheet", [79, 20, 16]),
     ("the preset report", [78, 20, 16]),
     ("the preset sheet", [81, 20, 16]),
     ("the rejects sheet", [79, 20, 16]),
@@ -94,6 +95,7 @@ const LEAST: [(&str, [usize; 3]); 39] = [
     ("the settings sheet, About", [83, 21, 16]),
     ("the settings sheet, Editing", [78, 21, 18]),
     ("the settings sheet, Export", [79, 20, 18]),
+    ("the settings sheet, Filmstrip", [96, 25, 17]),
     ("the settings sheet, Interface", [79, 23, 23]),
     ("the settings sheet, Keys", [126, 20, 16]),
     ("the settings sheet, Library", [78, 24, 19]),
@@ -451,7 +453,7 @@ fn walk() -> Vec<(String, Survey)> {
     app.set_export_border(true);
     settle(&app);
     type Sheet = (&'static str, fn(&App, bool));
-    let sheets: [Sheet; 23] = [
+    let sheets: [Sheet; 24] = [
         ("the sync sheet", App::set_sync_open),
         ("the collection sheet", App::set_collection_sheet_open),
         ("the archive sheet", App::set_archive_open),
@@ -460,6 +462,7 @@ fn walk() -> Vec<(String, Survey)> {
         ("the rejects sheet", App::set_rejects_open),
         ("the delete sheet", App::set_delete_open),
         ("the preset group sheet", App::set_preset_group_sheet_open),
+        ("the folder sheet", App::set_folder_sheet_open),
         ("the preset report", App::set_preset_report_open),
         ("the preset sheet", App::set_preset_open),
         ("the look remove sheet", App::set_look_remove_open),

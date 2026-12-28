@@ -31,9 +31,12 @@ use crate::common::load;
 /// would rather not be shown one.
 fn luminance_of(file: &std::path::Path) -> Result<(Vec<f32>, usize, usize)> {
     let image = if greycard_core::picture::is_picture_path(file) {
-        greycard_core::picture::decode_picture_path(file)
-            .with_context(|| format!("reading {}", file.display()))?
-            .image
+        greycard_core::picture::decode_picture_path_for(
+            file,
+            greycard_core::picture::Opened::ByHand,
+        )
+        .with_context(|| format!("reading {}", file.display()))?
+        .image
     } else {
         let frame = load(file)?;
         let settings = DevelopSettings {

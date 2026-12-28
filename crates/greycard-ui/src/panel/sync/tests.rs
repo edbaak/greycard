@@ -675,6 +675,36 @@ fn a_body_fits_by_its_other_name_whichever_make_names_it() {
     }
 }
 
+/// A body whose EXIF model is not the name we give it: the open frame
+/// and a probe both fit a profile under either name, and not the
+/// first model's.
+#[test]
+fn a_body_fits_by_its_exif_name_and_its_own() {
+    use greycard_core::decode::rawler_backend::other_names;
+    for (makes, uniques, first) in [
+        (
+            [("Panasonic", "DC-G9 II"), ("Panasonic", "DC-G9M2")],
+            ["Panasonic DC-G9M2", "Panasonic DC-G9 II"],
+            "Panasonic DC-G9",
+        ),
+        (
+            [("Nikon", "Z 50 II"), ("NIKON CORPORATION", "NIKON Z50_2")],
+            ["Nikon Z50_2", "Nikon Z 50 II"],
+            "Nikon Z 50",
+        ),
+    ] {
+        for (make, model) in makes {
+            let mut probe = body(make, model, 100);
+            probe.other_names = other_names(make, model);
+            let fits = |unique| entry("p", Some(unique)).fits(probed_body(&probe));
+            for unique in uniques {
+                assert!(fits(unique), "{unique} on {make} {model}");
+            }
+            assert!(!fits(first), "{first} on {make} {model}");
+        }
+    }
+}
+
 /// A Canon DCP synced over a Canon frame and a Fuji frame lands
 /// on the Canon alone, and the Fuji takes everything else; a
 /// frame still waiting on its ISO's learned blend is given it
@@ -3817,6 +3847,40 @@ fn a_source_at_as_shot_leaves_every_frames_white_whatever_is_set() {
     assert_eq!(out.edit.white_balance, WhiteBalance::AsShot);
 }
 
+/// A Sync's lights over many targets: each is its raw's own, and none of
+/// the raws is read whole, nor ahead of its turn.
+#[test]
+fn a_syncs_whites_read_no_raw_whole() {
+    let dir = crate::testing::scratch_dir("sync-whites");
+    let camera = Edit::default().camera;
+    let wanted: Vec<_> = (0..60)
+        .map(|n| {
+            let path = dir.join(format!("{n}.dng"));
+            grey_card(
+                &path,
+                if n % 2 == 0 {
+                    [2.0, 1.0, 1.6]
+                } else {
+                    [1.6, 1.0, 2.2]
+                },
+            );
+            (n, path, camera.clone())
+        })
+        .collect();
+    let shots = [decoded_shot(&wanted[0].1), decoded_shot(&wanted[1].1)];
+    greycard_core::decode::watch_direct_reads_under(&dir);
+    let whites = read_whites(&wanted);
+    assert_eq!(greycard_core::decode::whole_reads_under(&dir), 0);
+    assert_eq!(greycard_core::decode::direct_reads_under(&dir), 0);
+    assert_eq!(whites.len(), wanted.len());
+    for (n, white) in whites {
+        let (white, shot) = (white.unwrap(), &shots[n % 2]);
+        assert_eq!((white.cct, white.duv), (shot.cct, shot.duv), "{n}");
+    }
+    assert!(read_whites(&[]).is_empty());
+    crate::testing::remove_dir_retry(&dir);
+}
+
 /// Lightroom's Quick Develop, end to end: a batch synced from a
 /// frame warmed 300 K and brightened half a stop from its as-shot
 /// goes as many mired warmer and half a stop brighter each, from
@@ -3839,8 +3903,8 @@ fn a_relative_sync_moves_each_frames_rendered_card_by_the_shift() {
     app.window()
         .set_size(slint::LogicalSize::new(1500.0, 950.0));
     let (state, _worker) = state_for(&app, files.clone());
-    // The light read without a sample is the develop's own, on the
-    // pool as on the window's thread.
+    // The light read without a sample is the develop's own, for many
+    // frames as for the one on the window's thread.
     let read = frame_shot(&state.borrow(), 3, &Edit::default().camera);
     assert_eq!(read.map(|t| (t.cct, t.duv)), Some((c_shot.cct, c_shot.duv)));
     let pooled = read_whites(&[(3, files[3].clone(), Edit::default().camera)]);
@@ -4681,7 +4745,7 @@ fn a_version_with_no_state_a_save_takes_carries_the_lift() {
         load_sidecar_said(
             &raf,
             Some(greycard_edit::Placement::Beside),
-            Fresh::default(),
+            &Fresh::default(),
             frame_shape,
             Lift::Read,
         )
@@ -4755,6 +4819,7 @@ fn a_row_not_read_for_the_lift_leaves_a_stand_ins_lift() {
         gps: None,
         gcd: false,
         marks: Default::default(),
+        owed: false,
     };
     {
         let mut st = state.borrow_mut();
@@ -5126,6 +5191,8 @@ fn a_paste_carries_the_film_whole() {
     gold.film.paper = "kodak_portra_endura".into();
     gold.film.base = Some(-0.28);
     gold.film.exposure = 0.3;
+    gold.film.set_halation(1.6);
+    gold.film.set_grain(0.4);
     let mut own = Edit::default();
     own.film.enabled = true;
     own.film.negative = "kodak_portra_400".into();

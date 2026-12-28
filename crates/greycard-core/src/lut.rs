@@ -817,9 +817,16 @@ impl Lut3d {
     /// collection that ships them is display-referred sRGB, so that is
     /// what one is read as.
     pub fn from_hald(bytes: &[u8]) -> Result<Self> {
-        let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
-            .map_err(|e| lut_err(format!("the PNG could not be read: {e}")))?;
-        let level = hald_level(image.width(), image.height())?;
+        let unread = |e: &dyn std::fmt::Display| lut_err(format!("the PNG could not be read: {e}"));
+        // The size is judged from the header, before the pixels are read.
+        let decoder = crate::picture::picture_decoder(image::ImageReader::with_format(
+            std::io::Cursor::new(bytes),
+            image::ImageFormat::Png,
+        ))
+        .map_err(|e| unread(&e))?;
+        let (w, h) = image::ImageDecoder::dimensions(&decoder);
+        let level = hald_level(w, h)?;
+        let image = image::DynamicImage::from_decoder(decoder).map_err(|e| unread(&e))?;
         let size = level * level;
         let rgb = image.to_rgb32f();
         let data: Vec<[f32; 3]> = rgb.pixels().map(|p| [p.0[0], p.0[1], p.0[2]]).collect();
@@ -1468,6 +1475,10 @@ mod tests {
         assert!(e.to_string().contains("square"), "{e}");
         let e = Lut3d::from_hald(&png(26, 26)).expect_err("not a cube");
         assert!(e.to_string().contains("whole number cubed"), "{e}");
+        // Told from the header, before the pixels, which are not there.
+        let whole = png(1000, 999);
+        let e = Lut3d::from_hald(&whole[..whole.len() / 2]).expect_err("not square");
+        assert!(e.to_string().contains("square"), "{e}");
         let e = Lut3d::from_hald(b"not a png").expect_err("not a png");
         assert!(e.to_string().contains("could not be read"), "{e}");
     }

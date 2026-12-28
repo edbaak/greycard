@@ -121,6 +121,10 @@ enum Parsed {
     Not,
 }
 
+/// The largest roots file read: far past the thousands of paths a
+/// library could have.
+const MOST_FILE: u64 = 64 << 20;
+
 /// What adding a folder did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Added {
@@ -165,19 +169,10 @@ impl Roots {
     /// later build wrote, is an error: the caller then keeps no file
     /// to save to, rather than write an empty or older list over it.
     pub fn load(path: &Path) -> std::io::Result<Roots> {
-        let bytes = match std::fs::read(path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Roots::default()),
-            Err(e) => return Err(e),
-        };
-        match Self::parse(&bytes) {
-            Parsed::Roots(roots) => Ok(roots),
-            Parsed::Newer(v) => Err(std::io::Error::other(format!(
-                "{}: written by a later greycard (version {v}); left alone",
-                path.display()
-            ))),
-            Parsed::Not => {
-                let aside = path.with_extension("json.unreadable");
+        match Self::look(path)? {
+            Some(roots) => Ok(roots),
+            None => {
+                let aside = Self::aside(path);
                 log::warn!(
                     "{}: not a roots file; set aside as {}",
                     path.display(),
@@ -186,6 +181,40 @@ impl Roots {
                 let _ = std::fs::rename(path, &aside);
                 Ok(Roots::default())
             }
+        }
+    }
+
+    /// Where [`Roots::load`] sets aside a file that will not parse.
+    fn aside(path: &Path) -> PathBuf {
+        path.with_extension("json.unreadable")
+    }
+
+    /// The file set aside from `path`, when no list has been saved there
+    /// since: the library had folders, and nothing says which.
+    pub fn set_aside(path: &Path) -> Option<PathBuf> {
+        let aside = Self::aside(path);
+        let there = |p: &Path| p.try_exists().unwrap_or(true);
+        (!there(path) && there(&aside)).then_some(aside)
+    }
+
+    /// [`Roots::load`] for a reader that only asks and must not take a
+    /// file that will not parse for no roots: `None` for one, which is
+    /// left where it is.
+    pub fn look(path: &Path) -> std::io::Result<Option<Roots>> {
+        let bytes = match greycard_core::fs::read_regular(path, MOST_FILE) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Some(Roots::default()));
+            }
+            Err(e) => return Err(e),
+        };
+        match Self::parse(&bytes) {
+            Parsed::Roots(roots) => Ok(Some(roots)),
+            Parsed::Newer(v) => Err(std::io::Error::other(format!(
+                "{}: written by a later greycard (version {v}); left alone",
+                path.display()
+            ))),
+            Parsed::Not => Ok(None),
         }
     }
 
@@ -2216,6 +2245,19 @@ mod tests {
         // The root out: the pairings from folders under it go.
         assert!(roots.remove(&local));
         assert!(roots.backups().is_empty());
+        greycard_core::testing::remove_dir_retry(&dir);
+    }
+
+    /// A pipe in the place of the roots file is refused at once and left
+    /// where it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_is_no_roots_file_is_refused() {
+        let dir = scratch("refused");
+        let (file, path) = (dir.join(FILE_NAME), dir.join(FILE_NAME));
+        let read = move || Roots::load(&path).is_err();
+        assert!(greycard_core::testing::read_of_a_pipe(&file, read));
+        assert!(file.symlink_metadata().is_ok());
         greycard_core::testing::remove_dir_retry(&dir);
     }
 }

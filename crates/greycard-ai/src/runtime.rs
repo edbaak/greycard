@@ -36,25 +36,36 @@
 //! way the models run. Once it is there, [`refresh`] decides again and
 //! it is the library loaded, with the CPU the only provider
 //! ([`cpu_only`]).
+//!
+//! An Intel NPU is a provider too, through a plugin of Intel's fetched
+//! into the model store on a machine that has one ([`crate::npu`]); it
+//! is offered to the denoiser alone, and raced against the GPU as Core
+//! ML is.
 
 use std::borrow::Cow;
 use std::path::Path;
 use std::sync::{OnceLock, RwLock};
 
 use ort::session::Session;
-use ort::session::builder::{GraphOptimizationLevel, SessionBuilder};
+use ort::session::builder::{AutoDevicePolicy, GraphOptimizationLevel, SessionBuilder};
 
 mod dylib;
 mod gate;
 pub(crate) mod on_card;
 pub(crate) mod record;
+#[cfg(all(webgpu_ep, target_os = "linux"))]
+mod vram;
+/// The one platform whose shipped library lets us say where a model's
+/// weights go (`crates/ort-dylib`).
+#[cfg(all(webgpu_ep, target_os = "linux"))]
+mod weights;
 
 #[cfg(test)]
 pub(crate) use on_card::flag_lock;
 pub use on_card::{
     HELD, Held, OnCard, denoisers_off_card, denoisers_off_card_known, denoisers_off_here,
     forget_off_card, let_denoisers_back_on, off_card_path, on_card_now, put_off_card,
-    read_denoisers_off_card, runs_held, set_build_label,
+    read_denoisers_off_card, runs_held, says_device_lost, set_build_label,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use on_card::{
@@ -75,6 +86,11 @@ pub enum Provider {
     /// Engine, the GPU, or the CPU; only in a build with the `coreml`
     /// feature, and only on macOS, where greycard's library carries it.
     CoreMl,
+    /// An Intel NPU through OpenVINO's provider, a plugin fetched on a
+    /// machine that has one ([`crate::npu`]). Never in [`Provider::all`]:
+    /// the denoiser alone is offered it, before the GPU, and times the
+    /// two.
+    Npu,
     /// Any Vulkan, Metal or DX12 device through Dawn.
     WebGpu,
     Cpu,
@@ -155,6 +171,7 @@ impl Provider {
         match self {
             Provider::Cuda => "CUDA",
             Provider::CoreMl => "CoreML",
+            Provider::Npu => "NPU",
             Provider::WebGpu => "WebGPU",
             Provider::Cpu => "CPU",
         }
@@ -173,8 +190,16 @@ impl Provider {
         }
     }
 
+    /// Whether its session takes one shape only, fixed at the load
+    /// ([`open_fixed`]): Core ML's, for the Neural Engine, and the
+    /// NPU's, whose graph is compiled for one.
+    pub fn takes_fixed(self) -> bool {
+        matches!(self, Provider::CoreMl | Provider::Npu)
+    }
+
     /// The provider's registration for a session of `path` whose free
-    /// dimensions `fixed` sets.
+    /// dimensions `fixed` sets. None for the NPU, whose provider is added
+    /// by its device instead (`build_session`, [`crate::npu`]).
     #[cfg_attr(
         not(all(feature = "coreml", target_os = "macos")),
         allow(unused_variables)
@@ -228,6 +253,7 @@ impl Provider {
             Provider::CoreMl => coreml_machine_identity(),
             #[cfg(not(all(feature = "coreml", target_os = "macos")))]
             Provider::CoreMl => None,
+            Provider::Npu => crate::npu::identity(),
             #[cfg(webgpu_ep)]
             Provider::WebGpu => webgpu_adapter_identity(),
             #[cfg(not(webgpu_ep))]
@@ -587,6 +613,37 @@ pub fn webgpu_free_memory() -> Option<(u64, &'static str)> {
     }
 }
 
+/// What is known of the WebGPU adapter's memory now, in words for the
+/// log: the free figure and what it is from, and on Linux the kernel's
+/// own figures where it keeps them, among them the system memory in the
+/// card's use and how much of the card the processor can write to.
+/// Under RADV the kernel's are all there are, wgpu leaving its budget
+/// out: they are said here, and never given for the free figure, which
+/// the checks before a run read. None until the adapter has been asked
+/// for by something else.
+pub(crate) fn webgpu_memory_said() -> Option<String> {
+    #[cfg(webgpu_ep)]
+    {
+        let a = ADAPTER.get()?.as_ref()?;
+        let free = match webgpu_free_memory() {
+            Some((free, from)) => {
+                format!(
+                    "{:.2} GiB free, from {from}",
+                    free as f64 / (1u64 << 30) as f64
+                )
+            }
+            None => "free memory not known".to_string(),
+        };
+        #[cfg(target_os = "linux")]
+        if let Some(reading) = a.card.as_ref().and_then(vram::Card::read) {
+            return Some(format!("{}: {free}; {}", a.name, reading.said()));
+        }
+        return Some(format!("{}: {free}", a.name));
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
 /// The most of the card's own memory the backend has offered this
 /// process so far: the largest budget [`webgpu_free_memory`] has read,
 /// this process's own use counted in (Vulkan's heap budget, DXGI's
@@ -689,6 +746,10 @@ struct Adapter {
     /// The bytes of its own memory, and what said so
     /// ([`webgpu_memory_read`]).
     memory: Option<(u64, &'static str)>,
+    /// The card in the kernel's list, for what it counts of its memory
+    /// ([`kernel_count`]).
+    #[cfg(target_os = "linux")]
+    card: Option<vram::Card>,
 }
 
 /// Which of a Vulkan device's heaps, each its size and whether it is
@@ -947,6 +1008,8 @@ fn webgpu_adapter() -> Option<&'static Adapter> {
                 device_type: info.device_type,
                 shader_f16: adapter.features().contains(wgpu::Features::SHADER_F16),
                 memory: adapter_memory(&adapter),
+                #[cfg(target_os = "linux")]
+                card: vram::Card::find(&info.device_pci_bus_id, (info.vendor, info.device)),
                 adapter,
             })
         })
@@ -1063,11 +1126,13 @@ pub const MODELS_CPU: &str = "GREYCARD_MODELS_CPU";
 /// ([`Provider::available`]).
 pub fn models_on_cpu() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| models_on_cpu_from(std::env::var_os(MODELS_CPU).as_deref()))
+    *ON.get_or_init(|| switched_on(std::env::var_os(MODELS_CPU).as_deref()))
 }
 
-/// [`models_on_cpu`]'s reading of the variable's value.
-fn models_on_cpu_from(value: Option<&std::ffi::OsStr>) -> bool {
+/// Whether a variable's `value` turns its switch on: set, and neither
+/// empty nor "0". [`models_on_cpu`]'s reading, and the NPU's
+/// ([`crate::npu::OFF_VAR`]).
+pub(crate) fn switched_on(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|v| !v.is_empty() && v != "0")
 }
 
@@ -1274,7 +1339,7 @@ pub fn absent_in_test(why: &Unavailable) {
 /// ONNX Runtime loaded, the first time a model is asked for, and the
 /// environment's options set; or why it cannot be. Nothing of the
 /// library is in the process before this returns `Ok` the first time.
-fn init() -> std::result::Result<(), &'static Unavailable> {
+pub(crate) fn init() -> std::result::Result<(), &'static Unavailable> {
     // Nothing to load is not an outcome to keep: a CPU-only runtime
     // fetched later is decided again (`refresh`) and loaded then.
     let found = probed().as_ref()?;
@@ -1297,6 +1362,8 @@ fn init() -> std::result::Result<(), &'static Unavailable> {
                         path.display(),
                         started.elapsed().as_secs_f64() * 1000.0
                     );
+                    #[cfg(all(webgpu_ep, target_os = "linux"))]
+                    weights::find(path);
                     Ok(())
                 }
                 Err(e) => {
@@ -1341,10 +1408,11 @@ pub struct Loaded {
 /// that has not actually run the graph this launch, with nothing to
 /// fall through to and nothing written back if that turns out wrong.
 ///
-/// Core ML is the one exception to "first that passes": a graph Core
-/// ML partly declines runs the rest on the CPU, with a copy at each
-/// cut, and it says so only in its compute plan. So where a GPU
-/// provider follows it in the list, both are opened, `warm` is run
+/// Core ML and the NPU are the exceptions to "first that passes": a
+/// graph Core ML partly declines runs the rest on the CPU, with a copy
+/// at each cut, and it says so only in its compute plan; the NPU runs a
+/// graph whole, but is not faster than every GPU. So where a GPU
+/// provider follows either in the list, both are opened, `warm` is run
 /// once more on each and timed, and the faster is kept; the other
 /// session is dropped. The CPU after them is not tried. Each side's
 /// time is remembered with its outcome, and a later load of the same
@@ -1440,10 +1508,11 @@ pub fn on_loading(listener: impl Fn(bool) + Send + Sync + 'static) {
 
 /// [`open`], with the model's free dimensions named in `fixed` set to
 /// their sizes on Core ML, which compiles a static graph for the
-/// Neural Engine only when every shape is known at load. The other
-/// providers keep the graph's free dimensions. `warm` should then run
-/// the fixed shape, on every provider, so the timing in `open` compares
-/// like with like.
+/// Neural Engine only when every shape is known at load, and on the
+/// NPU, which compiles one only for a static graph
+/// ([`Provider::takes_fixed`]). The other providers keep the graph's
+/// free dimensions. `warm` should then run the fixed shape, on every
+/// provider, so the timing in `open` compares like with like.
 ///
 /// `core_ml`, where given, is the file Core ML opens in place of
 /// `path`, the same network at fp16 for the denoiser
@@ -1458,6 +1527,41 @@ pub fn open_fixed(
     remember: Option<Remembered<'_>>,
     fixed: &[(&str, i64)],
     mut warm: impl FnMut(&mut Session) -> ort::Result<()>,
+) -> Result<Loaded> {
+    open_raced(
+        path,
+        core_ml,
+        level,
+        providers,
+        remember,
+        fixed,
+        &[],
+        |s, _| warm(s),
+        |_| 1.0,
+    )
+}
+
+/// [`open_fixed`] with `warm` told the provider it warms up, so each
+/// can warm up on what it will run (the denoiser's tile is its
+/// provider's own), and a race's two timed runs weighed by `work`, what
+/// one warm run on a provider does in the caller's units: the faster a
+/// unit is kept ([`quicker`]), and its time a unit is what the record
+/// keeps of each side ([`race_to_record`]).
+///
+/// Those of `providers` in `skip` are left unopened this once. The
+/// record is read and written as if they were not, so one side of a race
+/// opened alone is not timed, settles nothing, and loses nothing settled.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn open_raced(
+    path: &Path,
+    core_ml: Option<&Path>,
+    level: GraphOptimizationLevel,
+    providers: &[Provider],
+    remember: Option<Remembered<'_>>,
+    fixed: &[(&str, i64)],
+    skip: &[Provider],
+    mut warm: impl FnMut(&mut Session, Provider) -> ort::Result<()>,
+    work: impl Fn(Provider) -> f64,
 ) -> Result<Loaded> {
     let _loading = loading();
     if let Err(why) = init() {
@@ -1492,7 +1596,7 @@ pub fn open_fixed(
         }
         _ => None,
     };
-    let order = match settled {
+    let mut order = match settled {
         Some(winner) => {
             log::info!(
                 "{name}: {} won the race at its last load; opened without one",
@@ -1502,9 +1606,10 @@ pub fn open_fixed(
         }
         None => providers.to_vec(),
     };
-    // Core ML's session and its timed run, held while the provider
-    // after it is timed against it.
-    let mut held: Option<(Loaded, f64)> = None;
+    order.retain(|p| !skip.contains(p));
+    // The raced provider's session, its timed run and the run's work,
+    // held while the provider after it is timed against it.
+    let mut held: Option<(Loaded, f64, f64)> = None;
 
     for (i, &provider) in order.iter().enumerate() {
         if held.is_some() && provider == Provider::Cpu {
@@ -1543,8 +1648,19 @@ pub fn open_fixed(
             Some(file) if provider == Provider::CoreMl => file,
             _ => path,
         };
-        let outcome = try_open(file, level, provider, fixed, skip_warm, timed, &mut warm);
-        if let (Some(r), Some(adapter)) = (remember, &adapter) {
+        let weight = work(provider);
+        let outcome = try_open(
+            file,
+            remember.map(|r| r.model),
+            level,
+            provider,
+            fixed,
+            skip_warm,
+            timed,
+            &mut |s: &mut Session| warm(s, provider),
+        );
+        let blamed = !matches!(&outcome, Err(e) if on_card::lost_ahead(&e.to_string()));
+        if let (Some(r), Some(adapter), true) = (remember, &adapter, blamed) {
             let entries = entries.get_or_insert_with(|| record::read(r.store_root));
             let recorded = match &outcome {
                 Ok(_) => record::Outcome::Worked,
@@ -1553,7 +1669,10 @@ pub fn open_fixed(
                 },
             };
             let race = race_to_record(
-                outcome.as_ref().ok().map(|(_, run)| *run),
+                outcome
+                    .as_ref()
+                    .ok()
+                    .map(|(_, run)| run.map(|s| (s, weight))),
                 record::find(entries, r.hash, provider),
                 adapter,
                 &build,
@@ -1599,22 +1718,29 @@ pub fn open_fixed(
                 match (held.take(), run) {
                     (None, Some(run)) if racing => {
                         log::info!(
-                            "{name} on {}: a warm run in {run:.3}s, timed against the next",
-                            provider.name()
+                            "{name} on {}: a warm run in {}, timed against the next",
+                            provider.name(),
+                            timing(run, weight)
                         );
-                        held = Some((loaded, run));
+                        held = Some((loaded, run, weight));
                     }
-                    (Some((first, first_run)), Some(run)) => {
+                    (Some((first, first_run, first_weight)), Some(run)) => {
                         let first_name = first.provider.name();
-                        let keep = if run < first_run { loaded } else { first };
+                        let keep = if quicker((run, weight), (first_run, first_weight)) {
+                            loaded
+                        } else {
+                            first
+                        };
                         log::info!(
-                            "{name}: a warm run in {first_run:.3}s on {first_name} and {run:.3}s on {}; keeping {}",
+                            "{name}: a warm run in {} on {first_name} and {} on {}; keeping {}",
+                            timing(first_run, first_weight),
+                            timing(run, weight),
                             provider.name(),
                             keep.provider.name()
                         );
                         return Ok(keep);
                     }
-                    (Some((first, _)), None) => return Ok(first),
+                    (Some((first, ..)), None) => return Ok(first),
                     (None, _) => return Ok(loaded),
                 }
             }
@@ -1626,8 +1752,9 @@ pub fn open_fixed(
             }
         }
     }
-    // What Core ML was timed against failed, or was the last: it stands.
-    if let Some((loaded, _)) = held {
+    // What the raced provider was timed against failed, or was the
+    // last: it stands.
+    if let Some((loaded, ..)) = held {
         return Ok(loaded);
     }
     // Each provider warned as it failed; the caller decides what the
@@ -1687,6 +1814,126 @@ pub fn remembered_failure(
     )
 }
 
+/// What a load does on WebGPU ([`on_webgpu`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OnWebGpu {
+    /// No session is opened there.
+    Nothing,
+    /// One is. `spare`: the provider it is to be raced against has not
+    /// failed the file, and could be opened in its place.
+    Opened { spare: bool },
+}
+
+/// What a load ([`open_raced`]) of the file named by `hash` on
+/// `providers`, its free dimensions `fixed`, does on WebGPU, by the
+/// record of earlier loads in `store_root`: for a caller that asks the
+/// card for its memory first. Nothing where the provider raced against
+/// it is on record as the winner, or WebGPU as failing the file. A
+/// winner that then fails to open has WebGPU opened after it all the
+/// same.
+pub(crate) fn on_webgpu(
+    store_root: &Path,
+    hash: &str,
+    providers: &[Provider],
+    fixed: &[(&str, i64)],
+) -> OnWebGpu {
+    if !providers.contains(&Provider::WebGpu) {
+        return OnWebGpu::Nothing;
+    }
+    let entries = record::read(store_root);
+    let shape = record::shape(fixed);
+    #[cfg(any(test, feature = "testing"))]
+    if crate::npu::by_test().is_some() {
+        let build = build_by_test(providers);
+        return on_webgpu_by(&entries, hash, providers, &build, &shape, adapter_by_test);
+    }
+    // The build's fingerprint is read off the loaded runtime; without
+    // one the load itself says why it fails.
+    if init().is_err() {
+        return OnWebGpu::Opened { spare: false };
+    }
+    let build = record::build_fingerprint(providers);
+    on_webgpu_by(&entries, hash, providers, &build, &shape, |p| {
+        p.adapter_identity()
+    })
+}
+
+/// [`on_webgpu`] of the entries on record, `adapter` naming each
+/// provider's.
+fn on_webgpu_by(
+    entries: &[record::Entry],
+    hash: &str,
+    providers: &[Provider],
+    build: &str,
+    shape: &str,
+    adapter: impl Fn(Provider) -> Option<String>,
+) -> OnWebGpu {
+    let failed = |p: Provider| {
+        adapter(p).is_some_and(|a| {
+            matches!(
+                plan(entries, hash, p, &a, build),
+                Some(record::Outcome::Failed { .. })
+            )
+        })
+    };
+    if failed(Provider::WebGpu) {
+        return OnWebGpu::Nothing;
+    }
+    match settled_race(entries, hash, providers, build, shape, &adapter) {
+        Some(Provider::WebGpu) => OnWebGpu::Opened { spare: false },
+        Some(_) => OnWebGpu::Nothing,
+        None => OnWebGpu::Opened {
+            spare: racer(providers).is_some_and(|(raced, _)| !failed(raced)),
+        },
+    }
+}
+
+/// The adapter and the build of a test's machine
+/// ([`crate::npu::set_by_test`]).
+#[cfg(any(test, feature = "testing"))]
+fn adapter_by_test(p: Provider) -> Option<String> {
+    (p != Provider::Cpu).then(|| format!("{} by test", p.name()))
+}
+
+#[cfg(any(test, feature = "testing"))]
+fn build_by_test(providers: &[Provider]) -> String {
+    let names: Vec<_> = providers.iter().map(|p| p.name()).collect();
+    names.join(",")
+}
+
+/// A test's machine's record of `provider` in `store_root`: it ran the
+/// file named by `hash` in `run_us` at `fixed`, or failed it.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn record_by_test(
+    store_root: &Path,
+    hash: &str,
+    providers: &[Provider],
+    fixed: &[(&str, i64)],
+    provider: Provider,
+    run_us: Option<u64>,
+) {
+    let mut entries = record::read(store_root);
+    let entry = record::Entry {
+        model: "a test's".into(),
+        hash: hash.into(),
+        provider: provider.name().into(),
+        adapter: adapter_by_test(provider).expect("not the CPU"),
+        build: build_by_test(providers),
+        outcome: match run_us {
+            Some(_) => record::Outcome::Worked,
+            None => record::Outcome::Failed {
+                reason: "a test's".into(),
+            },
+        },
+        race: run_us.map(|run_us| record::Race {
+            shape: record::shape(fixed),
+            run_us,
+        }),
+    };
+    record::upsert(&mut entries, entry);
+    record::write(store_root, &entries);
+}
+
 /// Whether to skip the warm-up run: only for CPU, and only when it is
 /// the last provider tried (it always is, today, but a caller can
 /// pass any slice: `&[Provider::WebGpu]` alone is CPU-free, so
@@ -1699,30 +1946,57 @@ fn skip_warm(last: bool, provider: Provider) -> bool {
     last && provider == Provider::Cpu
 }
 
-/// Whether `provider` is timed against the next GPU provider in
-/// `rest` rather than kept on its warm run alone: Core ML only, which
-/// can pass and still run most of a graph on the CPU.
-fn races(provider: Provider, rest: &[Provider]) -> bool {
-    provider == Provider::CoreMl && rest.iter().any(|p| *p != Provider::Cpu)
+/// Whether a timed run of `run` seconds doing `work` units of the
+/// caller's work is quicker a unit than `than`, another run and its
+/// work: the race keeps the quicker. A tie is not quicker, so it goes
+/// to the side timed first, the raced provider.
+fn quicker((run, work): (f64, f64), (than, than_work): (f64, f64)) -> bool {
+    run / work < than / than_work
 }
 
-/// Core ML and the provider it would be timed against, where
-/// `providers` races them.
+/// A timed warm run for the log: its seconds, and where `weight` is
+/// not one unit of work, its seconds a unit, what the race compares.
+fn timing(seconds: f64, weight: f64) -> String {
+    if (weight - 1.0).abs() < 1e-9 {
+        format!("{seconds:.3}s")
+    } else {
+        format!("{seconds:.3}s ({:.3}s a unit)", seconds / weight)
+    }
+}
+
+/// Whether `provider` is raced against the GPU provider after it
+/// rather than kept on its warm run alone: Core ML, which can pass and
+/// still run most of a graph on the CPU, and the NPU, which runs a
+/// graph whole but is not faster than every GPU.
+fn timed_against_gpu(provider: Provider) -> bool {
+    matches!(provider, Provider::CoreMl | Provider::Npu)
+}
+
+/// Whether `provider` is timed against the next GPU provider in
+/// `rest` rather than kept on its warm run alone
+/// ([`timed_against_gpu`]).
+fn races(provider: Provider, rest: &[Provider]) -> bool {
+    timed_against_gpu(provider) && rest.iter().any(|p| *p != Provider::Cpu)
+}
+
+/// The raced provider and the one it would be timed against, where
+/// `providers` races them: the first [`timed_against_gpu`], and the first
+/// after it that is not the CPU.
 fn racer(providers: &[Provider]) -> Option<(Provider, Provider)> {
-    let i = providers.iter().position(|&p| p == Provider::CoreMl)?;
+    let i = providers.iter().position(|&p| timed_against_gpu(p))?;
     let rival = providers[i + 1..]
         .iter()
         .copied()
         .find(|&p| p != Provider::Cpu)?;
-    Some((Provider::CoreMl, rival))
+    Some((providers[i], rival))
 }
 
 /// The winner of the race `providers` would run, as the record has it
 /// for the file named by `hash` at `shape`: both sides' entries worked,
 /// were timed at that shape, and still apply to the adapter `adapter`
-/// names for each and to `build`. A tie goes to Core ML, as it does in
-/// the race. `None` when either side is missing, failed, untimed,
-/// timed at another shape, or stale, and the race is run.
+/// names for each and to `build`. A tie goes to the raced provider, as
+/// it does in the race. `None` when either side is missing, failed,
+/// untimed, timed at another shape, or stale, and the race is run.
 fn settled_race(
     entries: &[record::Entry],
     hash: &str,
@@ -1731,7 +2005,7 @@ fn settled_race(
     shape: &str,
     adapter: impl Fn(Provider) -> Option<String>,
 ) -> Option<Provider> {
-    let (core_ml, rival) = racer(providers)?;
+    let (raced, rival) = racer(providers)?;
     let run = |p: Provider| {
         let adapter = adapter(p)?;
         let e = record::find(entries, hash, p)?;
@@ -1741,28 +2015,30 @@ fn settled_race(
             && race.shape == shape)
             .then_some(race.run_us)
     };
-    let (first, second) = (run(core_ml)?, run(rival)?);
-    Some(if second < first { rival } else { core_ml })
+    let (first, second) = (run(raced)?, run(rival)?);
+    Some(if second < first { rival } else { raced })
 }
 
 /// The race to write with a provider's outcome: `run` is `None` when
-/// it failed, `Some(None)` when it worked untimed, and `Some(Some(s))`
-/// when its warm run was timed at `s` seconds. A timed run is this
-/// load's side of the race. An untimed success keeps the side on
-/// record in `previous` while that entry still applies to `adapter`
-/// and `build`, so a settled race stays settled. A failure has none,
-/// which unsettles the race.
+/// it failed, `Some(None)` when it worked untimed, and
+/// `Some(Some((s, work)))` when its warm run was timed at `s` seconds
+/// doing `work` units of the caller's work ([`open_raced`]), of which
+/// its time a unit is kept. A timed run is this load's side of the
+/// race. An untimed success keeps the side on record in `previous`
+/// while that entry still applies to `adapter` and `build`, so a
+/// settled race stays settled. A failure has none, which unsettles the
+/// race.
 fn race_to_record(
-    run: Option<Option<f64>>,
+    run: Option<Option<(f64, f64)>>,
     previous: Option<&record::Entry>,
     adapter: &str,
     build: &str,
     shape: &str,
 ) -> Option<record::Race> {
     match run? {
-        Some(seconds) => Some(record::Race {
+        Some((seconds, work)) => Some(record::Race {
             shape: shape.to_string(),
-            run_us: (seconds * 1e6).round() as u64,
+            run_us: (seconds / work * 1e6).round() as u64,
         }),
         None => previous
             .filter(|e| record::valid(e, adapter, build))
@@ -1771,14 +2047,15 @@ fn race_to_record(
 }
 
 /// `providers` with `winner` moved to where the race's first side
-/// stood, the other side after it; unchanged when Core ML won.
+/// stood, the other side after it; unchanged when the raced provider
+/// won.
 fn winner_first(providers: &[Provider], winner: Provider) -> Vec<Provider> {
     let mut order: Vec<Provider> = providers.to_vec();
-    if winner == Provider::CoreMl {
+    let Some((raced, _)) = racer(providers).filter(|&(raced, _)| raced != winner) else {
         return order;
-    }
+    };
     let (Some(at), Some(from)) = (
-        order.iter().position(|&p| p == Provider::CoreMl),
+        order.iter().position(|&p| p == raced),
         order.iter().position(|&p| p == winner),
     ) else {
         return order;
@@ -1800,6 +2077,44 @@ fn winner_first(providers: &[Provider], winner: Provider) -> Vec<Provider> {
 /// Core ML fuses the pair itself from the weight file.
 pub const CORE_ML_UNFUSED: &str = "MatMulAddFusion";
 
+/// The graph optimizer kept off Subject on the CPU of an ARM64 machine
+/// that is not a Mac. ONNX Runtime's `GeluFusionL2` turns the Div, Erf,
+/// Add, Mul, and Mul of a GELU into one `com.microsoft.Gelu`, at fp16 as
+/// at fp32, and the CPU has that op at fp32 alone (`gelu_fusion.cc` and
+/// `gelu.cc`, 1.28; fixed in 1.31, microsoft/onnxruntime#32386), so the
+/// session fails to build. Only there: the CPU's fp16 kernels for the
+/// five ops are built for ARM64 other than Apple's, and elsewhere no
+/// provider has taken them when the fusion looks, so it passes them by.
+/// The name is the optimizer's own; ONNX Runtime ignores one it does
+/// not know. Goes when ONNX Runtime 1.31 comes in.
+const FP16_GELU_UNFUSED: &str = "GeluFusionL2";
+
+/// The models whose files hold fp16 GELUs written out with Erf, of
+/// those offered on the CPU. People's fp16 encoder has the standard
+/// `Gelu` op, which the CPU has at fp16 on ARM64, and the remove's UNet,
+/// which has them, is not offered without WebGPU.
+const FP16_ERF_GELUS: [&str; 2] = [
+    crate::registry::SUBJECT.id,
+    crate::registry::SUBJECT_WEBGPU.id,
+];
+
+/// Whether this build's ONNX Runtime can have fp16 kernels on the CPU:
+/// ARM64 but Apple's.
+const CPU_HAS_FP16: bool = cfg!(all(target_arch = "aarch64", not(target_vendor = "apple")));
+
+/// The graph optimizer kept off a session of `model` (its registry id,
+/// where it has one) on `provider`, if any; `cpu_has_fp16` is
+/// [`CPU_HAS_FP16`], handed in for the tests.
+fn unfused(provider: Provider, model: Option<&str>, cpu_has_fp16: bool) -> Option<&'static str> {
+    match provider {
+        Provider::CoreMl => Some(CORE_ML_UNFUSED),
+        Provider::Cpu if cpu_has_fp16 && model.is_some_and(|m| FP16_ERF_GELUS.contains(&m)) => {
+            Some(FP16_GELU_UNFUSED)
+        }
+        _ => None,
+    }
+}
+
 /// The CPU's provider, without ONNX Runtime's arena. With it, each
 /// session kept its largest run's working memory after the run, for as
 /// long as the session lived: an export of 26 frames with no GPU, the
@@ -1816,9 +2131,11 @@ fn cpu_ep() -> ort::ep::CPU {
 /// A session on `provider`, warmed up unless `skip_warm`, and with
 /// `timed` the seconds of a second warm run: the first pays for
 /// compiling shaders or a Core ML specialization, which a tile does
-/// not.
+/// not. `model` is the registry's id for the file, where it has one.
+#[allow(clippy::too_many_arguments)]
 fn try_open(
     path: &Path,
+    model: Option<&str>,
     level: GraphOptimizationLevel,
     provider: Provider,
     fixed: &[(&str, i64)],
@@ -1838,7 +2155,12 @@ fn try_open(
     // Built and warmed in its turn on the device: a failure drops the
     // session in it too.
     let session = Gated::open(provider, || {
-        let mut session = build_session(path, level, provider, fixed, &weights)?;
+        let build = || build_session(path, model, level, provider, fixed, &weights);
+        let mut session = if provider == Provider::WebGpu {
+            build_on_webgpu(path, build)?
+        } else {
+            build()?
+        };
         drop(weights);
         if !skip_warm {
             warm(&mut session)?;
@@ -1851,6 +2173,65 @@ fn try_open(
         Ok::<_, ort::Error>(session)
     })?;
     Ok((session, run))
+}
+
+/// `build`'s session on WebGPU of the model at `path`, its weights put
+/// where they run best ([`weights`]), and the card's memory before it in
+/// the log. In the device's turn, which the caller holds.
+fn build_on_webgpu<T>(path: &Path, build: impl FnOnce() -> T) -> T {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if let Some(said) = webgpu_memory_said() {
+        log::info!("loading {name} on WebGPU; {said}");
+    }
+    #[cfg(all(webgpu_ep, target_os = "linux"))]
+    {
+        let Some(asks) = weights::asks(path) else {
+            return build();
+        };
+        let to = weights::decide(kernel_count(), asks);
+        let (built, told) = weights::with(to, build);
+        log::info!("{name}: {to}");
+        if !told && matches!(to, weights::Weights::OnCard { .. }) {
+            log::warn!("{name}: ONNX Runtime was not told so; its weights went where it puts them");
+        }
+        return built;
+    }
+    #[allow(unreachable_code)]
+    build()
+}
+
+/// What the kernel counts of the WebGPU adapter's memory, for where a
+/// model's weights go: none where the adapter is not a card of its own,
+/// and none within where the kernel does not count it.
+#[cfg(all(webgpu_ep, target_os = "linux"))]
+fn kernel_count() -> Option<Option<vram::Reading>> {
+    let (kind, card) = (
+        webgpu_adapter_kind(),
+        webgpu_adapter().and_then(|a| a.card.clone()),
+    );
+    #[cfg(test)]
+    let (kind, card) = CARD_BY_TEST
+        .with(|c| c.borrow().clone())
+        .unwrap_or((kind, card));
+    (kind == Some(AdapterKind::Card)).then(|| card.and_then(|c| c.read()))
+}
+
+#[cfg(all(test, webgpu_ep, target_os = "linux"))]
+thread_local! {
+    /// The adapter's kind and its card in the kernel's list, as a test
+    /// on this thread has them.
+    static CARD_BY_TEST: std::cell::RefCell<Option<(Option<AdapterKind>, Option<vram::Card>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test, sessions made on this thread are built as on a
+    /// CPU with fp16 kernels ([`CPU_HAS_FP16`]).
+    static CPU_FP16_BY_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The optimizer kept off the last session made on this thread.
+    static UNFUSED_LAST: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// A session on `provider`, `weights` handed to ONNX Runtime in memory
@@ -1868,14 +2249,32 @@ fn try_open(
 /// itself fails both builds and is recorded as failing once.
 fn build_session(
     path: &Path,
+    model: Option<&str>,
     level: GraphOptimizationLevel,
     provider: Provider,
     fixed: &[(&str, i64)],
     weights: &ExternalWeights,
 ) -> ort::Result<Session> {
+    // Intel's notes for its provider advise leaving the graph's
+    // optimization to OpenVINO, ONNX Runtime's own past the basic ones
+    // off. On the shipped tiers it changed nothing measured: the NPU was
+    // handed the same graph at Level3, and ran it as fast.
+    let level = if provider == Provider::Npu {
+        GraphOptimizationLevel::Level1
+    } else {
+        level
+    };
     let mut options = Session::builder()?.with_optimization_level(level)?;
-    if provider == Provider::CoreMl {
-        options = options.with_disabled_optimizers(CORE_ML_UNFUSED)?;
+    let cpu_has_fp16 = CPU_HAS_FP16;
+    #[cfg(test)]
+    let cpu_has_fp16 = cpu_has_fp16 || CPU_FP16_BY_TEST.get();
+    let unfused = unfused(provider, model, cpu_has_fp16);
+    #[cfg(test)]
+    UNFUSED_LAST.set(unfused);
+    if let Some(optimizer) = unfused {
+        options = options.with_disabled_optimizers(optimizer)?;
+    }
+    if provider.takes_fixed() {
         for &(name, size) in fixed {
             options = options.with_dimension_override(name, size)?;
         }
@@ -1890,6 +2289,20 @@ fn build_session(
     // A provider that will not register fails here, once, and is not
     // retried: only the build is.
     let registered = |builder: SessionBuilder| -> ort::Result<SessionBuilder> {
+        if provider == Provider::Npu {
+            return crate::npu::on_npu(builder);
+        }
+        // `ort` asks ONNX Runtime to choose the device of a session
+        // handed no provider, the most efficient one, and the CPU's
+        // provider only sets the arena, handing none: with Intel's
+        // provider registered, ONNX Runtime put such a session on the
+        // NPU, which failed to compile its free shapes. The CPU is asked
+        // for by name.
+        let builder = if provider == Provider::Cpu {
+            builder.with_auto_device(AutoDevicePolicy::PreferCPU)?
+        } else {
+            builder
+        };
         Ok(match provider.dispatch(path, fixed) {
             Some(ep) => builder.with_execution_providers([ep])?,
             None => builder,
@@ -2051,6 +2464,42 @@ mod tests {
         }
     }
 
+    /// The kernel's count, for each of the machine's cards it keeps one
+    /// for: the card found is the adapter's own, and the figures hold
+    /// together. A machine with none (CI, lavapipe) has nothing to ask.
+    /// The adapters are only listed and the card's node opened, as a
+    /// device on it would: no device is made on any.
+    #[cfg(all(webgpu_ep, target_os = "linux"))]
+    #[test]
+    fn the_kernels_count_is_within_the_cards() {
+        use pollster::FutureExt as _;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        for adapter in instance
+            .enumerate_adapters(wgpu::Backends::VULKAN)
+            .block_on()
+        {
+            let info = adapter.get_info();
+            let id = (info.vendor, info.device);
+            let card = vram::Card::find(&info.device_pci_bus_id, id);
+            let node = card.as_ref().and_then(vram::Card::render_node);
+            let _open = node.and_then(|n| std::fs::File::open(n).ok());
+            let reading = card.as_ref().and_then(vram::Card::read);
+            eprintln!("{}: {card:?}, {reading:?}", info.name);
+            let Some(reading) = reading else { continue };
+            assert!(reading.used <= reading.total);
+            assert!(reading.own.is_none_or(|own| own <= reading.total));
+        }
+        // And the adapter the models run on has its own.
+        if let Some(a) = webgpu_adapter() {
+            let info = a.adapter.get_info();
+            let id = (info.vendor, info.device);
+            assert_eq!(a.card, vram::Card::find(&info.device_pci_bus_id, id));
+        }
+    }
+
     #[test]
     fn cpu_is_always_offered_last() {
         let all = Provider::all();
@@ -2095,7 +2544,7 @@ mod tests {
 
     #[test]
     fn the_models_variable_is_on_when_set_and_neither_empty_nor_zero() {
-        let on = |v: Option<&str>| models_on_cpu_from(v.map(std::ffi::OsStr::new));
+        let on = |v: Option<&str>| switched_on(v.map(std::ffi::OsStr::new));
         assert!(!on(None));
         assert!(!on(Some("")));
         assert!(!on(Some("0")));
@@ -2370,6 +2819,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/external/named/add.onnx");
         let mut session = build_session(
             &model,
+            None,
             GraphOptimizationLevel::Level1,
             Provider::Cpu,
             &[],
@@ -2378,6 +2828,133 @@ mod tests {
         .unwrap();
         assert_eq!(add(&mut session), [11.0, 22.0, 33.0, 44.0]);
         assert_eq!(add(&mut session), [11.0, 22.0, 33.0, 44.0]);
+    }
+
+    /// GELU fusion is kept off Subject's two files on the CPU where it
+    /// has fp16 kernels, and nothing else changes: every other session
+    /// has the optimizers it had, Core ML's own among them.
+    #[test]
+    fn gelu_fusion_is_off_for_subject_on_an_arm_cpu_alone() {
+        use crate::registry::{MODELS, SUBJECT, SUBJECT_WEBGPU};
+        let subject = [SUBJECT.id, SUBJECT_WEBGPU.id];
+        let models = MODELS.iter().map(|m| Some(m.id)).chain([None]);
+        for model in models {
+            for provider in [
+                Provider::Cuda,
+                Provider::CoreMl,
+                Provider::Npu,
+                Provider::WebGpu,
+                Provider::Cpu,
+            ] {
+                for cpu_has_fp16 in [false, true] {
+                    let is_subject = model.is_some_and(|m| subject.contains(&m));
+                    let expected = match provider {
+                        Provider::CoreMl => Some("MatMulAddFusion"),
+                        Provider::Cpu if cpu_has_fp16 && is_subject => Some("GeluFusionL2"),
+                        _ => None,
+                    };
+                    assert_eq!(
+                        unfused(provider, model, cpu_has_fp16),
+                        expected,
+                        "{model:?} on {} (fp16 on the CPU: {cpu_has_fp16})",
+                        provider.name()
+                    );
+                }
+            }
+        }
+        for id in subject {
+            assert!(MODELS.iter().any(|m| m.id == id), "{id} is a model");
+        }
+        assert_eq!(
+            CPU_HAS_FP16,
+            cfg!(any(
+                all(windows, target_arch = "aarch64"),
+                all(target_os = "linux", target_arch = "aarch64"),
+            ))
+        );
+    }
+
+    /// ONNX Runtime knows the optimizer by the name we give it (it says
+    /// nothing of one it does not): the fp32 fixture's Erf GELU, which
+    /// it fuses left alone, stays as written with the name disabled.
+    #[test]
+    fn gelu_fusion_goes_by_the_name_we_turn_off() {
+        if let Err(why) = init() {
+            absent_in_test(why);
+            return;
+        }
+        let scratch = greycard_core::testing::Scratch::new("gelu-fusion");
+        let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/erf-gelu-fp32.onnx");
+        // Whether the graph ONNX Runtime ran holds a Gelu, and an Erf.
+        let ran = |name: &str, optimizer: Option<&str>| {
+            let written = scratch.path().join(name);
+            let mut options = Session::builder()
+                .unwrap()
+                .with_optimization_level(GraphOptimizationLevel::Level3)
+                .unwrap()
+                .with_optimized_model_path(&written)
+                .unwrap();
+            if let Some(optimizer) = optimizer {
+                options = options.with_disabled_optimizers(optimizer).unwrap();
+            }
+            drop(options.commit_from_file(&model).unwrap());
+            let graph = std::fs::read(&written).unwrap();
+            let holds = |op: &[u8]| graph.windows(op.len()).any(|w| w == op);
+            (holds(b"Gelu"), holds(b"Erf"))
+        };
+        assert_eq!(ran("fused.onnx", None), (true, false));
+        assert_eq!(
+            ran("unfused.onnx", Some(FP16_GELU_UNFUSED)),
+            (false, true),
+            "{FP16_GELU_UNFUSED} turned nothing off"
+        );
+    }
+
+    /// Opened as Subject is, by its id through [`open`], an fp16 Erf
+    /// GELU gets the fusion turned off where the CPU has fp16 kernels,
+    /// and answers. On ARM64 Linux and Windows it is the graph ONNX
+    /// Runtime 1.28 should refuse otherwise; elsewhere the test says the
+    /// CPU has them, to follow the id to the session, and the graph
+    /// opens either way.
+    #[test]
+    fn an_fp16_erf_gelu_opens_on_the_cpu_as_subject() {
+        if let Err(why) = init() {
+            absent_in_test(why);
+            return;
+        }
+        let scratch = greycard_core::testing::Scratch::new("gelu-as-subject");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/erf-gelu-fp16.onnx");
+        let opened = |model: &str| {
+            let remember = Remembered {
+                store_root: scratch.path(),
+                model,
+                hash: "erf-gelu-fp16",
+            };
+            CPU_FP16_BY_TEST.set(true);
+            let loaded = open(
+                &path,
+                GraphOptimizationLevel::Level3,
+                &[Provider::Cpu],
+                Some(remember),
+                |_| Ok(()),
+            );
+            CPU_FP16_BY_TEST.set(false);
+            (loaded, UNFUSED_LAST.take())
+        };
+        let (loaded, unfused) = opened(crate::registry::SUBJECT.id);
+        assert_eq!(unfused, Some(FP16_GELU_UNFUSED), "the id was lost");
+        let mut loaded = loaded.unwrap();
+        let x = [-2.0f32, -1.0, 0.0, 1.0].map(half::f16::from_f32).to_vec();
+        let x = ort::value::Tensor::from_array(([1usize, 4], x)).unwrap();
+        let outputs = loaded.session.run(ort::inputs!["x" => x]).unwrap();
+        let (_, y) = outputs["y"].try_extract_tensor::<half::f16>().unwrap();
+        assert_eq!(y.len(), 4);
+        // 2 * GELU of -1, 0, 1, and 2.
+        for (y, expected) in y.iter().zip([-0.31731f32, 0.0, 1.68269, 3.90900]) {
+            assert!((y.to_f32() - expected).abs() < 5e-3, "{y} for {expected}");
+        }
+        // Another model's session keeps the fusion.
+        assert_eq!(opened(crate::registry::DEPTH.id).1, None);
     }
 
     /// A build with the table that fails on WebGPU, and the fallback
@@ -2394,12 +2971,16 @@ mod tests {
             absent_in_test(why);
             return;
         }
+        // As every session on WebGPU is made, run, and dropped: another
+        // test's in ONNX Runtime at once corrupts the heap.
+        let _turn = gate::turn(Provider::WebGpu);
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/external");
         let unoffered = fixtures.join("unoffered").join("add.onnx");
         let named = fixtures.join("named").join("add.onnx");
         let none = ExternalWeights::default();
         let Ok(mut first) = build_session(
             &named,
+            None,
             GraphOptimizationLevel::Level1,
             Provider::WebGpu,
             &[],
@@ -2413,6 +2994,7 @@ mod tests {
         // built again from the files.
         let mut fallback = build_session(
             &unoffered,
+            None,
             GraphOptimizationLevel::Level1,
             Provider::WebGpu,
             &[],
@@ -2424,6 +3006,7 @@ mod tests {
         assert_eq!(add(&mut fallback), [11.0, 22.0, 33.0, 44.0]);
         let mut later = build_session(
             &named,
+            None,
             GraphOptimizationLevel::Level1,
             Provider::WebGpu,
             &[],
@@ -2458,6 +3041,7 @@ mod tests {
             assert!(!weights.files().is_empty(), "{case}: something to offer");
             let mut session = build_session(
                 &model,
+                None,
                 GraphOptimizationLevel::Level1,
                 Provider::Cpu,
                 &[],
@@ -2476,6 +3060,7 @@ mod tests {
         let model = fixtures.join("named").join("add.onnx");
         let mut session = build_session(
             &model,
+            None,
             GraphOptimizationLevel::Level1,
             Provider::Cpu,
             &[],
@@ -2590,6 +3175,53 @@ mod tests {
         );
     }
 
+    /// WebGPU is opened unless the NPU is on record as the winner of
+    /// their race at this shape, or WebGPU as failing the file; and the
+    /// NPU could be opened in its place while the race is still to run
+    /// and it has not failed the file.
+    #[test]
+    fn webgpu_is_opened_unless_the_npu_won_or_it_failed() {
+        let at = "h=608,w=608";
+        let worked = || record::Outcome::Worked;
+        let on = |entries: &[record::Entry], providers: &[Provider]| {
+            on_webgpu_by(
+                entries,
+                "file-hash",
+                providers,
+                "CoreML,WebGPU,CPU greycard 0.9.1",
+                at,
+                |p| Some(format!("{} adapter", p.name())),
+            )
+        };
+        let npu = [Provider::Npu, Provider::WebGpu, Provider::Cpu];
+        let without = [Provider::WebGpu, Provider::Cpu];
+        let race = |npu_us, gpu| {
+            [
+                raced(Provider::Npu, at, npu_us, worked()),
+                raced(Provider::WebGpu, at, 500_000, gpu),
+            ]
+        };
+        let (spare, alone) = (
+            OnWebGpu::Opened { spare: true },
+            OnWebGpu::Opened { spare: false },
+        );
+        assert_eq!(on(&[], &npu), spare, "the race is still to run");
+        assert_eq!(on(&race(200_000, worked()), &npu), OnWebGpu::Nothing);
+        assert_eq!(on(&race(900_000, worked()), &npu), alone, "WebGPU won");
+        assert_eq!(on(&race(200_000, worked()), &without), alone, "no NPU");
+        let mut other = race(200_000, worked());
+        other[0].race.as_mut().unwrap().shape = "h=704,w=704".into();
+        assert_eq!(on(&other, &npu), spare, "timed at another shape");
+        let lost = || record::Outcome::Failed {
+            reason: "lost".into(),
+        };
+        assert_eq!(on(&race(900_000, lost()), &npu), OnWebGpu::Nothing);
+        assert_eq!(on(&race(900_000, lost()), &without), OnWebGpu::Nothing);
+        let mut npu_failed = race(200_000, worked());
+        npu_failed[0].outcome = lost();
+        assert_eq!(on(&npu_failed, &npu), alone, "the NPU failed the file");
+    }
+
     /// What a load writes for its race: a timed run its own, an
     /// untimed success the one on record while it applies, a failure
     /// none.
@@ -2599,7 +3231,13 @@ mod tests {
         let build = "CoreML,WebGPU,CPU greycard 0.9.1";
         let adapter = "CoreML adapter";
         let on_record = raced(Provider::CoreMl, at, 206_000, record::Outcome::Worked);
-        let timed = race_to_record(Some(Some(0.2155)), Some(&on_record), adapter, build, at);
+        let timed = race_to_record(
+            Some(Some((0.2155, 1.0))),
+            Some(&on_record),
+            adapter,
+            build,
+            at,
+        );
         assert_eq!(
             timed,
             Some(record::Race {
@@ -2637,6 +3275,90 @@ mod tests {
         assert_eq!(racer(&all), Some((Provider::CoreMl, Provider::WebGpu)));
         assert_eq!(racer(&[Provider::CoreMl, Provider::Cpu]), None);
         assert_eq!(racer(&[Provider::WebGpu, Provider::Cpu]), None);
+    }
+
+    /// The NPU is raced as Core ML is: against the first provider after
+    /// it that is not the CPU, the winner first at the next load.
+    #[test]
+    fn the_npu_is_timed_against_the_gpu_provider_after_it() {
+        let all = [Provider::Npu, Provider::WebGpu, Provider::Cpu];
+        assert!(races(Provider::Npu, &all[1..]));
+        assert!(!races(Provider::Npu, &[Provider::Cpu]));
+        assert!(!races(Provider::WebGpu, &all[2..]));
+        assert_eq!(racer(&all), Some((Provider::Npu, Provider::WebGpu)));
+        assert_eq!(racer(&[Provider::Npu, Provider::Cpu]), None);
+        assert_eq!(winner_first(&all, Provider::Npu), all.to_vec());
+        assert_eq!(
+            winner_first(&all, Provider::WebGpu),
+            vec![Provider::WebGpu, Provider::Npu, Provider::Cpu]
+        );
+        let cuda = [
+            Provider::Npu,
+            Provider::Cuda,
+            Provider::WebGpu,
+            Provider::Cpu,
+        ];
+        assert_eq!(racer(&cuda), Some((Provider::Npu, Provider::Cuda)));
+        assert_eq!(
+            winner_first(&cuda, Provider::Cuda),
+            vec![
+                Provider::Cuda,
+                Provider::Npu,
+                Provider::WebGpu,
+                Provider::Cpu
+            ]
+        );
+        // The NPU is never on offer of itself.
+        assert!(!Provider::all().contains(&Provider::Npu));
+    }
+
+    /// A race weighed by work keeps the faster a unit of work, and the
+    /// record keeps each side's time a unit: the NPU at a small tile
+    /// against a GPU at a large one is not won by the smaller tile's
+    /// shorter run alone.
+    #[test]
+    fn a_race_weighed_by_work_compares_the_time_a_unit() {
+        let at = "h=352,w=352";
+        let worked = || record::Outcome::Worked;
+        // 0.20 s for a quarter of the work on the NPU, 0.60 s for all of
+        // it on the GPU: 0.80 s a unit against 0.60.
+        let entries = [
+            raced(Provider::Npu, at, 800_000, worked()),
+            raced(Provider::WebGpu, at, 600_000, worked()),
+        ];
+        let settled = |entries: &[record::Entry]| {
+            settled_race(
+                entries,
+                "file-hash",
+                &[Provider::Npu, Provider::WebGpu, Provider::Cpu],
+                "CoreML,WebGPU,CPU greycard 0.9.1",
+                at,
+                |p| Some(format!("{} adapter", p.name())),
+            )
+        };
+        assert_eq!(settled(&entries), Some(Provider::WebGpu));
+        let entries = [
+            raced(Provider::Npu, at, 500_000, worked()),
+            raced(Provider::WebGpu, at, 600_000, worked()),
+        ];
+        assert_eq!(settled(&entries), Some(Provider::Npu));
+        // What `open_raced` keeps of each side, and which it keeps.
+        let race = race_to_record(Some(Some((0.2, 0.25))), None, "a", "b", at).expect("timed");
+        assert_eq!(race.run_us, 800_000);
+        let race = race_to_record(Some(Some((0.6, 1.0))), None, "a", "b", at).expect("timed");
+        assert_eq!(race.run_us, 600_000);
+        assert!(!quicker((0.2, 0.25), (0.6, 1.0)), "0.8 s a unit is not");
+        assert!(quicker((0.1, 0.25), (0.6, 1.0)), "0.4 s a unit is");
+        assert!(
+            quicker((0.6, 1.0), (0.2, 0.25)),
+            "0.6 s a unit is, against 0.8"
+        );
+        assert!(
+            !quicker((0.15, 0.25), (0.6, 1.0)),
+            "a tie stays with the first"
+        );
+        assert_eq!(timing(0.6, 1.0), "0.600s");
+        assert_eq!(timing(0.2, 0.25), "0.200s (0.800s a unit)");
     }
 
     #[test]

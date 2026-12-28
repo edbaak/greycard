@@ -81,7 +81,9 @@ pub fn curve_fitted(preset: &Preset, file: &Path) -> Preset {
 /// As shot read from the file only when an offset lands on it.
 pub fn frame_fitted(preset: &Preset, file: &Path, camera: &camera::Camera) -> Preset {
     let preset = curve_fitted(preset, file);
-    white_fitted(&preset, file, || as_shot_at(file, camera))
+    white_fitted(&preset, file, || {
+        greycard_core::decode::foreground(|| as_shot_at(file, camera))
+    })
 }
 
 /// `preset` with its white balance as `file` takes it: an offset onto a
@@ -115,7 +117,8 @@ pub fn white_fitted(
 
 /// The light the raw at `path` recorded, as the develop reads it
 /// through `camera`'s profile (a DCP's, or the raw's own): the kelvin
-/// and Duv its As shot means. Read from the raw without a sample;
+/// and Duv its As shot means. Read from the raw without a sample, in
+/// its turn at the gate (`greycard_core::decode::foreground`);
 /// `None` for a picture, or a raw that will not say.
 pub fn as_shot_at(path: &Path, camera: &camera::Camera) -> Option<greycard_core::TempTint> {
     if greycard_core::picture::is_picture_path(path) {
@@ -229,7 +232,7 @@ mod tests {
         let raw = dir.join("IMG_0001.CR3");
         std::fs::write(&raw, b"not a raw").unwrap();
         let path = Sidecar::path_for(&raw);
-        let newer = r#"{"floors": {"read": 10, "write": 37}, "current": {"version": 37, "light": {"exposure": 0.5}}}"#;
+        let newer = r#"{"floors": {"read": 10, "write": 43}, "current": {"version": 43, "light": {"exposure": 0.5}}}"#;
         std::fs::write(&path, newer).unwrap();
         let mut sidecar = Sidecar::load_as_file(&raw).unwrap().unwrap();
         let mut edit = greycard_edit::Edit::default();

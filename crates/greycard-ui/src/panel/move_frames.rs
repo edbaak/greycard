@@ -29,10 +29,10 @@ use crate::sort::View;
 use crate::worker::Worker;
 use crate::{App, Shared, State, chooser, tr};
 
-/// Snapshot of a moving frame's in-memory sidecar state, captured whenever
-/// the user edits or rates a frame while its move is in flight so the edit
-/// still reaches disk even if the user opens another folder before the move
-/// lands.
+/// Snapshot of a frame's in-memory sidecar state, captured whenever the
+/// user edits or rates a frame while its move or its delete is in flight so
+/// the edit still reaches disk even if the user opens another folder before
+/// that lands.
 pub(crate) struct PendingSave {
     sidecar: Sidecar,
     placement: Placement,
@@ -59,6 +59,9 @@ pub(crate) struct InFlight {
     /// Source paths already reported to `indexer.moved` as individual
     /// frames landed.
     pub(crate) recorded: HashSet<PathBuf>,
+    /// Where each of `recorded` went, and from where: a frame there is
+    /// the one that was edited here ([`source_of`]).
+    pub(crate) arrived: HashMap<PathBuf, PathBuf>,
     /// Cooperative cancel flag checked between frames.
     pub(crate) cancel: Arc<AtomicBool>,
     /// True when the user asked to close the window while the move was
@@ -68,12 +71,28 @@ pub(crate) struct InFlight {
     _progress: slint::Timer,
 }
 
+/// The source path of the frame at `path` that the move `m` holds: its
+/// own while it is one of those moving, or, where it has landed already
+/// with an edit made here still to be written, the one it left. Until
+/// the landing writes that edit, its frame is held in both places, so a
+/// later edit joins it and is not written ahead of it.
+fn source_of<'a>(m: &'a InFlight, path: &'a Path) -> Option<&'a Path> {
+    if m.planned.contains(path) {
+        return Some(path);
+    }
+    m.arrived
+        .get(path)
+        .filter(|from| m.dirty.contains_key(*from))
+        .map(PathBuf::as_path)
+}
+
 /// Whether file `file`'s sidecar is held by an in-flight move.
 pub(crate) fn held_file(st: &State, file: usize) -> bool {
-    st.sheets
-        .moving
-        .as_ref()
-        .is_some_and(|m| st.files.get(file).is_some_and(|f| m.planned.contains(f)))
+    st.sheets.moving.as_ref().is_some_and(|m| {
+        st.files
+            .get(file)
+            .is_some_and(|f| source_of(m, f).is_some())
+    })
 }
 
 /// Record that `file` was edited in memory while held by an in-flight move,
@@ -83,32 +102,73 @@ pub(crate) fn mark_dirty(st: &mut State, file: usize) {
     let Some(path) = st.files.get(file).cloned() else {
         return;
     };
-    let is_planned = st
+    let Some(from) = st
         .sheets
         .moving
         .as_ref()
-        .is_some_and(|m| m.planned.contains(&path));
-    if !is_planned {
-        return;
-    }
-    let Some(sidecar) = st.sidecars.get(file).cloned() else {
+        .and_then(|m| source_of(m, &path))
+        .map(Path::to_path_buf)
+    else {
         return;
     };
+    let Some(snapshot) = snapshot(st, file) else {
+        return;
+    };
+    if let Some(m) = st.sheets.moving.as_mut() {
+        m.dirty.insert(from, snapshot);
+    }
+}
+
+/// File `file`'s sidecar as it is in memory, with what its write needs of
+/// the window, to be written later by [`flush_detached_save`].
+pub(crate) fn snapshot(st: &mut State, file: usize) -> Option<PendingSave> {
+    let sidecar = st.sidecars.get(file)?.clone();
     let turn = st
         .file_cell(file)
         .and_then(|c| camera_tag(st, c))
         .map(|o| xmp::Turn::new(o, sidecar.xmp_turn()));
     let taken = crate::panel::time_shift::camera_time(st, file);
-    let snapshot = PendingSave {
+    Some(PendingSave {
         sidecar,
         placement: st.window.placement,
         xmp_sidecars: st.window.xmp_sidecars,
         turn,
         taken,
-    };
-    if let Some(m) = st.sheets.moving.as_mut() {
-        m.dirty.insert(path, snapshot);
+    })
+}
+
+/// The sidecar of the frame at `path` as edited while a move held it,
+/// not on disk until the move lands: what a list read meanwhile shows
+/// in place of the file's, where the frame was and where it has gone.
+pub(crate) fn edit_waiting(st: &State, path: &Path) -> Option<Sidecar> {
+    let m = st.sheets.moving.as_ref()?;
+    m.dirty.get(source_of(m, path)?).map(|p| p.sidecar.clone())
+}
+
+/// Every frame's [`edit_waiting`], by path.
+pub(crate) fn edits_waiting(st: &State) -> Vec<(PathBuf, Sidecar)> {
+    st.sheets.moving.as_ref().map_or_else(Vec::new, |m| {
+        let gone_to = m
+            .arrived
+            .iter()
+            .filter_map(|(to, from)| Some((to, m.dirty.get(from)?)));
+        m.dirty
+            .iter()
+            .chain(gone_to)
+            .map(|(path, p)| (path.clone(), p.sidecar.clone()))
+            .collect()
+    })
+}
+
+/// File `file`'s sidecar in the list replaced by `sidecar`, the edit
+/// made while its frame moved, and shown.
+fn put_over(st: &mut State, file: usize, sidecar: Sidecar) {
+    if st.sidecars[file] == sidecar {
+        return;
     }
+    st.sidecars[file] = sidecar;
+    st.from_row[file] = crate::rows::FromRow::read();
+    crate::sidecars::taken_from_disk(st, file);
 }
 
 /// Called on window close: if a move is running, cancel remaining frames
@@ -546,6 +606,7 @@ pub(crate) fn start_move(
         planned: frames.iter().cloned().collect(),
         dirty: HashMap::new(),
         recorded: HashSet::new(),
+        arrived: HashMap::new(),
         cancel: cancel.clone(),
         closing: false,
         _progress: progress,
@@ -573,15 +634,23 @@ pub(crate) fn start_move(
 
 /// Record a single completed frame's `(from, to)` pairs in the catalog
 /// immediately as it lands, so an interruption later in a long batch never
-/// loses catalog rows for frames already moved.
-#[cfg(not(test))]
+/// loses catalog rows for frames already moved. A list that read a frame
+/// where it landed before this was heard takes the edit waiting for it.
 fn record_moved_frame(st: &mut State, pairs: Vec<(PathBuf, PathBuf)>) {
     if pairs.is_empty() {
         return;
     }
     if let Some(m) = st.sheets.moving.as_mut() {
-        for (from, _) in &pairs {
+        for (from, to) in &pairs {
             m.recorded.insert(from.clone());
+            m.arrived.insert(to.clone(), from.clone());
+        }
+    }
+    for (_, to) in &pairs {
+        if let Some(sidecar) = edit_waiting(st, to)
+            && let Some(file) = st.file_by_path(to)
+        {
+            put_over(st, file, sidecar);
         }
     }
     if let Some(indexer) = &st.views.index {
@@ -631,21 +700,24 @@ fn send_off(_app: &App, job: Job) -> bool {
 }
 
 /// Flush a snapshotted sidecar directly to `target` when the user opened
-/// another folder while the move was running and the frame is no longer in
-/// `st.files`.
-fn flush_detached_save(st: &State, target: &Path, mut pending: PendingSave) {
+/// another folder while the move, or the delete, was running and the frame
+/// is no longer in `st.files`.
+pub(crate) fn flush_detached_save(st: &mut State, target: &Path, mut pending: PendingSave) {
     if pending.xmp_sidecars {
         let taken = pending.taken;
-        match xmp::save_dated(
-            target,
-            &pending.sidecar.meta,
-            pending.turn,
-            || taken,
-            pending.sidecar.xmp.as_ref(),
-        ) {
-            Ok(Some(mark)) => pending.sidecar.xmp = Some(mark),
+        let sidecar = &mut pending.sidecar;
+        let base = sidecar.xmp_base();
+        let (meta, had) = (&sidecar.meta, sidecar.xmp.as_ref());
+        match xmp::save_merged(target, meta, pending.turn, || taken, had, base.as_ref()) {
+            Ok(Some((mark, took))) => {
+                sidecar.xmp_written(mark, took);
+                sidecar.make_owed_turn(|_| None);
+            }
             Ok(None) => {}
-            Err(e) => tracing::warn!("{}: xmp not written: {e}", file_name(target)),
+            Err(e) => {
+                xmp::not_written(target, &e);
+                crate::panel::saves::owe_xmp(st, target);
+            }
         }
     }
     let stamp = greycard_edit::sync::Stamp::now();
@@ -697,6 +769,35 @@ fn dest_in_view(st: &State, dest: &Path) -> bool {
         View::Collection { .. } => true,
         View::Queue => false,
     }
+}
+
+/// The sidecars a move left behind their frames, as the status line's
+/// tail. Empty for none.
+pub(crate) fn sidecars_left_words(left: &[(PathBuf, String)]) -> String {
+    let Some((sc, why)) = left.first() else {
+        return String::new();
+    };
+    tr!(
+        "; {n} sidecar stayed behind ({name}: {why})"
+            | "; {n} sidecars stayed behind ({name}: {why})" % left.len(),
+        name = file_name(sc),
+        why = why
+    )
+}
+
+/// The files that stayed where a move put them when their frame was put
+/// back, as the status line's tail. Empty for none.
+pub(crate) fn rollback_left_words(left: &[(PathBuf, String)]) -> String {
+    let Some((stranded, why)) = left.first() else {
+        return String::new();
+    };
+    tr!(
+        "; {n} file stayed at the destination after rollback failed ({name}: {why})"
+            | "; {n} files stayed at the destination after rollback failed ({name}: {why})"
+                % left.len(),
+        name = file_name(stranded),
+        why = why
+    )
 }
 
 /// Land a completed move on the window's thread: flush any edits made
@@ -764,14 +865,7 @@ pub(crate) fn land(st: &mut State, app: &App, worker: &Worker, dest: PathBuf, re
             why = why
         ));
     }
-    if let Some((sc, why)) = result.sidecars_left.first() {
-        status.push_str(&tr!(
-            "; {n} sidecar stayed behind ({name}: {why})"
-                | "; {n} sidecars stayed behind ({name}: {why})" % result.sidecars_left.len(),
-            name = file_name(sc),
-            why = why
-        ));
-    }
+    status.push_str(&sidecars_left_words(&result.sidecars_left));
     if let Some((src, why)) = result.sources_left.first() {
         status.push_str(&tr!(
             "; {n} source file stayed behind ({name}: {why})"
@@ -780,15 +874,7 @@ pub(crate) fn land(st: &mut State, app: &App, worker: &Worker, dest: PathBuf, re
             why = why
         ));
     }
-    if let Some((stranded, why)) = result.rollback_left.first() {
-        status.push_str(&tr!(
-            "; {n} file stayed at the destination after rollback failed ({name}: {why})"
-                | "; {n} files stayed at the destination after rollback failed ({name}: {why})"
-                    % result.rollback_left.len(),
-            name = file_name(stranded),
-            why = why
-        ));
-    }
+    status.push_str(&rollback_left_words(&result.rollback_left));
     if result.canceled && !result.failed && !result.moved.is_empty() {
         status.push_str(&tr!("; stopped early"));
     }
@@ -806,6 +892,9 @@ pub(crate) fn land(st: &mut State, app: &App, worker: &Worker, dest: PathBuf, re
     // Flush any edits/ratings/flags made in memory while the move was
     // running: moved frames are written at their new destination paths,
     // while skipped/unmoved frames are written at their original paths.
+    // A frame listed at its destination (its folder opened during the
+    // move) is written from that listing, with the snapshot, the latest
+    // edit made of it in either place.
     // Frames no longer in `st.files` (because the user switched folders
     // during the move) are flushed directly from their snapshot.
     if !dirty.is_empty() {
@@ -819,7 +908,12 @@ pub(crate) fn land(st: &mut State, app: &App, worker: &Worker, dest: PathBuf, re
                 .get(from.as_path())
                 .copied()
                 .unwrap_or(from.as_path());
-            if let Some(&i) = index_by_path.get(&from) {
+            if target != from.as_path()
+                && let Some(&i) = index_by_path.get(target)
+            {
+                put_over(st, i, pending.sidecar);
+                crate::sidecars::write_file_now(st, i);
+            } else if let Some(&i) = index_by_path.get(&from) {
                 if target != from.as_path() {
                     st.move_file(i, target.to_path_buf());
                     crate::sidecars::write_file_now(st, i);
@@ -831,6 +925,11 @@ pub(crate) fn land(st: &mut State, app: &App, worker: &Worker, dest: PathBuf, re
                 flush_detached_save(st, target, pending);
             }
         }
+    }
+
+    // An XMP a moved frame owes is owed at its new path.
+    for (from, to) in result.moved.iter().chain(&result.companions) {
+        crate::panel::saves::debt_moved(st, from, to);
     }
 
     // Tell the indexer about any moves not already recorded per-frame so
@@ -905,7 +1004,7 @@ pub(crate) fn land(st: &mut State, app: &App, worker: &Worker, dest: PathBuf, re
 
 /// Whether `path` is surely not there: only a not-found answer counts,
 /// so a frame on a share that just dropped stays listed with its edits.
-fn gone(path: &Path) -> bool {
+pub(crate) fn gone(path: &Path) -> bool {
     matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
 }
 
@@ -1352,6 +1451,64 @@ mod tests {
         greycard_core::testing::remove_dir_retry(&root);
     }
 
+    /// Another program's rating and cleared title in the XMP, and a label
+    /// given here while the frame moves: the save after the move keeps
+    /// all three, the frame still listed or its folder left meanwhile.
+    #[test]
+    fn a_save_after_a_move_keeps_what_another_program_wrote_in_the_xmp() {
+        for left in [false, true] {
+            let root = scratch(&format!("xmp-{left}"));
+            let (src, dst) = (root.join("src"), root.join("dest"));
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::create_dir_all(&dst).unwrap();
+            let (a, c) = (src.join("A.CR3"), root.join("C.CR3"));
+            std::fs::write(&a, b"raw-a").unwrap();
+            std::fs::write(&c, b"raw-c").unwrap();
+            let app = window(1);
+            let (state, worker) = state_for(&app, vec![a.clone()]);
+            {
+                let mut st = state.borrow_mut();
+                st.window.write_sidecars = true;
+                st.window.xmp_sidecars = true;
+                st.sidecars[0].meta.rating = 2;
+                st.sidecars[0].meta.set_title("Low tide");
+                crate::sidecars::write_file(&mut st, 0);
+                let xmp_at = a.with_extension("xmp");
+                let text = std::fs::read_to_string(&xmp_at).unwrap();
+                let theirs = greycard_edit::Meta {
+                    rating: 4,
+                    ..Default::default()
+                };
+                let mut text = xmp::write(&text, &theirs, None).unwrap();
+                // Cleared: there, and empty.
+                let end = text.find("</rdf:Description>").unwrap();
+                let empty = "<dc:title xmlns:dc=\"http://purl.org/dc/elements/1.1/\"/>";
+                text.insert_str(end, empty);
+                std::fs::write(&xmp_at, text).unwrap();
+                start_move(&mut st, &app, &worker, vec![a.clone()], dst.clone());
+                st.sidecars[0].meta.label = greycard_edit::meta::Label::Red;
+                crate::sidecars::write_file(&mut st, 0);
+                if left {
+                    st.files = vec![c.clone()];
+                    st.sidecars = vec![Sidecar::default()];
+                }
+            }
+            land_all(&mut state.borrow_mut(), &app, &worker);
+            let moved = dst.join("A.CR3");
+            let want = greycard_edit::Meta {
+                rating: 4,
+                label: greycard_edit::meta::Label::Red,
+                ..Default::default()
+            };
+            let text = std::fs::read_to_string(moved.with_extension("xmp")).unwrap();
+            assert_eq!(xmp::read(&text).unwrap().meta, want, "left {left}");
+            let mut back = Sidecar::load_as_file(&moved).unwrap().unwrap();
+            assert_eq!(back.meta, want, "left {left}");
+            assert!(!xmp::adopt(&moved, &mut back, || None).moved());
+            greycard_core::testing::remove_dir_retry(&root);
+        }
+    }
+
     #[test]
     fn archive_roots_and_folders_outside_library_roots_are_refused() {
         let root = scratch("root-bounds");
@@ -1748,5 +1905,302 @@ mod tests {
         assert!(dst.join("A.CR3").exists());
 
         greycard_core::testing::remove_dir_retry(&root);
+    }
+
+    /// The same with the folder opened again before the move lands: the
+    /// list is read from the disk, which has not the edit, and the one
+    /// held for the move is still the one written.
+    #[test]
+    fn held_edit_survives_leaving_the_folder_and_coming_back_before_move_lands() {
+        let root = scratch("folder-return-dirty");
+        let (src, dst, other) = (root.join("src"), root.join("dest"), root.join("other"));
+        for d in [&src, &dst, &other] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let (a, c) = (src.join("A.CR3"), other.join("C.CR3"));
+        std::fs::write(&a, b"raw-a").unwrap();
+        std::fs::write(&c, b"raw-c").unwrap();
+
+        let app = window(1);
+        let (state, worker) = state_for(&app, vec![a.clone()]);
+        {
+            let mut st = state.borrow_mut();
+            st.window.write_sidecars = true;
+            start_move(&mut st, &app, &worker, vec![a.clone()], dst.clone());
+            st.sidecars[0].meta.rating = 4;
+            crate::sidecars::write_file(&mut st, 0);
+        }
+        for f in [&c, &a] {
+            let held = crate::rows::from_disk(f, Some(Placement::Beside), &Default::default());
+            let files = vec![f.clone()];
+            crate::panel::browser::open_loaded(&state, &app, &worker, files, vec![held], true, 0);
+        }
+        land_all(&mut state.borrow_mut(), &app, &worker);
+
+        let moved_a = dst.join("A.CR3");
+        assert!(moved_a.exists());
+        let rating = Sidecar::load_as_file(&moved_a)
+            .unwrap()
+            .map(|s| s.meta.rating);
+        assert_eq!(rating, Some(4));
+
+        crate::testing::remove_scratch(state, &root);
+    }
+
+    /// A Quick Brush's size set while its frame moves is no step, and is
+    /// written where the frame lands all the same.
+    #[test]
+    fn a_quick_brush_s_size_set_while_its_frame_moves_is_kept() {
+        for heard_first in [true, false] {
+            let root = scratch("move-brush-size");
+            let (src, dst) = (root.join("src"), root.join("dest"));
+            for d in [&src, &dst] {
+                std::fs::create_dir_all(d).unwrap();
+            }
+            let a = src.join("A.CR3");
+            std::fs::write(&a, b"raw").unwrap();
+            let with = |radius: f32| {
+                let mut e = greycard_edit::Edit::default();
+                e.adjustments.push(greycard_edit::Adjustment {
+                    id: 1,
+                    quick_brush: Some(greycard_edit::brush::QuickBrush {
+                        id: "midtones-minus".into(),
+                        radius,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+                e
+            };
+            let mut old = Sidecar::default();
+            old.record(with(0.05));
+            old.save(&a).unwrap();
+            let app = window(1);
+            let (state, worker) = state_for(&app, vec![a.clone()]);
+            {
+                let mut st = state.borrow_mut();
+                st.window.write_sidecars = true;
+                st.sidecars[0] = Sidecar::load_as_file(&a).unwrap().unwrap();
+                start_move(&mut st, &app, &worker, vec![a.clone()], dst.clone());
+                assert!(st.sidecars[0].keep_brush_settings(&with(0.2)));
+                crate::sidecars::write_file(&mut st, 0);
+            }
+            let job = SENT.with(|s| s.borrow_mut().pop()).unwrap();
+            let (dest, result) = job.run();
+            let moved_a = dst.join("A.CR3");
+            let hear = || record_moved_frame(&mut state.borrow_mut(), result.moved.clone());
+            if heard_first {
+                hear();
+            }
+            let files = vec![moved_a.clone()];
+            let held = files
+                .iter()
+                .map(|f| crate::rows::from_disk(f, Some(Placement::Beside), &Default::default()))
+                .collect();
+            crate::panel::browser::open_loaded(&state, &app, &worker, files, held, true, 0);
+            if !heard_first {
+                hear();
+            }
+            land(&mut state.borrow_mut(), &app, &worker, dest, result);
+            let on_disk = Sidecar::load_as_file(&moved_a).unwrap().unwrap();
+            let r = on_disk.current().adjustments[0]
+                .quick_brush
+                .as_ref()
+                .unwrap()
+                .radius;
+            assert_eq!(r, 0.2, "heard first: {heard_first}");
+            crate::testing::remove_scratch(state, &root);
+        }
+    }
+
+    /// The same with the destination opened before a move of two lands:
+    /// the frame that is there already shows the edit made while it
+    /// moved, whether its list was read before or after the window heard
+    /// of it, takes a second edit there, and is written with both; the
+    /// other frame of the folder keeps its own.
+    #[test]
+    fn held_edit_shows_at_the_destination_before_the_move_lands() {
+        for heard_first in [true, false] {
+            let root = scratch("folder-destination-dirty");
+            let (src, dst) = (root.join("src"), root.join("dest"));
+            for d in [&src, &dst] {
+                std::fs::create_dir_all(d).unwrap();
+            }
+            let (a, b) = (src.join("A.CR3"), src.join("B.CR3"));
+            let theirs = dst.join("C.CR3");
+            for f in [&a, &b, &theirs] {
+                std::fs::write(f, b"raw").unwrap();
+            }
+            let mut old = Sidecar::default();
+            old.meta.rating = 1;
+            old.save(&a).unwrap();
+            let app = window(2);
+            let (state, worker) = state_for(&app, vec![a.clone(), b.clone()]);
+            {
+                let mut st = state.borrow_mut();
+                st.window.write_sidecars = true;
+                st.sidecars[0] = Sidecar::load_as_file(&a).unwrap().unwrap();
+                let both = vec![a.clone(), b.clone()];
+                start_move(&mut st, &app, &worker, both, dst.clone());
+                st.sidecars[0].meta.rating = 4;
+                crate::sidecars::write_file(&mut st, 0);
+            }
+            let job = SENT.with(|s| s.borrow_mut().pop()).unwrap();
+            let (dest, result) = job.run();
+            let moved_a = dst.join("A.CR3");
+            let hear = || record_moved_frame(&mut state.borrow_mut(), result.moved.clone());
+            if heard_first {
+                hear();
+            }
+            let files = vec![moved_a.clone(), theirs.clone()];
+            let held = files
+                .iter()
+                .map(|f| crate::rows::from_disk(f, Some(Placement::Beside), &Default::default()))
+                .collect();
+            crate::panel::browser::open_loaded(&state, &app, &worker, files, held, true, 0);
+            if !heard_first {
+                hear();
+            }
+            {
+                let mut st = state.borrow_mut();
+                assert_eq!(st.sidecars[0].meta.rating, 4, "{heard_first}");
+                assert_eq!(st.sidecars[1].meta.rating, 0);
+                assert!(held_file(&st, 0) && !held_file(&st, 1));
+                st.sidecars[0].meta.title = "There".into();
+                crate::sidecars::write_file(&mut st, 0);
+                land(&mut st, &app, &worker, dest, result);
+                assert_eq!(st.sidecars[0].meta.rating, 4);
+                assert!(!held_file(&st, 0));
+            }
+            let on_disk = Sidecar::load_as_file(&moved_a).unwrap().unwrap();
+            assert_eq!(on_disk.meta.rating, 4);
+            assert_eq!(on_disk.meta.title, "There");
+            assert!(greycard_edit::asides_of(&Sidecar::path_for(&moved_a)).is_empty());
+            crate::testing::remove_scratch(state, &root);
+        }
+    }
+
+    /// The pointer over the window: moved to, pressed at, or released
+    /// at a place.
+    fn pointer(app: &App, what: &str, (x, y): (f32, f32)) {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let (position, button) = (slint::LogicalPosition::new(x, y), PointerEventButton::Left);
+        app.window().dispatch_event(match what {
+            "down" => WindowEvent::PointerPressed { position, button },
+            "up" => WindowEvent::PointerReleased { position, button },
+            _ => WindowEvent::PointerMoved { position },
+        });
+        slint::platform::update_timers_and_animations();
+    }
+
+    /// The middle of the third frame's cell, in the grid or the strip.
+    fn third(app: &App, grid: bool) -> (f32, f32) {
+        use i_slint_backend_testing::ElementHandle;
+        if !grid {
+            return crate::testing::strip_cell(app, 2);
+        }
+        let mut cells: Vec<_> = ElementHandle::find_by_element_id(app, "GridSheet::cell")
+            .filter(|e| e.size().width > 0.0)
+            .map(|e| (e.absolute_position(), e.size()))
+            .collect();
+        cells.sort_by(|a, b| (a.0.y, a.0.x).partial_cmp(&(b.0.y, b.0.x)).unwrap());
+        let (at, size) = cells[2];
+        (at.x + size.width / 2.0, at.y + size.height / 2.0)
+    }
+
+    /// A window over `count` frames, the grid or the strip, with the
+    /// third frame dragged off its place and still held; and where.
+    fn dragging(count: usize, grid: bool) -> (App, Rc<Shared>, (f32, f32)) {
+        let app = window(count);
+        app.window()
+            .set_size(slint::LogicalSize::new(1500.0, 950.0));
+        let (state, _worker) = state_for(&app, crate::testing::folder(count));
+        app.set_grid_open(grid);
+        app.invoke_select(0);
+        crate::testing::settle(&app);
+        let at = third(&app, grid);
+        pointer(&app, "move", at);
+        pointer(&app, "down", at);
+        let held = (at.0 + 30.0, at.1);
+        pointer(&app, "move", held);
+        let drag = app.global::<crate::FrameDrag>();
+        assert!(drag.get_active(), "a drag, grid {grid}");
+        assert_eq!(drag.get_source_row(), 2);
+        (app, state, held)
+    }
+
+    /// The list made afresh under a drag, as when a pass brings new
+    /// frames in, takes the cell that held it: the drag ends there, with
+    /// its badge down, Back and Forward free, and the folders as they
+    /// were before it. The release moves nothing.
+    #[test]
+    fn a_drag_ends_when_the_list_is_made_afresh() {
+        for grid in [false, true] {
+            let (app, state, held) = dragging(6, grid);
+            crate::tree::spring_root(&mut state.borrow_mut(), &app, Path::new("/elsewhere"));
+            assert!(crate::tree::shown_for(&state.borrow()).is_some());
+            crate::panel::browser::rebuild_browser(&mut state.borrow_mut(), &app);
+            crate::testing::settle(&app);
+            let drag = app.global::<crate::FrameDrag>();
+            assert!(!drag.get_active(), "ended, grid {grid}");
+            assert_eq!(drag.get_source_row(), -1);
+            assert!(crate::tree::shown_for(&state.borrow()).is_none());
+            pointer(&app, "move", (held.0 + 20.0, held.1));
+            pointer(&app, "up", held);
+            assert!(!drag.get_active());
+            assert!(SENT.with(|s| s.borrow().is_empty()));
+            // The next drag is a drag as before.
+            let at = third(&app, grid);
+            pointer(&app, "move", at);
+            pointer(&app, "down", at);
+            pointer(&app, "move", (at.0 + 30.0, at.1));
+            assert!(drag.get_active(), "the next, grid {grid}");
+            pointer(&app, "up", (at.0 + 30.0, at.1));
+            assert!(!drag.get_active());
+        }
+    }
+
+    /// Esc puts a drag back, and the folders a root opened under it.
+    #[test]
+    fn esc_puts_a_drag_and_its_folders_back() {
+        for grid in [false, true] {
+            let (app, state, held) = dragging(6, grid);
+            crate::tree::spring_root(&mut state.borrow_mut(), &app, Path::new("/elsewhere"));
+            assert!(crate::tree::shown_for(&state.borrow()).is_some());
+            crate::testing::press(&app, slint::platform::Key::Escape);
+            slint::platform::update_timers_and_animations();
+            assert!(!app.global::<crate::FrameDrag>().get_active());
+            assert!(crate::tree::shown_for(&state.borrow()).is_none());
+            pointer(&app, "up", held);
+            assert!(SENT.with(|s| s.borrow().is_empty()));
+        }
+    }
+
+    /// A view scrolled past the dragged frame gives its cell to another
+    /// row, and the drag ends; one that keeps the cell, and the other
+    /// view's scroll, leave the drag in hand.
+    #[test]
+    fn a_drag_ends_when_its_cell_is_scrolled_away() {
+        use crate::cells::View;
+        for grid in [false, true] {
+            let (app, _state, held) = dragging(300, grid);
+            let (view, other) = if grid {
+                (View::Grid, View::Strip)
+            } else {
+                (View::Strip, View::Grid)
+            };
+            let drag = app.global::<crate::FrameDrag>();
+            let (_, slots) = crate::cells::window(&app, view);
+            let (_, others) = crate::cells::window(&app, other);
+            crate::cells::show(&app, other, 150, others.max(4));
+            crate::cells::show(&app, view, 1, slots);
+            slint::platform::update_timers_and_animations();
+            assert!(drag.get_active(), "its cell is there, grid {grid}");
+            crate::cells::show(&app, view, 5, slots);
+            slint::platform::update_timers_and_animations();
+            assert!(!drag.get_active(), "its cell is gone, grid {grid}");
+            pointer(&app, "up", held);
+            assert!(!drag.get_active());
+        }
     }
 }

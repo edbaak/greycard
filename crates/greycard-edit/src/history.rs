@@ -137,13 +137,7 @@ fn changes(b: &Edit, a: &Edit) -> Vec<String> {
         out.push(black_and_white(b, a));
     }
     if b.negative != a.negative {
-        let mut rest = b.negative.clone();
-        rest.enabled = a.negative.enabled;
-        out.push(if rest == a.negative {
-            switched("Negative", a.negative.enabled)
-        } else {
-            "Negative".to_string()
-        });
+        out.push(negative(&b.negative, &a.negative));
     }
     if b.noise != a.noise {
         out.push(noise(b, a));
@@ -155,93 +149,89 @@ fn changes(b: &Edit, a: &Edit) -> Vec<String> {
         out.push(detail(&b.detail, &a.detail));
     }
     if b.sharpen != a.sharpen {
-        out.push(match (b.sharpen.enabled, a.sharpen.enabled) {
-            (x, y) if x != y => switched("Sharpen", y),
-            _ => "Sharpen".to_string(),
-        });
+        out.push(sharpen(&b.sharpen, &a.sharpen));
     }
     if b.output_sharpen != a.output_sharpen {
         let (x, y) = (&b.output_sharpen, &a.output_sharpen);
-        let rest_same = x.radius == y.radius && x.threshold == y.threshold;
-        out.push(
-            if x.enabled != y.enabled && x.amount == y.amount && rest_same {
-                switched("Output sharpen", y.enabled)
-            } else if x.amount != y.amount && x.enabled == y.enabled && rest_same {
-                format!("Output sharpen {:.0}%", y.amount * 100.0)
-            } else {
-                "Output sharpen".to_string()
-            },
-        );
+        out.push(one_control(
+            "Output sharpen",
+            [
+                (
+                    x.enabled != y.enabled,
+                    switched("Output sharpen", y.enabled),
+                ),
+                (
+                    x.amount != y.amount,
+                    format!("Output sharpen {:.0}%", y.amount * 100.0),
+                ),
+                (
+                    x.radius != y.radius,
+                    format!("Output sharpen radius {:.2}", y.radius),
+                ),
+                (
+                    x.threshold != y.threshold,
+                    format!("Output sharpen threshold {:.1}%", y.threshold * 100.0),
+                ),
+            ],
+        ));
     }
     if b.geometry != a.geometry {
         out.push(geometry(b, a));
     }
     if b.vignette != a.vignette {
-        let (x, y) = (&b.vignette, &a.vignette);
-        let shape_same = x.midpoint == y.midpoint
-            && x.feather == y.feather
-            && x.roundness == y.roundness
-            && x.place == y.place
-            && x.center == y.center;
-        out.push(
-            if x.enabled != y.enabled && x.amount == y.amount && shape_same {
-                switched("Vignette", y.enabled)
-            } else if x.amount != y.amount && x.enabled == y.enabled && shape_same {
-                format!("Vignette {:+.2}", y.amount)
-            } else {
-                "Vignette".to_string()
-            },
-        );
+        out.push(vignette(&b.vignette, &a.vignette));
     }
     if b.grain != a.grain {
-        out.push(if b.grain.enabled != a.grain.enabled {
-            switched("Grain", a.grain.enabled)
-        } else {
-            "Grain".to_string()
-        });
+        out.push(grain(&b.grain, &a.grain));
     }
     let (x, y) = (&b.effects, &a.effects);
-    for (name, moved, was, now) in [
-        (
+    if x.bloom != y.bloom {
+        let (x, y) = (&x.bloom, &y.bloom);
+        out.push(effect(
             "Bloom",
-            x.bloom != y.bloom,
-            x.bloom.enabled,
-            y.bloom.enabled,
-        ),
-        (
+            (x.enabled, y.enabled),
+            [
+                (x.amount != y.amount, amount_words("Bloom", y.amount)),
+                (x.radius != y.radius, radius_words("Bloom", y.radius)),
+                (
+                    x.threshold != y.threshold,
+                    threshold_words("Bloom", y.threshold),
+                ),
+            ],
+        ));
+    }
+    if x.halation != y.halation {
+        let (x, y) = (&x.halation, &y.halation);
+        out.push(effect(
             "Halation",
-            x.halation != y.halation,
-            x.halation.enabled,
-            y.halation.enabled,
-        ),
-        (
+            (x.enabled, y.enabled),
+            [
+                (x.amount != y.amount, amount_words("Halation", y.amount)),
+                (x.radius != y.radius, radius_words("Halation", y.radius)),
+                (
+                    x.threshold != y.threshold,
+                    threshold_words("Halation", y.threshold),
+                ),
+                (x.hue != y.hue, format!("Halation hue {:.0}°", y.hue)),
+            ],
+        ));
+    }
+    if x.diffusion != y.diffusion {
+        let (x, y) = (&x.diffusion, &y.diffusion);
+        out.push(effect(
             "Diffusion",
-            x.diffusion != y.diffusion,
-            x.diffusion.enabled,
-            y.diffusion.enabled,
-        ),
-    ] {
-        if moved {
-            out.push(if was != now {
-                switched(name, now)
-            } else {
-                name.to_string()
-            });
-        }
+            (x.enabled, y.enabled),
+            [
+                (x.amount != y.amount, amount_words("Diffusion", y.amount)),
+                (x.radius != y.radius, radius_words("Diffusion", y.radius)),
+            ],
+        ));
     }
     if b.lens_blur != a.lens_blur {
-        out.push(if b.lens_blur.enabled != a.lens_blur.enabled {
-            switched("Lens blur", a.lens_blur.enabled)
-        } else {
-            "Lens blur".to_string()
-        });
+        out.push(lens_blur(&b.lens_blur, &a.lens_blur));
     }
     if b.film != a.film {
-        out.push(if b.film.enabled != a.film.enabled {
-            switched("Film", a.film.enabled)
-        } else {
-            "Film".to_string()
-        });
+        out.push(film(&b.film, &a.film));
     }
     if b.demosaic != a.demosaic {
         out.push("Demosaic".to_string());
@@ -297,6 +287,268 @@ fn changes(b: &Edit, a: &Edit) -> Vec<String> {
 
 fn switched(name: &str, on: bool) -> String {
     format!("{name} {}", if on { "on" } else { "off" })
+}
+
+/// The words of the one control of a section that moved, or the
+/// section's name when none of them did or more than one: `controls`
+/// each with whether it moved and what its row says. So two steps on
+/// two controls of one section read apart, as they stay apart after a
+/// Compress history (§996).
+fn one_control(section: &str, controls: impl IntoIterator<Item = (bool, String)>) -> String {
+    let mut moved = controls.into_iter().filter(|(m, _)| *m).map(|(_, w)| w);
+    match (moved.next(), moved.next()) {
+        (Some(one), None) => one,
+        _ => section.to_string(),
+    }
+}
+
+/// A section whose switch names the step whatever moved with it (a
+/// control moved while it was off turns it on), and otherwise the one
+/// control that moved ([`one_control`]). `enabled` is the switch
+/// before and after.
+fn effect(
+    section: &str,
+    enabled: (bool, bool),
+    controls: impl IntoIterator<Item = (bool, String)>,
+) -> String {
+    if enabled.0 != enabled.1 {
+        switched(section, enabled.1)
+    } else {
+        one_control(section, controls)
+    }
+}
+
+/// An effect's Amount, a share shown as the panel's percent.
+fn amount_words(section: &str, amount: f32) -> String {
+    format!("{section} {:.0}%", amount * 100.0)
+}
+
+/// An effect's Radius, a share of the long edge shown as the panel
+/// shows it, in thousandths.
+fn radius_words(section: &str, radius: f32) -> String {
+    format!("{section} radius {:.1}", radius * 1000.0)
+}
+
+/// An effect's Threshold, in stops.
+fn threshold_words(section: &str, threshold: f32) -> String {
+    format!("{section} threshold {threshold:+.2}")
+}
+
+/// The Film tab's control that moved. The stocks by the panel's words
+/// and not their names, which are the film pack's: the grey match
+/// recorded with a stock (`base`) is its doing, and no control.
+fn film(x: &crate::Film, y: &crate::Film) -> String {
+    let stock = x.negative != y.negative || x.paper != y.paper;
+    effect(
+        "Film",
+        (x.enabled, y.enabled),
+        [
+            (x.negative != y.negative, "Film stock".to_string()),
+            (x.paper != y.paper, "Film paper".to_string()),
+            (x.base != y.base && !stock, "Film".to_string()),
+            (
+                x.exposure != y.exposure,
+                format!("Film exposure {:+.2}", y.exposure),
+            ),
+            (
+                x.halation_held() != y.halation_held(),
+                format!("Film halation {:.0}%", y.halation_held() * 100.0),
+            ),
+            (
+                x.grain_held() != y.grain_held(),
+                format!("Film grain {:.0}%", y.grain_held() * 100.0),
+            ),
+            (
+                x.filter != y.filter,
+                format!("Film filter {}", y.filter.name()),
+            ),
+        ],
+    )
+}
+
+fn vignette(x: &crate::vignette::Vignette, y: &crate::vignette::Vignette) -> String {
+    use crate::vignette::Place;
+    one_control(
+        "Vignette",
+        [
+            (x.enabled != y.enabled, switched("Vignette", y.enabled)),
+            (x.amount != y.amount, format!("Vignette {:+.2}", y.amount)),
+            (
+                x.midpoint != y.midpoint,
+                format!("Vignette midpoint {:.0}%", y.midpoint * 100.0),
+            ),
+            (
+                x.feather != y.feather,
+                format!("Vignette feather {:.0}%", y.feather * 100.0),
+            ),
+            (
+                x.roundness != y.roundness,
+                format!("Vignette roundness {:+.0}", y.roundness * 100.0),
+            ),
+            (
+                x.place != y.place,
+                format!(
+                    "Vignette style {}",
+                    match y.place {
+                        Place::Display => "overlay",
+                        Place::Scene | Place::Unknown => "natural",
+                    }
+                ),
+            ),
+            (x.center != y.center, "Vignette center".to_string()),
+        ],
+    )
+}
+
+/// The picture's grain; a mask's is its Amount alone ([`look`]).
+fn grain(x: &crate::grain::Grain, y: &crate::grain::Grain) -> String {
+    effect(
+        "Grain",
+        (x.enabled, y.enabled),
+        [
+            (x.amount != y.amount, amount_words("Grain", y.amount)),
+            (x.size != y.size, format!("Grain size {:.2}‰", y.size)),
+            (
+                x.roughness != y.roughness,
+                format!("Grain roughness {:.0}", y.roughness * 100.0),
+            ),
+            (
+                x.kind != y.kind,
+                format!("Grain type {}", y.kind.name().to_lowercase()),
+            ),
+        ],
+    )
+}
+
+/// Lens blur's control that moved, its sliders shown as the panel's
+/// hundredths. The shape has one kind yet, so it never moves alone.
+fn lens_blur(x: &crate::lens_blur::LensBlur, y: &crate::lens_blur::LensBlur) -> String {
+    effect(
+        "Lens blur",
+        (x.enabled, y.enabled),
+        [
+            (
+                x.amount != y.amount,
+                format!("Lens blur {:.0}", y.amount * 100.0),
+            ),
+            (
+                x.focus != y.focus,
+                match y.focus {
+                    Some(_) => "Lens blur focus".to_string(),
+                    None => "Lens blur focus auto".to_string(),
+                },
+            ),
+            (
+                x.range != y.range,
+                format!("Lens blur focus range {:.0}", y.range * 100.0),
+            ),
+            (
+                x.boost != y.boost,
+                format!("Lens blur boost {:.0}", y.boost * 100.0),
+            ),
+            (x.shape != y.shape, "Lens blur".to_string()),
+        ],
+    )
+}
+
+fn sharpen(x: &crate::Sharpen, y: &crate::Sharpen) -> String {
+    effect(
+        "Sharpen",
+        (x.enabled, y.enabled),
+        [
+            (
+                x.auto_radius != y.auto_radius,
+                switched("Sharpen auto radius", y.auto_radius),
+            ),
+            (
+                x.radius != y.radius,
+                format!("Sharpen radius {:.2}", y.radius),
+            ),
+            (
+                x.iterations != y.iterations,
+                format!("Sharpen iterations {}", y.iterations),
+            ),
+            (
+                x.auto_threshold != y.auto_threshold,
+                switched("Sharpen auto threshold", y.auto_threshold),
+            ),
+            (
+                x.threshold != y.threshold,
+                format!("Sharpen threshold {:.0}%", y.threshold * 100.0),
+            ),
+        ],
+    )
+}
+
+/// The Negative section's control that moved: a channel's slider of
+/// the base or the balance as the three it is one of, and the black
+/// and white points as the one Points slider they are.
+fn negative(x: &crate::Negative, y: &crate::Negative) -> String {
+    use crate::negative::NegativeKind;
+    one_control(
+        "Negative",
+        [
+            (x.enabled != y.enabled, switched("Negative", y.enabled)),
+            (
+                x.film_type != y.film_type,
+                format!(
+                    "Film type {}",
+                    match y.film_type {
+                        NegativeKind::ColorNegative | NegativeKind::Unknown => "color negative",
+                        NegativeKind::BlackWhiteNegative => "black and white negative",
+                        NegativeKind::Slide => "slide",
+                    }
+                ),
+            ),
+            (
+                x.base != y.base || x.base_source != y.base_source,
+                "Negative base".to_string(),
+            ),
+            (
+                x.exposure != y.exposure,
+                format!("Negative exposure {:+.2}", y.exposure),
+            ),
+            (x.balance != y.balance, "Negative balance".to_string()),
+            (
+                x.black != y.black
+                    || x.white != y.white
+                    || x.black_white_linked != y.black_white_linked,
+                "Negative points".to_string(),
+            ),
+            (
+                x.auto_black_white != y.auto_black_white,
+                switched("Auto black and white points", y.auto_black_white),
+            ),
+        ],
+    )
+}
+
+/// The color mixer's switch, or the one slider of one band that moved,
+/// the picture's or a mask's.
+fn mixer(x: &crate::Mixer, y: &crate::Mixer) -> String {
+    use crate::mixer::{BANDS, Band};
+    let mut controls = vec![(x.enabled != y.enabled, switched("Color mixer", y.enabled))];
+    for i in 0..BANDS {
+        let band = Band::ALL[i].name().to_lowercase();
+        controls.extend([
+            (
+                x.hue[i] != y.hue[i],
+                format!("Color mixer {band} hue {:+.0}°", y.hue[i]),
+            ),
+            (
+                x.saturation[i] != y.saturation[i],
+                format!(
+                    "Color mixer {band} saturation {:+.0}%",
+                    y.saturation[i] * 100.0
+                ),
+            ),
+            (
+                x.luminance[i] != y.luminance[i],
+                format!("Color mixer {band} luminance {:+.2}", y.luminance[i]),
+            ),
+        ]);
+    }
+    one_control("Color mixer", controls)
 }
 
 fn white_balance(b: &Edit, a: &Edit) -> String {
@@ -443,7 +695,8 @@ fn geometry(b: &Edit, a: &Edit) -> String {
         && (x.crop != y.crop
             || x.aspect != y.aspect
             || x.portrait != y.portrait
-            || x.past_edge != y.past_edge)
+            || x.past_edge != y.past_edge
+            || x.fill_edge != y.fill_edge)
     {
         moved.push("Crop".to_string());
     }
@@ -464,14 +717,7 @@ fn look(b: &Look, a: &Look, prefix: &str) -> Vec<String> {
         out.push(format!("{prefix}{}", curves(b, a)));
     }
     if b.mixer != a.mixer {
-        out.push(format!(
-            "{prefix}{}",
-            if b.mixer.enabled != a.mixer.enabled {
-                switched("Color mixer", a.mixer.enabled)
-            } else {
-                "Color mixer".to_string()
-            }
-        ));
+        out.push(format!("{prefix}{}", mixer(&b.mixer, &a.mixer)));
     }
     if b.color != a.color {
         out.push(format!("{prefix}{}", color(b, a)));
@@ -553,17 +799,35 @@ fn local_white(b: &crate::LocalWhite, a: &crate::LocalWhite) -> String {
     }
 }
 
-/// Color grading: its switch, the balance, or the one wheel that
-/// moved, by name, with its hue or its strength when only that did.
+/// Color grading: its switch, its harmony chosen, swapped, or let go,
+/// the balance, a turn of the linked wheels by the anchor's hue after
+/// it, or the one wheel that moved, by name, with its hue or its
+/// strength when only that did.
 fn grading(b: &crate::Grading, a: &crate::Grading) -> String {
     use crate::grading::Range;
     if b.enabled != a.enabled {
         return switched("Color grading", a.enabled);
     }
+    if b.harmony != a.harmony {
+        return match a.harmony {
+            None => "Color grading harmony off".to_string(),
+            Some(h) if b.harmony == Some(h.swap()) => "Color grading harmony swapped".to_string(),
+            Some(h) => format!("Color grading harmony {}", h.rule.title()),
+        };
+    }
     let moved: Vec<Range> = Range::ALL
         .into_iter()
         .filter(|&r| b.wheel(r) != a.wheel(r))
         .collect();
+    if let Some(h) = a.harmony
+        && b.balance == a.balance
+        && moved.len() > 1
+        && Range::ALL
+            .into_iter()
+            .all(|r| h.links(r) == (b.wheel(r).hue != a.wheel(r).hue))
+    {
+        return format!("Color grading harmony {:.0}°", a.wheel(h.anchor).hue);
+    }
     match (moved.as_slice(), b.balance != a.balance) {
         ([], true) => format!("Color grading balance {:+.0}", a.balance * 100.0),
         ([r], false) => {
@@ -908,6 +1172,18 @@ mod tests {
         Snapshot::new(name, 0, edit.clone())
     }
 
+    /// Filling what a crop leaves past the picture's edge is a step of
+    /// the crop's.
+    #[test]
+    fn filling_the_corners_is_the_crops_step() {
+        let mut base = Edit::default();
+        base.geometry.past_edge = true;
+        let mut on = base.clone();
+        on.geometry.fill_edge = true;
+        assert_eq!(describe(&base, &on, &[]), "Crop");
+        assert_eq!(describe(&on, &base, &[]), "Crop");
+    }
+
     /// The tone curve's switch is named on its own when the profile
     /// stays; a profile chosen is named by the profile, the switch with
     /// it or not.
@@ -1008,6 +1284,8 @@ mod tests {
         assert_eq!(describe(&base, &e, &[]), "Sharpen off");
         let mut e = base.clone();
         e.sharpen.iterations = 30;
+        assert_eq!(describe(&base, &e, &[]), "Sharpen iterations 30");
+        e.sharpen.radius = 1.25;
         assert_eq!(describe(&base, &e, &[]), "Sharpen");
         let mut e = base.clone();
         e.geometry.angle = 1.25;
@@ -1028,16 +1306,16 @@ mod tests {
         let mut e = base.clone();
         e.vignette.amount = -1.0;
         assert_eq!(describe(&base, &e, &[]), "Vignette -1.00");
-        // Where it acts is named as its shape is: the section's name.
+        // Where it acts by the panel's Style.
         let mut e = base.clone();
         e.vignette.place = crate::vignette::Place::Display;
-        assert_eq!(describe(&base, &e, &[]), "Vignette");
+        assert_eq!(describe(&base, &e, &[]), "Vignette style overlay");
         let mut e = base.clone();
         e.grain.enabled = !e.grain.enabled;
         assert!(describe(&base, &e, &[]).starts_with("Grain o"));
         let mut e = base.clone();
         e.effects.halation.amount = 0.4;
-        assert_eq!(describe(&base, &e, &[]), "Halation");
+        assert_eq!(describe(&base, &e, &[]), "Halation 40%");
         let mut off = e.clone();
         off.effects.halation.enabled = false;
         assert_eq!(describe(&e, &off, &[]), "Halation off");
@@ -1046,19 +1324,24 @@ mod tests {
         assert_eq!(describe(&e, &off, &[]), "Bloom off");
         let mut e = base.clone();
         e.effects.diffusion.radius = 0.02;
-        assert_eq!(describe(&base, &e, &[]), "Diffusion");
+        assert_eq!(describe(&base, &e, &[]), "Diffusion radius 20.0");
         let mut e = base.clone();
         e.lens_blur.enabled = true;
         assert_eq!(describe(&base, &e, &[]), "Lens blur on");
         let mut moved = e.clone();
         moved.lens_blur.focus = Some(0.4);
-        assert_eq!(describe(&e, &moved, &[]), "Lens blur");
+        assert_eq!(describe(&e, &moved, &[]), "Lens blur focus");
         let mut e = base.clone();
         e.film.enabled = true;
         assert_eq!(describe(&base, &e, &[]), "Film on");
         let mut moved = e.clone();
         moved.film.exposure = 0.5;
-        assert_eq!(describe(&e, &moved, &[]), "Film");
+        assert_eq!(describe(&e, &moved, &[]), "Film exposure +0.50");
+        for (amount, words) in [(0.0, "Film grain 0%"), (0.5, "Film grain 50%")] {
+            let mut moved = e.clone();
+            moved.film.set_grain(amount);
+            assert_eq!(describe(&e, &moved, &[]), words);
+        }
         let mut e = base.clone();
         e.output_sharpen.amount = 0.6;
         assert_eq!(describe(&base, &e, &[]), "Output sharpen 60%");
@@ -1067,10 +1350,14 @@ mod tests {
         assert_eq!(describe(&base, &e, &[]), "Output sharpen off");
         let mut e = base.clone();
         e.output_sharpen.radius = 2.0;
-        assert_eq!(describe(&base, &e, &[]), "Output sharpen");
+        assert_eq!(describe(&base, &e, &[]), "Output sharpen radius 2.00");
         let mut e = base.clone();
         e.mixer.saturation[0] = 0.3;
-        assert_eq!(describe(&base, &e, &[]), "Color mixer");
+        assert_eq!(describe(&base, &e, &[]), "Color mixer red saturation +30%");
+        let mut f = e.clone();
+        f.mixer.hue[5] = 12.0;
+        assert_eq!(describe(&e, &f, &[]), "Color mixer blue hue +12°");
+        assert_eq!(describe(&base, &f, &[]), "Color mixer");
         let mut e = base.clone();
         e.color.vibrance = 0.2;
         assert_eq!(describe(&base, &e, &[]), "Vibrance +0.20");
@@ -1134,6 +1421,50 @@ mod tests {
         let mut off = base.clone();
         off.grading.enabled = false;
         assert_eq!(describe(&base, &off, &[]), "Color grading off");
+        // A harmony chosen, turned by any wheel, swapped, and let go.
+        use crate::{grading::Range, harmony::Rule};
+        let mut triad = two.clone();
+        triad
+            .grading
+            .harmonize(Some(Rule::Triad), Range::Highlights);
+        assert_eq!(describe(&two, &triad, &[]), "Color grading harmony Triad");
+        let mut turned = triad.clone();
+        turned.grading.turn(Range::Shadows, 180.0);
+        turned.grading.shadows.saturation = 0.7;
+        assert_eq!(
+            describe(&triad, &turned, &[]),
+            "Color grading harmony 60°",
+            "the anchor's hue, not the wheel turned"
+        );
+        let mut swapped = turned.clone();
+        swapped.grading.swap();
+        assert_eq!(
+            describe(&turned, &swapped, &[]),
+            "Color grading harmony swapped"
+        );
+        let mut stronger = swapped.clone();
+        stronger.grading.shadows.saturation = 0.2;
+        assert_eq!(
+            describe(&swapped, &stronger, &[]),
+            "Color grading shadows 20%"
+        );
+        let mut let_go = swapped.clone();
+        let_go.grading.harmonize(None, Range::Highlights);
+        assert_eq!(
+            describe(&swapped, &let_go, &[]),
+            "Color grading harmony off"
+        );
+        // Under Complementary a turn is two wheels'; the free one alone
+        // is itself.
+        let mut pair = base.clone();
+        pair.grading
+            .harmonize(Some(Rule::Complementary), Range::Shadows);
+        let mut on = pair.clone();
+        on.grading.turn(Range::Midtones, 200.0);
+        assert_eq!(describe(&pair, &on, &[]), "Color grading harmony 20°");
+        let mut free = pair.clone();
+        free.grading.turn(Range::Highlights, 90.0);
+        assert_eq!(describe(&pair, &free, &[]), "Color grading highlights 90°");
         // And a mask's own tint is named after the mask.
         let mut e = base.clone();
         e.adjustments.push(Adjustment {
@@ -1294,6 +1625,115 @@ mod tests {
         assert_eq!(describe(&base, &down, &[]), "Midtones -1.25");
     }
 
+    /// Two steps on two controls of one section read apart: the rows
+    /// a Compress history leaves, one a control (§996), say which.
+    #[test]
+    fn each_control_of_a_section_has_its_own_words() {
+        use crate::LensFilter;
+        let base = Edit::default();
+        let mut on = base.clone();
+        on.film.enabled = true;
+        // A stock chosen records its grey match with it: the stock's
+        // step all the same.
+        let mut stock = on.clone();
+        stock.film.negative = "ilford_delta_3200".into();
+        stock.film.base = Some(-0.28);
+        assert_eq!(describe(&on, &stock, &[]), "Film stock");
+        let mut paper = on.clone();
+        paper.film.paper = "kodak_portra_endura".into();
+        assert_eq!(describe(&on, &paper, &[]), "Film paper");
+        // Halation and Grain as the panel's percents, a file's switch
+        // off among them as 0%.
+        let mut halation = on.clone();
+        halation.film.halation = false;
+        assert_eq!(describe(&on, &halation, &[]), "Film halation 0%");
+        let mut more = on.clone();
+        more.film.set_halation(1.5);
+        assert_eq!(describe(&on, &more, &[]), "Film halation 150%");
+        let mut grain = on.clone();
+        grain.film.set_grain(0.25);
+        assert_eq!(describe(&on, &grain, &[]), "Film grain 25%");
+        let mut filter = on.clone();
+        filter.film.filter = LensFilter::Red;
+        assert_eq!(describe(&on, &filter, &[]), "Film filter red");
+        // The switch names the step whatever moved with it.
+        assert_eq!(describe(&base, &stock, &[]), "Film on");
+        // Two controls at once: the section.
+        let mut two = halation.clone();
+        two.film.set_grain(0.25);
+        assert_eq!(describe(&on, &two, &[]), "Film");
+
+        let mut e = base.clone();
+        e.vignette.feather = 0.75;
+        assert_eq!(describe(&base, &e, &[]), "Vignette feather 75%");
+        let mut e = base.clone();
+        e.vignette.midpoint = 0.3;
+        assert_eq!(describe(&base, &e, &[]), "Vignette midpoint 30%");
+        let mut e = base.clone();
+        e.vignette.roundness = -0.4;
+        assert_eq!(describe(&base, &e, &[]), "Vignette roundness -40");
+        let mut e = base.clone();
+        e.vignette.center = [0.4, 0.6];
+        assert_eq!(describe(&base, &e, &[]), "Vignette center");
+
+        let mut e = base.clone();
+        e.grain.enabled = true;
+        let mut f = e.clone();
+        f.grain.size = 1.5;
+        assert_eq!(describe(&e, &f, &[]), "Grain size 1.50‰");
+        let mut f = e.clone();
+        f.grain.kind = crate::grain::Kind::Tabular;
+        assert_eq!(describe(&e, &f, &[]), "Grain type tabular");
+
+        let mut e = base.clone();
+        e.effects.halation.enabled = true;
+        let mut f = e.clone();
+        f.effects.halation.hue = 20.0;
+        assert_eq!(describe(&e, &f, &[]), "Halation hue 20°");
+        let mut f = e.clone();
+        f.effects.halation.threshold = -1.0;
+        assert_eq!(describe(&e, &f, &[]), "Halation threshold -1.00");
+        let mut e = base.clone();
+        e.effects.bloom.enabled = true;
+        let mut f = e.clone();
+        f.effects.bloom.amount = 0.25;
+        assert_eq!(describe(&e, &f, &[]), "Bloom 25%");
+
+        let mut e = base.clone();
+        e.lens_blur.enabled = true;
+        e.lens_blur.focus = Some(0.4);
+        let mut f = e.clone();
+        f.lens_blur.focus = None;
+        assert_eq!(describe(&e, &f, &[]), "Lens blur focus auto");
+        let mut f = e.clone();
+        f.lens_blur.boost = 0.3;
+        assert_eq!(describe(&e, &f, &[]), "Lens blur boost 30");
+
+        let mut e = base.clone();
+        e.sharpen.auto_threshold = !base.sharpen.auto_threshold;
+        assert!(describe(&base, &e, &[]).starts_with("Sharpen auto threshold o"));
+
+        let mut e = base.clone();
+        e.output_sharpen.threshold = 0.025;
+        assert_eq!(describe(&base, &e, &[]), "Output sharpen threshold 2.5%");
+
+        let mut e = base.clone();
+        e.negative.enabled = true;
+        assert_eq!(describe(&base, &e, &[]), "Negative on");
+        let mut f = e.clone();
+        f.negative.exposure = 0.5;
+        assert_eq!(describe(&e, &f, &[]), "Negative exposure +0.50");
+        let mut f = e.clone();
+        f.negative.balance[2] = 0.1;
+        assert_eq!(describe(&e, &f, &[]), "Negative balance");
+        let mut f = e.clone();
+        f.negative.film_type = crate::NegativeKind::Slide;
+        assert_eq!(describe(&e, &f, &[]), "Film type slide");
+        let mut f = e.clone();
+        f.negative.white = [0.9; 3];
+        assert_eq!(describe(&e, &f, &[]), "Negative points");
+    }
+
     #[test]
     fn several_sections_are_listed_in_the_panels_order() {
         let base = Edit::default();
@@ -1302,7 +1742,7 @@ mod tests {
         e.light.exposure = 1.0;
         e.light.tone.whites = 0.2;
         e.curves.enabled = false;
-        assert_eq!(describe(&base, &e, &[]), "Light, Curves off, Grain");
+        assert_eq!(describe(&base, &e, &[]), "Light, Curves off, Grain 50%");
         // The same step to a snapshot's state is the snapshot's.
         assert_eq!(
             describe(&base, &e, &[snap("Evening", &e)]),

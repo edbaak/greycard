@@ -643,7 +643,7 @@ impl Context {
         // submission's rows are whole rows of the pass's workgroups, and
         // each kernel's pixel reads none another writes in the pass, so
         // the picture does not depend on them.
-        let background = budget < crate::SUBMIT_BUDGET;
+        let background = crate::pace::is_short(budget);
         let forced = self
             .denoise_pace
             .rows
@@ -694,11 +694,13 @@ impl Context {
                     pass.set_bind_group(0, group, &[slot]);
                     pass.dispatch_workgroups(across, groups(rows, step), 1);
                 }
-                self.queue.submit(Some(encoder.finish()));
-                self.wait()?;
+                let sent = self.queue.submit(Some(encoder.finish()));
+                self.wait_for(sent)?;
                 let units = (f64::from(rows) * per_row).max(1.0);
                 let mut r = rates.get();
-                r[kind as usize] = Some(started.elapsed().as_secs_f64() / units);
+                let took = started.elapsed().as_secs_f64() / units;
+                r[kind as usize] =
+                    Some(crate::pace::rate_after(background, r[kind as usize], took));
                 rates.set(r);
                 submits.set(submits.get() + 1);
                 // A pass's short last submission says more of its fixed

@@ -5,6 +5,9 @@
 //! (progress, a warning of what an edit or an action went without, a
 //! failure) is put on the line and stays until something replaces it.
 //!
+//! A mask model finding nothing requested by the user is shown as a warning
+//! toast via [`say_not_found`].
+//!
 //! What a line is, is said where it is said, by the kind it is put
 //! up as ([`Said`], [`say_done`]); never read off its text. A word
 //! that carries a tail of what was left off, a count of failures, or
@@ -113,6 +116,16 @@ pub(crate) fn say_done(st: &mut State, app: &App, word: impl Into<String>) {
     app.set_status(under);
     under_the_view(st, app);
     toast(st, app, word.into());
+}
+
+/// Show a warning toast when a user-requested mask model finds nothing, and
+/// restore the status line so progress text like "finding the sky..." clears.
+pub(crate) fn say_not_found(st: &mut State, app: &App, word: impl Into<String>) {
+    let under = standing(st, app);
+    app.set_status(under);
+    under_the_view(st, app);
+    let kind = crate::toast::Kind::Warning;
+    st.window.toasts.push(app, kind, word);
 }
 
 fn toast(st: &mut State, app: &App, word: String) {

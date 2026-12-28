@@ -1,0 +1,4 @@
+# What cargo audit lets pass, with deny.toml's reason for each.
+[advisories]
+# zbus 5 is Slint's and accesskit's; fixed only in zbus 6.
+ignore = ["RUSTSEC-2026-0724"]

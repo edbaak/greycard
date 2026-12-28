@@ -23,7 +23,7 @@
 //! the list already holds everything under the folder.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -107,6 +107,13 @@ pub(crate) struct Tree {
     /// Temporary root previewed in FOLDERS while a frame drag hovers over
     /// another root row (spring-loaded folder tree).
     spring_root: Option<PathBuf>,
+    /// The folder a new one is being named in, while the folder sheet
+    /// is up.
+    making: Option<PathBuf>,
+    /// The folders made from the tree that the index has no frame in
+    /// yet, shown in their root's tree all the same.
+    /// `settings.made_folders`.
+    made: BTreeSet<PathBuf>,
 }
 
 /// The tree of `root`'s folders from the index's counts of the frames
@@ -437,6 +444,7 @@ fn want_loose(st: &mut State, app: &App) {
         count: None,
         index: None,
         counts: None,
+        made: Vec::new(),
         loose: true,
         apart: st.views.jpegs_apart,
     };
@@ -528,12 +536,14 @@ pub(crate) fn want(st: &mut State, app: &App) {
     st.views.tree.stale = false;
     st.views.tree.token += 1;
     st.views.tree.asked = Some((root.clone(), count));
+    let made = made_under(&st.views.tree.made, &root);
     let build = Build {
         token: st.views.tree.token,
         root,
         count,
         index: st.views.index_path.clone(),
         counts,
+        made,
         loose: false,
         apart: st.views.jpegs_apart,
     };
@@ -592,6 +602,10 @@ pub(crate) struct Build {
     index: Option<PathBuf>,
     /// The counts, already read on the window's thread.
     counts: Option<Vec<(PathBuf, usize)>>,
+    /// The folders made from the tree under the root, put in it with
+    /// no frames when they are still on the disk, or the root is
+    /// offline.
+    made: Vec<PathBuf>,
     /// `root` is a folder under no root, its own folders read from the
     /// disk rather than a tree from the index.
     loose: bool,
@@ -645,7 +659,14 @@ impl Build {
             },
         };
         let nodes = match counts {
-            Ok(c) => Some(build(&self.root, &c)),
+            Ok(mut c) => {
+                // A root that does not answer keeps them all: nothing
+                // says they are gone.
+                let away = !self.made.is_empty() && !crate::roots::answers(&self.root);
+                let made = self.made.into_iter().filter(|p| away || p.is_dir());
+                c.extend(made.map(|p| (p, 0)));
+                Some(build(&self.root, &c))
+            }
             Err(e) => {
                 tracing::warn!("library: the folders of {}: {e}", self.root.display());
                 None
@@ -732,10 +753,50 @@ fn land(st: &mut State, app: &App, built: Built) {
     if st.views.tree.seen.insert(built.root.clone()) {
         st.views.tree.expanded.insert(built.root.clone());
     }
+    forget_made(st, &built.root, &nodes);
     st.views.tree.root = Some(built.root);
     st.views.tree.built_at = built.count;
     st.views.tree.nodes = nodes;
     show(st, app);
+}
+
+/// The folders made from the tree that lie under `root`.
+fn made_under(made: &BTreeSet<PathBuf>, root: &Path) -> Vec<PathBuf> {
+    made.iter()
+        .filter(|p| p.starts_with(root))
+        .cloned()
+        .collect()
+}
+
+/// The folders made from the tree that no longer need keeping, once
+/// `root`'s tree is built: one the index has a frame in (or under)
+/// stands in the tree of its own accord, and one not in the tree was
+/// gone from the disk.
+fn forget_made(st: &mut State, root: &Path, nodes: &[Node]) {
+    let before = st.views.tree.made.len();
+    st.views
+        .tree
+        .made
+        .retain(|p| !p.starts_with(root) || nodes.iter().any(|n| n.path == *p && n.total == 0));
+    if st.views.tree.made.len() != before {
+        keep_made(st);
+    }
+}
+
+/// The folders made from the tree written to the settings.
+fn keep_made(st: &State) {
+    let made: Vec<PathBuf> = st.views.tree.made.iter().cloned().collect();
+    crate::panel::prefs::keep(st, |s| s.made_folders = made);
+}
+
+/// A folder just made from the tree: kept in it, under its parent
+/// unfolded, and the tree built again to show it.
+pub(crate) fn made(st: &mut State, app: &App, parent: &Path, folder: PathBuf) {
+    st.views.tree.expanded.insert(parent.to_path_buf());
+    st.views.tree.made.insert(folder);
+    keep_made(st);
+    st.views.tree.stale = true;
+    want(st, app);
 }
 
 /// A test's turn at the trees sent off the window's thread: each built
@@ -758,6 +819,8 @@ pub(crate) fn show(st: &State, app: &App) {
     let shown = shown_for(st);
     let root = shown.map(|(r, _)| r);
     app.set_folder_tree_shown(root.is_some());
+    app.set_folder_tree_offline(root.is_some_and(|r| st.views.library.offline.contains(r)));
+    app.set_folder_tree_archive(root.is_some_and(|r| st.views.library.roots.is_archive(r)));
     // Over a folder from the disk the list is its own frames whatever
     // the switch was left at, so it shows off; turned on, it opens the
     // folder with those under it.
@@ -1076,6 +1139,15 @@ impl Tree {
     pub(crate) fn set_rows(&self, rows: Vec<FolderRow>) {
         self.rows.set_vec(rows);
     }
+
+    /// The tree, with the folders made from it before that the index
+    /// had no frame in then.
+    pub(crate) fn with_made(self, made: Vec<PathBuf>) -> Tree {
+        Tree {
+            made: made.into_iter().collect(),
+            ..self
+        }
+    }
 }
 
 pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
@@ -1122,7 +1194,9 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             }
         });
     }
+    make::install(app, state);
 }
 
+mod make;
 #[cfg(test)]
 mod tests;

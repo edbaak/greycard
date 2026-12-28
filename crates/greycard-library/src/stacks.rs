@@ -105,7 +105,7 @@ pub fn file_of(dir: &Path, id: &str) -> PathBuf {
 
 /// A stack's file read, whatever its shape says.
 pub fn read_stack(path: &Path) -> Result<StackFile, String> {
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let bytes = crate::collections::bytes_of(path).map_err(|e| e.to_string())?;
     serde_json::from_slice::<StackFile>(&bytes).map_err(|e| e.to_string())
 }
 
@@ -515,5 +515,19 @@ mod tests {
             [p("/a"), p("/b"), p("/c"), p("/m1"), p("/m2")]
         );
         assert_eq!(gather(vec![p("/x")], |f| f.as_path(), &[]), [p("/x")]);
+    }
+
+    /// A pipe in the place of a stack's file is refused at once and left
+    /// where it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_is_no_stack_is_refused() {
+        let dir = scratch("refused");
+        let (file, folder) = (file_of(&dir, "a"), dir.to_path_buf());
+        let read = move || read_folder(&folder, VERSION);
+        let folder = greycard_core::testing::read_of_a_pipe(&file, read);
+        assert!(folder.list.is_empty() && folder.stamps.is_empty());
+        assert!(file.symlink_metadata().is_ok());
+        greycard_core::testing::remove_dir_retry(&dir);
     }
 }

@@ -16,10 +16,15 @@ use rayon::prelude::*;
 use crate::opcodes::BadPixels;
 use crate::raw::{CfaColor, CfaPattern};
 
+/// The most a list's rectangles may cover together, in frames: a
+/// maker's cover a few rows or columns, and none twice.
+const MOST_COVERED: usize = 4;
+
 /// Mark the photosites `fix` lists in `bad`, a flag a photosite of a
 /// buffer `width` by `height` whose first photosite is at (`x`, `y`) in
 /// the list's image. A constant list marks nothing here: its test is
-/// on the values, the caller's.
+/// on the values, the caller's. The rectangles past [`MOST_COVERED`]
+/// frames of them are left, said in the log.
 pub fn mark_listed(
     bad: &mut [bool],
     width: usize,
@@ -33,24 +38,37 @@ pub fn mark_listed(
     };
     let (x, y) = (x as i64, y as i64);
     let (w, h) = (width as i64, height as i64);
+    let mut room = bad.len().saturating_mul(MOST_COVERED);
+    // Whether there was room for it.
     let mut mark = |top: i64, left: i64, bottom: i64, right: i64| {
         let (top, bottom) = ((top - y).clamp(0, h), (bottom - y).clamp(0, h));
         let (left, right) = ((left - x).clamp(0, w), (right - x).clamp(0, w));
+        if bottom <= top || right <= left {
+            return true;
+        }
+        let Some(left_over) = room.checked_sub(((bottom - top) * (right - left)) as usize) else {
+            return false;
+        };
+        room = left_over;
         for row in top..bottom {
             let start = (row * w) as usize;
-            bad[start + left as usize..start + right.max(left) as usize].fill(true);
+            bad[start + left as usize..start + right as usize].fill(true);
         }
+        true
     };
     for &[row, col] in points {
         let (row, col) = (i64::from(row), i64::from(col));
         mark(row, col, row + 1, col + 1);
     }
-    for &[top, left, bottom, right] in rects {
-        mark(
-            i64::from(top),
-            i64::from(left),
-            i64::from(bottom),
-            i64::from(right),
+    let left_out = rects
+        .iter()
+        .map(|r| r.map(i64::from))
+        .filter(|&[top, left, bottom, right]| !mark(top, left, bottom, right))
+        .count();
+    if left_out > 0 {
+        log::warn!(
+            "DNG bad pixels: {left_out} of {} rectangles left, past {MOST_COVERED} frames of them",
+            rects.len()
         );
     }
 }
@@ -173,6 +191,24 @@ mod tests {
         assert_eq!(bad.iter().filter(|b| **b).count(), 1);
         assert_eq!(repair(&mut s, w, h, Some(&pattern), &bad), 1);
         assert_eq!(s, before);
+    }
+
+    /// Rectangles are marked up to the limit.
+    #[test]
+    fn rectangles_are_marked_for_a_few_frames_worth() {
+        let (w, h) = (64, 48);
+        let half = [0, 0, h as i32, w as i32 / 2];
+        let mut rects = vec![[0, 5, h as i32, 5]; 1000];
+        rects.extend(vec![half; 2 * MOST_COVERED + 1000]);
+        rects.push([0, w as i32 / 2, h as i32, w as i32]);
+        let mut bad = vec![false; w * h];
+        let fix = BadPixels::List {
+            phase: 0,
+            points: vec![],
+            rects,
+        };
+        mark_listed(&mut bad, w, h, 0, 0, &fix);
+        assert!((0..w * h).all(|i| bad[i] == (i % w < w / 2)));
     }
 
     /// A list in the coordinates of a larger image marks its point where

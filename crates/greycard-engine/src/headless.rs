@@ -57,7 +57,8 @@ pub struct Request {
     pub version_name: Option<String>,
     /// The filter a frame must pass to be in the set, written as in
     /// the filter bar; only the terms a frame's sidecar answers
-    /// (`Term::is_meta`), since an export reads no index.
+    /// (`Term::is_meta`), since an export filters on no index: it asks the
+    /// library only whether an edit is still to follow its moved frame.
     pub filter: Option<String>,
     /// What is laid over the frame opened's edit for this run alone.
     pub overrides: Overrides,
@@ -123,10 +124,11 @@ pub struct Plan {
     /// in a test. It is opened only if it is there and at this
     /// build's schema; a run never makes, migrates or rebuilds it.
     pub index: Option<PathBuf>,
-    /// The frames left out before the run, each with why: what is
-    /// placed on it waits on a shape nothing can measure (§724). Each
-    /// is a frame that failed, as one that will not decode is.
-    pub waiting: Vec<(String, String)>,
+    /// The frames left out before the run, each by its path, with why:
+    /// its sidecar will not read or cannot be looked for, or what is
+    /// placed on it waits on a shape nothing can measure (§724). Each is
+    /// a frame that failed, as one that will not decode is.
+    pub unready: Vec<(PathBuf, &'static str)>,
     /// The frames `--all` brought in that have no version of the name
     /// `--version-name` gave, left out of the set. Not a failure: the
     /// set is the frames that have it.
@@ -134,6 +136,9 @@ pub struct Plan {
     /// The frames left out of the set by `--filter`. Not a failure
     /// either: leaving frames out is what the filter is for.
     pub filtered: Vec<PathBuf>,
+    /// What a raw with no edit started from by the settings, for the
+    /// record of one exported so.
+    pub fresh: greycard_edit_io::on_disk::Fresh,
 }
 
 /// What came of a run.
@@ -337,7 +342,7 @@ pub fn plan(
 
     let mut frames = Vec::with_capacity(rows.len());
     let mut sidecars = Vec::with_capacity(rows.len());
-    let mut waiting = Vec::new();
+    let mut unready = Vec::new();
     let mut no_version = Vec::new();
     let mut filtered = Vec::new();
     // The frames of the paths named that are files, not folders: with
@@ -351,20 +356,54 @@ pub fn plan(
             named_alone.push(canonical(&file));
         }
     }
+    // The library, only to ask it whether a sidecar is still to follow its
+    // moved frame; one there that will not open says nothing.
+    let library = index
+        .as_deref()
+        .filter(|p| write_sidecars && p.is_file())
+        .and_then(|p| {
+            greycard_library::Library::open_read_only(p)
+                .inspect_err(|e| tracing::warn!("the library not asked for moved edits: {e}"))
+                .ok()
+        });
+    // Once a run: it reads the default preset's file.
+    let fresh = remembered.fresh(presets);
     for &i in &rows {
         let source = files[i].clone();
-        let held = greycard_library::held::from_disk(
-            &source,
-            write_sidecars.then_some(placement),
-            remembered.fresh(),
-            greycard_edit_io::on_disk::frame_shape,
-            greycard_edit_io::on_disk::Lift::Read,
-        );
-        let unreadable = matches!(
-            held.trouble,
-            Some(greycard_edit_io::on_disk::Trouble::Unreadable(_))
-        );
-        let mut sidecar = held.sidecar;
+        // Looked for first: the read takes a look that failed (the hidden
+        // folder shut, say) for a frame with no sidecar.
+        let looked = if write_sidecars {
+            greycard_edit::Sidecar::look(&source).map(|found| found.is_some())
+        } else {
+            Ok(false)
+        };
+        // An edit still where the frame was moved from is the frame's: not
+        // read as none, which would take a Lightroom develop beside it and
+        // write a sidecar where that edit is to go.
+        let left = match (&looked, &library) {
+            (Ok(false), Some(library)) => library.owed_from(&source).unwrap_or_else(|e| {
+                tracing::warn!("{}: {e}", source.display());
+                None
+            }),
+            _ => None,
+        };
+        let (mut sidecar, unread) = match looked {
+            Err(e) => (greycard_edit::Sidecar::default(), Some(e.to_string())),
+            Ok(_) if let Some(from) = left => (
+                greycard_edit::Sidecar::default(),
+                Some(format!("it is still to follow from {}", from.display())),
+            ),
+            Ok(found) => {
+                let held = greycard_library::held::from_disk(
+                    &source,
+                    write_sidecars.then_some(placement),
+                    &fresh,
+                    greycard_edit_io::on_disk::frame_shape,
+                    greycard_edit_io::on_disk::Lift::Read,
+                );
+                (held.sidecar, unread_of(found, held.trouble))
+            }
+        };
         // `--filter` first, on the file's meta, which its versions
         // share: a frame it leaves out is not asked about its version.
         // A file named on its own is left out too, as the filter bar
@@ -376,7 +415,7 @@ pub fn plan(
         // whichever way the filter would go, as for `--version-name`.
         if filter.is_some() {
             anyhow::ensure!(
-                !unreadable,
+                unread.is_none(),
                 "{}: its sidecar can't be read, so it can't be filtered",
                 source.display()
             );
@@ -408,7 +447,7 @@ pub fn plan(
                     // version: it stops the run, `--all` or not, rather
                     // than leave out a frame that may well have it.
                     anyhow::ensure!(
-                        !unreadable,
+                        unread.is_none(),
                         "{}: its sidecar can't be read, so its version {name} can't be looked for",
                         source.display()
                     );
@@ -439,13 +478,23 @@ pub fn plan(
                 })
             }
         };
+        // Its edit is not known, and what stands in for it is not the
+        // picture: not exported, over the last good one least of all,
+        // and the run fails for it while the rest go.
+        if let Some(e) = unread {
+            tracing::error!(
+                "{}: not exported, sidecar unreadable: {e}",
+                source.display()
+            );
+            unready.push((source, "sidecar unreadable"));
+            continue;
+        }
         let version = frame_version.as_ref().map(|v| v.id.as_str());
         if i == first
             && let Some(preset) = &preset
         {
-            // Onto the line exported and written, as the window lays it;
-            // not over a sidecar that would not read.
-            let placement = (write_sidecars && !unreadable).then_some(placement);
+            // Onto the line exported and written, as the window lays it.
+            let placement = write_sidecars.then_some(placement);
             preset_at_start(&mut sidecar, version, &source, preset, placement);
         }
         greycard_edit_io::on_disk::migrate_from_file(
@@ -465,11 +514,10 @@ pub fn plan(
                 "{}: nothing can measure the frame, so it was not exported",
                 source.display()
             );
-            let why = format!(
-                "{}: its masks cannot be placed until its raw is reachable",
-                greycard_edit_io::on_disk::file_name(&source)
-            );
-            waiting.push((source.display().to_string(), why));
+            unready.push((
+                source,
+                "its masks cannot be placed until its raw is reachable",
+            ));
             continue;
         };
         let mut edit = edit.clone();
@@ -514,6 +562,7 @@ pub fn plan(
             read_position: write_sidecars,
             seed_blend: seed,
             ours: None,
+            ours_beside: Vec::new(),
             out: PathBuf::new(),
             moved_from: None,
         });
@@ -523,7 +572,7 @@ pub fn plan(
     // nothing to export, and a script should see it, as when no file
     // is there at all. A misspelled name or term lands here.
     let left = filtered.len() + no_version.len();
-    if frames.is_empty() && waiting.is_empty() && left > 0 {
+    if frames.is_empty() && unready.is_empty() && left > 0 {
         let by_filter = req.filter.as_deref().filter(|_| !filtered.is_empty());
         let by_version = req
             .version_name
@@ -545,24 +594,42 @@ pub fn plan(
         // Each file named by the sheet's Name, as the window names it;
         // no window here, so a shot is read from each file.
         let shots = export_name::wants_shot(&sheet.name);
+        let titles = export_name::wants_title(&sheet.name);
         let shifted: Vec<_> = frames
             .iter()
-            .map(|f| {
+            .zip(&sidecars)
+            .map(|(f, sidecar)| {
                 let shot = shots.then(|| export_name::read_shot(&f.source));
-                (f.source.clone(), shot, f.time_shift)
+                let title = if titles {
+                    sidecar.meta.title.clone()
+                } else {
+                    String::new()
+                };
+                (f.source.clone(), shot, f.time_shift, title)
             })
             .collect();
         let (stems, problem) = export_name::stems(&sheet.name, &shifted);
         if let Some(problem) = problem {
             tracing::warn!("{problem}");
         }
+        let versions: Vec<_> = frames
+            .iter()
+            .map(|f| f.version.as_ref().map(|v| v.id.clone()))
+            .collect();
         for (frame, (out, moved_from)) in frames.iter_mut().zip(queue::named_as(
             &sources,
             &stems,
             Some(target),
             None,
-            sheet_settings.format,
+            &sheet_settings,
             sheet.on_exists(),
+            &|i| {
+                Some(queue::Known {
+                    sidecar: std::borrow::Cow::Borrowed(&sidecars[i]),
+                    version: versions[i].clone(),
+                    read: write_sidecars,
+                })
+            },
         )) {
             frame.out = out;
             frame.moved_from = moved_from;
@@ -579,11 +646,14 @@ pub fn plan(
         (None, settings, preset_name)
     };
     let on_exists = sheet.on_exists();
-    if on_exists == export::OnExists::OverwriteIfChanged {
-        for (frame, sidecar) in frames.iter_mut().zip(&sidecars) {
-            let version = frame.version.as_ref().map(|v| v.id.as_str());
-            frame.ours = queue::ours(sidecar, version, &frame.out);
-        }
+    for (frame, sidecar) in frames.iter_mut().zip(&sidecars) {
+        (frame.ours, frame.ours_beside) = queue::claims(
+            sidecar,
+            frame.version.as_ref().map(|v| v.id.as_str()),
+            &frame.out,
+            frame.moved_from.as_deref(),
+            on_exists,
+        );
     }
     Ok(Plan {
         frames,
@@ -594,16 +664,29 @@ pub fn plan(
         placement: write_sidecars.then_some(placement),
         xmp: req.xmp_sidecars || remembered.xmp_sidecars,
         index,
-        waiting,
+        unready,
         no_version,
         filtered,
+        fresh,
     })
+}
+
+/// Why a frame's sidecar was not read, none when it was or there is
+/// none: `found` is whether a look just before the read found one, which
+/// a read that then finds none has not read.
+fn unread_of(found: bool, trouble: Option<greycard_edit_io::on_disk::Trouble>) -> Option<String> {
+    use greycard_edit_io::on_disk::Trouble;
+    match trouble {
+        Some(Trouble::Unreadable(e)) => Some(e),
+        Some(Trouble::Missing) if found => Some("found, then out of reach".into()),
+        Some(Trouble::Missing) | None => None,
+    }
 }
 
 /// `--filter`'s text as the filter bar reads it, every term one a
 /// frame's sidecar answers: one only the index can (`camera:`, `iso`,
 /// `date`, ...) is refused by name rather than passing every frame or
-/// none, since an export reads no index.
+/// none, since an export filters on no index.
 fn sidecar_filter(text: &str) -> Result<greycard_library::Filter> {
     let filter = greycard_library::Filter::parse(text)?;
     for (term, token) in filter
@@ -649,6 +732,14 @@ pub fn lent_line(lent: &Lent) -> String {
     }
 }
 
+/// The frames of [`Plan::unready`] as a tally names those that failed.
+fn failed_of(unready: Vec<(PathBuf, &str)>) -> Vec<(String, String)> {
+    unready
+        .into_iter()
+        .map(|(source, why)| (source.display().to_string(), why.to_string()))
+        .collect()
+}
+
 /// Write `plan` on a worker of its own and wait for the set: each
 /// frame's export noted in its sidecar's history as it lands, as the
 /// window notes it. The worker's ops run on `lent` where it is a
@@ -656,14 +747,17 @@ pub fn lent_line(lent: &Lent) -> String {
 pub fn run(plan: Plan, lent: Lent) -> Finished {
     if plan.frames.is_empty() {
         // Every frame was left out before the run.
-        let line = match plan.waiting.first() {
-            Some((_, why)) if plan.folder.is_none() => format!("export failed: {why}"),
-            _ => format!("export: {} not exported", queue::frames(plan.waiting.len())),
+        let line = match plan.unready.first() {
+            Some((source, why)) if plan.folder.is_none() => format!(
+                "export failed: {}: {why}",
+                greycard_edit_io::on_disk::file_name(source)
+            ),
+            _ => format!("export: {} not exported", queue::frames(plan.unready.len())),
         };
         tracing::info!("{line}");
         return Finished {
             tally: queue::Tally {
-                failed: plan.waiting,
+                failed: failed_of(plan.unready),
                 ..Default::default()
             },
             left_out: 0,
@@ -700,9 +794,10 @@ fn run_on(plan: Plan, lent: Lent) -> Finished {
         placement,
         xmp,
         index,
-        waiting,
+        unready,
         no_version,
         filtered,
+        fresh,
     } = plan;
     tracing::info!("{}", lent_line(&lent));
     // The version every frame of the set goes out under, for the last
@@ -746,6 +841,9 @@ fn run_on(plan: Plan, lent: Lent) -> Finished {
         frames,
     });
     let mut written = Vec::new();
+    // The file last passed over: the one asked for, or the frame's own
+    // beside it.
+    let mut skipped = None;
     let mut left_out = 0;
     // Of those, the frames without something other than a People mask
     // written empty, which the line words apart.
@@ -815,6 +913,7 @@ fn run_on(plan: Plan, lent: Lent) -> Finished {
                                 placement,
                                 xmp,
                                 greycard_edit_io::on_disk::frame_shape,
+                                std::slice::from_ref(&fresh),
                             ) && let Some((index, roots)) = archive_roots.as_ref()
                             {
                                 // The copy on the archive is not
@@ -827,6 +926,7 @@ fn run_on(plan: Plan, lent: Lent) -> Finished {
                     }
                     queue::Done::Skipped { path } => {
                         tracing::warn!("skipped {at}: {} is there already", path.display());
+                        skipped = Some(path);
                     }
                     queue::Done::Failed { message } => {
                         tracing::error!("export {at} failed: {}: {message}", source.display());
@@ -851,7 +951,7 @@ fn run_on(plan: Plan, lent: Lent) -> Finished {
         return Finished {
             tally: queue::Tally {
                 canceled: total,
-                failed: waiting,
+                failed: failed_of(unready),
                 ..Default::default()
             },
             left_out,
@@ -861,12 +961,13 @@ fn run_on(plan: Plan, lent: Lent) -> Finished {
     };
     // The frames left out before the run failed as much as any.
     let mut tally = tally;
-    tally.failed.extend(waiting);
+    tally.failed.extend(failed_of(unready));
     let mut line = match (&single, written.as_slice()) {
         // One frame: the file it went to, as the window's status said.
         (Some(_), [path]) => format!("exported {} in {seconds:.2} s", path.display()),
         (Some(path), _) if tally.skipped > 0 => {
-            format!("{} is there already: nothing exported", path.display())
+            let there = skipped.as_ref().unwrap_or(path);
+            format!("{} is there already: nothing exported", there.display())
         }
         (Some(path), _) => match tally.failed.first() {
             Some((_, why)) => format!("export to {} failed: {why}", path.display()),
@@ -923,7 +1024,7 @@ thread_local! {
 fn check_file_target(target: &Path, files: &[PathBuf]) -> Result<()> {
     anyhow::ensure!(
         export::Format::from_path(target).is_some(),
-        "{} names no format an export writes: end it in .jpg, .png, .tif, or .webp, or give a folder (one that is there, or a path ending in a separator)",
+        "{} names no format an export writes: end it in .jpg, .png, .tif, .webp, or .jxl, or give a folder (one that is there, or a path ending in a separator)",
         target.display()
     );
     let same = |f: &PathBuf| match (f.canonicalize(), target.canonicalize()) {
@@ -1464,6 +1565,25 @@ mod tests {
         assert!(kept.current_exports.is_empty());
     }
 
+    /// `.jxl` names the JPEG XL export, and the file opens as a picture.
+    #[test]
+    fn a_jxl_path_writes_a_jpeg_xl() {
+        let scratch = Scratch::new("jxl");
+        let source = scratch.0.join("frame.dng");
+        dng(&source, 96, 64);
+        let out = scratch.0.join("out.JXL");
+        let req = Request {
+            no_sidecars: true,
+            ..to(&[&source], &out)
+        };
+        let planned = plan(&req, &Shared::default(), None, None).unwrap();
+        assert_eq!(planned.settings.format, export::Format::JpegXl);
+        assert!(run(planned, lent()).succeeded());
+        let back = greycard_core::picture::decode_picture_path(&out).unwrap();
+        assert_eq!((back.image.width, back.image.height), (96, 64));
+        assert_eq!(back.bits, 16);
+    }
+
     /// `.webp` names the WebP export, as `.png` names the PNG; into a
     /// folder, a sheet set to WebP names its files `.webp`.
     #[test]
@@ -1587,6 +1707,37 @@ mod tests {
         assert!(!bytes.windows(4).any(|w| w == b"Exif"), "no EXIF at all");
     }
 
+    /// `{title}` is each frame's own sidecar's: the plan pairs them by
+    /// place. With sidecars off no frame has a title.
+    #[test]
+    fn a_title_in_the_name_is_the_frame_s_own_sidecar_s() {
+        let scratch = Scratch::new("title");
+        let sources = ["a.dng", "b.dng", "c.dng"].map(|f| scratch.0.join(f));
+        for source in &sources {
+            dng(source, 96, 64);
+        }
+        for (source, title) in [(&sources[0], "Dawn"), (&sources[2], "Dusk")] {
+            let mut sidecar = Sidecar::default();
+            sidecar.meta.title = title.into();
+            sidecar
+                .save_unchecked(source, greycard_edit::Placement::Beside)
+                .unwrap();
+        }
+        let out = scratch.0.join("out");
+        std::fs::create_dir(&out).unwrap();
+        let mut remembered = Shared::default();
+        remembered.export.name = "{title}".into();
+        let mut req = to(&[&sources[0], &sources[1], &sources[2]], &out);
+        let named = |req: &Request| -> Vec<PathBuf> {
+            let planned = plan(req, &remembered, None, None).unwrap();
+            planned.frames.into_iter().map(|f| f.out).collect()
+        };
+        let at = |names: [&str; 3]| names.map(|n| out.join(n));
+        assert_eq!(named(&req), at(["Dawn.jpg", "b.jpg", "Dusk.jpg"]));
+        req.no_sidecars = true;
+        assert_eq!(named(&req), at(["a.jpg", "b.jpg", "c.jpg"]));
+    }
+
     /// Under the sidecar's own edit the export is noted in the
     /// frame's history, as the window notes it; with sidecars off
     /// nothing is read or written beside the frame.
@@ -1636,6 +1787,116 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    /// With `--no-sidecars` nothing is recorded, so nothing is proved:
+    /// each run under Overwrite if changed adds a copy, and no file there
+    /// is written over, the runs' own included.
+    #[test]
+    fn overwrite_if_changed_with_no_sidecars_writes_over_nothing() {
+        let scratch = Scratch::new("if-changed-unrecorded");
+        let source = scratch.0.join("frame.dng");
+        dng(&source, 96, 64);
+        let out = scratch.0.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("frame.jpg"), b"someone's own").unwrap();
+        let req = Request {
+            on_exists: Some(export::OnExists::OverwriteIfChanged),
+            no_sidecars: true,
+            ..to(&[&source], &scratch.folder("out"))
+        };
+        let mut before = std::collections::BTreeMap::<PathBuf, Vec<u8>>::new();
+        for runs in 0..3 {
+            if runs > 0 {
+                let planned = plan(&req, &Shared::default(), None, None).unwrap();
+                assert_eq!(run(planned, lent()).tally.exported, 1);
+            }
+            let there: std::collections::BTreeMap<_, _> = std::fs::read_dir(&out)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .map(|p| (p.clone(), std::fs::read(p).unwrap()))
+                .collect();
+            assert_eq!(there.len(), runs + 1, "{:?}", there.keys());
+            for (path, bytes) in &before {
+                assert!(there.get(path) == Some(bytes), "{}", path.display());
+            }
+            before = there;
+        }
+        assert!(Sidecar::find(&source).is_none(), "nothing recorded");
+    }
+
+    /// Overwrite if changed with no window to ask, for a file target and
+    /// for a folder: a file at the name that no record of the frame's
+    /// wrote is left as it was and the export goes beside it. With that
+    /// file still there, a run again passes the export over and names
+    /// it; after an edit it writes over it in place; and in a folder
+    /// renamed since it knows it still. Never a second copy.
+    #[test]
+    fn overwrite_if_changed_run_again_beside_a_file_with_no_record_adds_no_copy() {
+        for into_folder in [false, true] {
+            let scratch = Scratch::new("if-changed");
+            let source = scratch.0.join("frame.dng");
+            dng(&source, 96, 64);
+            let export = |folder: &str| {
+                let folder = scratch.folder(folder);
+                let target = if into_folder {
+                    folder
+                } else {
+                    folder.join("frame.jpg")
+                };
+                let req = Request {
+                    on_exists: Some(export::OnExists::OverwriteIfChanged),
+                    ..to(&[&source], &target)
+                };
+                run(plan(&req, &Shared::default(), None, None).unwrap(), lent())
+            };
+            let out = scratch.0.join("out");
+            std::fs::create_dir_all(&out).unwrap();
+            std::fs::write(out.join("frame.jpg"), b"someone's own").unwrap();
+            let files = |dir: &str| {
+                let mut names: Vec<String> = std::fs::read_dir(scratch.0.join(dir))
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                names
+            };
+            let both = ["frame-1.jpg", "frame.jpg"];
+
+            let first = export("out");
+            assert_eq!(first.tally.exported, 1, "{}", first.line);
+            assert_eq!(files("out"), both);
+            let made = std::fs::read(out.join("frame-1.jpg")).unwrap();
+
+            let again = export("out");
+            assert_eq!(again.tally.skipped, 1, "{}", again.line);
+            assert!(again.succeeded());
+            assert_eq!(files("out"), both);
+            if !into_folder {
+                assert!(again.line.contains("frame-1.jpg"), "{}", again.line);
+            }
+
+            let mut sidecar = Sidecar::load_as_file(&source).unwrap().unwrap();
+            let mut edit = sidecar.current().clone();
+            edit.light.exposure += 1.0;
+            sidecar.record(edit);
+            sidecar
+                .save_unchecked(&source, greycard_edit::Placement::Beside)
+                .unwrap();
+            let edited = export("out");
+            assert_eq!(edited.tally.exported, 1, "{}", edited.line);
+            assert_eq!(files("out"), both);
+            assert_ne!(std::fs::read(out.join("frame-1.jpg")).unwrap(), made);
+
+            std::fs::rename(&out, scratch.0.join("moved")).unwrap();
+            let moved = export("moved");
+            assert_eq!(moved.tally.skipped, 1, "{}", moved.line);
+            assert_eq!(files("moved"), both);
+            assert_eq!(
+                std::fs::read(scratch.0.join("moved/frame.jpg")).unwrap(),
+                b"someone's own"
+            );
+        }
     }
 
     /// The export of a frame nobody has developed is at its body's
@@ -1765,6 +2026,32 @@ mod tests {
             message.contains("frame.dng") && message.contains("Cool"),
             "{message}"
         );
+    }
+
+    /// A long file name and a long version name, each fine by itself,
+    /// make one the file system takes.
+    #[test]
+    fn a_long_version_name_on_a_long_file_name_is_exported() {
+        let scratch = Scratch::new("version-long");
+        let source = scratch.0.join(format!("{}.dng", "f".repeat(150)));
+        dng(&source, 96, 64);
+        let version = "v".repeat(150);
+        let mut sidecar = Sidecar::default();
+        sidecar.new_version(None, Some(&version)).unwrap();
+        sidecar
+            .save_unchecked(&source, greycard_edit::Placement::Beside)
+            .unwrap();
+        let out = scratch.0.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let named = Request {
+            version_name: Some(version),
+            ..to(&[&source], &out)
+        };
+        let planned = plan(&named, &Shared::default(), None, None).unwrap();
+        let path = planned.frames[0].out.clone();
+        let finished = run(planned, lent());
+        assert!(finished.succeeded(), "{}", finished.line);
+        assert!(path.is_file());
     }
 
     /// `--all --version-name NAME`: the set is the folder's frames that
@@ -2873,6 +3160,7 @@ mod tests {
             export::Format::Tiff8,
             export::Format::Png,
             export::Format::WebP,
+            export::Format::JpegXl,
         ];
         for (format, metadata) in formats.into_iter().map(|f| (f, "None")).chain(
             formats
@@ -3135,6 +3423,98 @@ mod tests {
         let line = back.line(Some(&id)).unwrap();
         assert_eq!(line.current().light.exposure, 1.1);
         assert_eq!(line.current_label(), Some("Preset: Bright"));
+    }
+
+    /// The start of a raw with no edit is the settings', the default
+    /// preset in it, as the window opens it: with sidecars or without,
+    /// under a `--preset`'s step, and not over a recorded edit or a
+    /// picture. The export of one leaves it unedited.
+    #[test]
+    fn an_unedited_raw_exports_from_the_default_preset() {
+        use greycard_edit_io::on_disk::{Lift, fresh_sidecar_lifted};
+        let scratch = Scratch::new("default-preset");
+        let source = scratch.0.join("frame.dng");
+        dng(&source, 96, 64);
+        let store = greycard_edit::preset::Store::at(scratch.0.join("presets"));
+        let mut soft = Edit {
+            display_curve: DisplayCurve::Agx,
+            ..Edit::default()
+        };
+        soft.light.tone.contrast = 1.3;
+        let sections = [
+            greycard_edit::Section::Light,
+            greycard_edit::Section::DisplayCurve,
+        ];
+        let path = store
+            .save(&Preset::from_edit("Soft", &soft, &sections))
+            .unwrap();
+        let mut warm = Edit::default();
+        warm.grain.amount = 0.4;
+        store
+            .save(&Preset::from_edit(
+                "Warm",
+                &warm,
+                &[greycard_edit::Section::Grain],
+            ))
+            .unwrap();
+        let remembered = Shared {
+            default_preset: store.key_of(&path).unwrap(),
+            ..Shared::default()
+        };
+        // What the window's open holds for the frame.
+        let fresh = remembered.fresh(Some(&store));
+        let mut opens = fresh_sidecar_lifted(&source, &fresh, Lift::Read)
+            .current()
+            .clone();
+        assert_eq!(opens.display_curve, DisplayCurve::Agx);
+        let out = scratch.0.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        for no_sidecars in [true, false] {
+            let req = Request {
+                no_sidecars,
+                ..to(&[&source], &out)
+            };
+            let planned = plan(&req, &remembered, Some(&store), None).unwrap();
+            let mut edit = planned.frames[0].edit.clone();
+            edit.noise.learned_strength = opens.noise.learned_strength;
+            assert_eq!(edit, opens, "no sidecars: {no_sidecars}");
+            let finished = run(planned, lent());
+            assert!(finished.succeeded(), "{}", finished.line);
+            assert_eq!(Sidecar::find(&source).is_some(), !no_sidecars);
+        }
+        // The export is noted, and nothing of the start is recorded.
+        let kept = Sidecar::load_as_file(&source).unwrap().unwrap();
+        assert!(kept.line.last_export.is_some() && !kept.line.recorded());
+        assert!(!greycard_library::develop_marks(&kept, &source, None).0);
+        greycard_core::testing::remove_dir_retry(&out);
+        std::fs::remove_file(Sidecar::find(&source).unwrap()).unwrap();
+
+        // `--preset` is a step over it.
+        std::fs::create_dir_all(&out).unwrap();
+        let req = Request {
+            preset: Some("Warm".into()),
+            ..to(&[&source], &out)
+        };
+        let planned = plan(&req, &remembered, Some(&store), None).unwrap();
+        opens.grain = warm.grain;
+        let mut edit = planned.frames[0].edit.clone();
+        edit.noise.learned_strength = opens.noise.learned_strength;
+        assert_eq!(edit, opens);
+
+        // Edited, it is the frame's own whatever the settings say.
+        let mut own = Sidecar::default();
+        let mut brighter = Edit::default();
+        brighter.light.exposure = 0.5;
+        own.record(brighter.clone());
+        own.save_unchecked(&source, greycard_edit::Placement::Beside)
+            .unwrap();
+        let planned = plan(&to(&[&source], &out), &remembered, Some(&store), None).unwrap();
+        assert_eq!(planned.frames[0].edit, brighter);
+        // And a picture starts from its own.
+        let picture = scratch.0.join("scan.png");
+        image::RgbImage::new(16, 16).save(&picture).unwrap();
+        let planned = plan(&to(&[&picture], &out), &remembered, Some(&store), None).unwrap();
+        assert_eq!(planned.frames[0].edit, Edit::for_picture());
     }
 
     /// A Bayer frame on disk, `width` by `height`, with a lateral
@@ -3581,5 +3961,207 @@ mod tests {
         let (g, w) = (at(&shot), at(&out));
         assert!(g[0].abs_diff(g[2]) < 300, "{g:?}");
         assert!(w[0] > g[0] && w[2] < g[2], "{w:?} against {g:?}");
+    }
+
+    /// A frame whose sidecar will not read is not exported as if it had
+    /// no edit: it fails by name, the run says so in its exit code, and
+    /// the last good export under its name stays.
+    #[test]
+    fn a_frame_whose_sidecar_will_not_read_is_not_exported_undeveloped() {
+        let scratch = Scratch::new("damaged-sidecar");
+        let raw = scratch.0.join("a.dng");
+        dng(&raw, 96, 64);
+        std::fs::write(Sidecar::path_for(&raw), b"{\"current\": {").unwrap();
+        let out = scratch.0.join("a.jpg");
+        std::fs::write(&out, b"the last good export").unwrap();
+        let req = Request {
+            on_exists: Some(export::OnExists::Overwrite),
+            ..to(&[&raw], &out)
+        };
+        let finished = run(plan(&req, &Shared::default(), None, None).unwrap(), lent());
+        assert_eq!(finished.code(), FAILED, "{}", finished.line);
+        assert_eq!(finished.line, "export failed: a.dng: sidecar unreadable");
+        assert_eq!(std::fs::read(&out).unwrap(), b"the last good export");
+        // In a set, the rest go, and the damaged one is the failure.
+        let good = scratch.0.join("b.dng");
+        dng(&good, 96, 64);
+        let into = scratch.folder("out");
+        std::fs::create_dir_all(&into).unwrap();
+        let kept = into.join("a.jpg");
+        std::fs::write(&kept, b"the last good export").unwrap();
+        let req = Request {
+            on_exists: Some(export::OnExists::Overwrite),
+            ..to(&[&raw, &good], &into)
+        };
+        let finished = run(plan(&req, &Shared::default(), None, None).unwrap(), lent());
+        assert_eq!(finished.code(), FAILED, "{}", finished.line);
+        assert_eq!(finished.tally.exported, 1, "{}", finished.line);
+        assert_eq!(finished.tally.failed.len(), 1, "{}", finished.line);
+        // Named once, by its path.
+        let said = format!("({}: sidecar unreadable)", raw.display());
+        assert!(finished.line.contains(&said), "{}", finished.line);
+        assert_eq!(finished.line.matches("a.dng").count(), 1);
+        assert_eq!(std::fs::read(&kept).unwrap(), b"the last good export");
+        assert!(into.join("b.jpg").is_file());
+        // The damaged file is left for the user to mend.
+        let gcd = std::fs::read(Sidecar::path_for(&raw)).unwrap();
+        assert_eq!(gcd, b"{\"current\": {");
+        // With sidecars off there is none to read, and it goes.
+        let req = Request {
+            no_sidecars: true,
+            on_exists: Some(export::OnExists::Overwrite),
+            ..to(&[&raw], &out)
+        };
+        let finished = run(plan(&req, &Shared::default(), None, None).unwrap(), lent());
+        assert_eq!(finished.code(), WRITTEN, "{}", finished.line);
+    }
+
+    /// A frame moved while its sidecar could not follow, a Lightroom
+    /// develop beside it: not exported as that develop, and no sidecar is
+    /// written where its own edit is to go, which a later pass then brings.
+    #[cfg(unix)]
+    #[test]
+    fn a_frame_whose_edit_is_still_to_follow_it_is_not_exported_without() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("owed-sidecar");
+        let (from, into) = (scratch.folder("from"), scratch.folder("into"));
+        std::fs::create_dir(&from).unwrap();
+        std::fs::create_dir(&into).unwrap();
+        let (old, raw) = (from.join("a.dng"), into.join("a.dng"));
+        dng(&old, 96, 64);
+        dng(&from.join("b.dng"), 80, 64);
+        dng(&into.join("c.dng"), 64, 96);
+        let mut sidecar = Sidecar::default();
+        sidecar.meta.rating = 3;
+        sidecar
+            .save_unchecked(&old, greycard_edit::Placement::Folder)
+            .unwrap();
+        let hidden = into.join(greycard_edit::SIDECAR_FOLDER);
+        std::fs::create_dir(&hidden).unwrap();
+        let mode = |m| {
+            std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let db = scratch.0.join("library.db");
+        let mut library = greycard_library::Library::open(&db).unwrap();
+        for folder in [&from, &into] {
+            library.index_folder(folder, &mut |_| {}).unwrap();
+        }
+        std::fs::rename(&old, &raw).unwrap();
+        mode(0o555);
+        let refuses = std::fs::write(hidden.join("probe"), "").is_err();
+        library.index_folder(&into, &mut |_| {}).unwrap();
+        mode(0o755);
+        // Run as root, the mode stops nothing, and there is nothing to test.
+        if !refuses {
+            return;
+        }
+        let develop = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF
+            xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description
+            rdf:about="" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+            crs:Exposure2012="+1.00" crs:HasSettings="True"/></rdf:RDF></x:xmpmeta>"#;
+        std::fs::write(into.join("a.xmp"), develop).unwrap();
+        let export = |out: &str| {
+            let req = to(&[&raw], &scratch.0.join(out));
+            run(
+                plan(&req, &Shared::default(), None, Some(db.clone())).unwrap(),
+                lent(),
+            )
+        };
+        let finished = export("a.jpg");
+        assert_eq!(finished.code(), FAILED, "{}", finished.line);
+        assert_eq!(finished.line, "export failed: a.dng: sidecar unreadable");
+        assert!(Sidecar::find(&raw).is_none(), "written in its edit's place");
+        // Its old folder there and the edit's own shut: it may be there.
+        let old_hidden = from.join(greycard_edit::SIDECAR_FOLDER);
+        let shut = |m| {
+            std::fs::set_permissions(&old_hidden, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        shut(0o000);
+        let finished = export("shut.jpg");
+        shut(0o755);
+        assert_eq!(finished.code(), FAILED, "{}", finished.line);
+        // The old folder gone, or there and empty: nothing to wait for, and
+        // a filter does not stop the run for it.
+        let aside = scratch.0.join("aside");
+        std::fs::rename(&from, &aside).unwrap();
+        for out in ["gone.jpg", "empty.jpg"] {
+            let req = Request {
+                filter: Some("flag!=reject".into()),
+                ..to(&[&raw], &scratch.0.join(out))
+            };
+            let planned = plan(&req, &Shared::default(), None, Some(db.clone())).unwrap();
+            let finished = run(planned, lent());
+            assert_eq!(finished.code(), WRITTEN, "{}", finished.line);
+            std::fs::remove_file(Sidecar::find(&raw).unwrap()).unwrap();
+            if out == "gone.jpg" {
+                std::fs::create_dir(&from).unwrap();
+            }
+        }
+        std::fs::remove_dir(&from).unwrap();
+        std::fs::rename(&aside, &from).unwrap();
+        // Its edit there, it goes.
+        library.index_folder(&into, &mut |_| {}).unwrap();
+        assert_eq!(Sidecar::load_as_file(&raw).unwrap().unwrap().meta.rating, 3);
+        let finished = export("b.jpg");
+        assert_eq!(finished.code(), WRITTEN, "{}", finished.line);
+    }
+
+    /// A frame whose sidecar cannot be looked for, its edit in a hidden
+    /// folder that is shut, is not taken for one with none: it fails too,
+    /// and its last good export stays. One that truly has none exports.
+    #[cfg(unix)]
+    #[test]
+    fn a_frame_whose_sidecar_cannot_be_looked_for_is_not_exported_undeveloped() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("shut-sidecars");
+        let raw = scratch.0.join("a.dng");
+        dng(&raw, 96, 64);
+        let mut sidecar = Sidecar::default();
+        sidecar.meta.rating = 3;
+        sidecar
+            .save_unchecked(&raw, greycard_edit::Placement::Folder)
+            .unwrap();
+        let hidden = scratch.0.join(greycard_edit::SIDECAR_FOLDER);
+        let mode = |m| {
+            std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        let out = scratch.0.join("a.jpg");
+        std::fs::write(&out, b"the last good export").unwrap();
+        let req = Request {
+            on_exists: Some(export::OnExists::Overwrite),
+            ..to(&[&raw], &out)
+        };
+        mode(0o000);
+        let shut = std::fs::metadata(Sidecar::path_in(&raw, greycard_edit::Placement::Folder));
+        let planned = plan(&req, &Shared::default(), None, None);
+        mode(0o755);
+        // Run as root, the mode stops nothing, and there is nothing to test.
+        if shut.is_err() {
+            let finished = run(planned.unwrap(), lent());
+            assert_eq!(finished.code(), FAILED, "{}", finished.line);
+            assert_eq!(finished.line, "export failed: a.dng: sidecar unreadable");
+            assert_eq!(std::fs::read(&out).unwrap(), b"the last good export");
+        }
+        let bare = scratch.0.join("b.dng");
+        dng(&bare, 96, 64);
+        let planned = plan(
+            &to(&[&bare], &scratch.0.join("b.jpg")),
+            &Shared::default(),
+            None,
+            None,
+        );
+        let finished = run(planned.unwrap(), lent());
+        assert_eq!(finished.code(), WRITTEN, "{}", finished.line);
+    }
+
+    /// A sidecar the look found and the read then did not is unread, not
+    /// a frame with none.
+    #[test]
+    fn a_sidecar_found_and_then_missing_is_unread() {
+        use greycard_edit_io::on_disk::Trouble;
+        assert!(unread_of(true, Some(Trouble::Missing)).is_some());
+        assert!(unread_of(false, Some(Trouble::Missing)).is_none());
+        assert!(unread_of(true, None).is_none());
+        assert!(unread_of(true, Some(Trouble::Unreadable("e".into()))).is_some());
     }
 }

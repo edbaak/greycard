@@ -239,8 +239,18 @@ pub(crate) fn merge(
                     trouble: None,
                     gone: false,
                 });
-                sidecars.push(held.sidecar);
-                from_row.push(held.from_row);
+                // An edit made while a move holds the frame is not on
+                // disk yet: it stands over the file's.
+                match crate::panel::move_frames::edit_waiting(st, path) {
+                    Some(sidecar) => {
+                        sidecars.push(sidecar);
+                        from_row.push(rows::FromRow::read());
+                    }
+                    None => {
+                        sidecars.push(held.sidecar);
+                        from_row.push(held.from_row);
+                    }
+                }
                 index_ids.push(rows.as_ref().and_then(|m| m.get(path).map(|r| r.id)));
             }
         }
@@ -351,13 +361,13 @@ pub(crate) fn background_done(
         // The roots counted again, and the open root's tree built again,
         // when the pass changed which files are where under it: a folder
         // added, emptied or moved. A sidecar's change (a rating) moves
-        // neither, and a count is a query a root. A pass's last word is
-        // counted by its caller whatever it says (`library::told`); a
+        // neither, and a count reads the whole index. A pass's last word
+        // is counted by its caller whatever it says (`library::told`); a
         // pass that failed partway may have placed rows its report does
         // not name, so its tree is built again too.
         let placed = placed(report);
         if placed {
-            recount(&mut st);
+            recount(&mut st, app);
         }
         if placed || failed {
             crate::tree::passed(&mut st, path);

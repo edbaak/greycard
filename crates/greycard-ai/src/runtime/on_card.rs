@@ -332,6 +332,28 @@ pub struct Held {
     runs: Mutex<Vec<(u64, OnCard)>>,
     next: AtomicU64,
     off: Mutex<Vec<String>>,
+    /// Runs ahead under way ([`Held::ahead`]).
+    ahead: AtomicU64,
+    /// Openers waiting for them to give way ([`Held::ahead_gives_way`]).
+    ahead_unwanted: AtomicU64,
+    /// No more run ahead in this process ([`Held::ahead_off`]).
+    ahead_off: AtomicBool,
+}
+
+thread_local! {
+    /// This thread is in a run ahead ([`Held::ahead`]).
+    static AHEAD_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread is in a run nobody asked for ([`Held::ahead`]).
+fn ahead_here() -> bool {
+    AHEAD_HERE.with(|a| a.get())
+}
+
+/// Whether an error from a load says the device was lost in a run nobody
+/// asked for: no failure of the model's, to be put on record.
+pub(super) fn lost_ahead(text: &str) -> bool {
+    ahead_here() && says_device_lost(text)
 }
 
 impl Default for Held {
@@ -355,20 +377,84 @@ impl Held {
             runs: Mutex::new(Vec::new()),
             next: AtomicU64::new(0),
             off: Mutex::new(Vec::new()),
+            ahead: AtomicU64::new(0),
+            ahead_unwanted: AtomicU64::new(0),
+            ahead_off: AtomicBool::new(false),
         }
+    }
+
+    /// `run`, a model's load and run nobody asked for: the next frame's
+    /// learned denoiser. A device lost in it is that run's failure and
+    /// not the model's: the model is neither named under way
+    /// ([`Held::now`]) nor put off the card, and its load's failure on
+    /// the lost device goes on no record. The caller, which reads the
+    /// loss in its error ([`says_device_lost`]), runs no other ahead in
+    /// this process then ([`Held::put_ahead_off`]).
+    pub fn ahead<T>(&self, run: impl FnOnce() -> T) -> T {
+        // Let go however the run ends, a panic too.
+        struct Ended<'a>(&'a Held, bool);
+        impl Drop for Ended<'_> {
+            fn drop(&mut self) {
+                AHEAD_HERE.with(|a| a.set(self.1));
+                self.0.ahead.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.ahead.fetch_add(1, Ordering::SeqCst);
+        let _ended = Ended(self, AHEAD_HERE.with(|a| a.replace(true)));
+        run()
+    }
+
+    /// No more run ahead in this process, for `why`, said once.
+    pub fn put_ahead_off(&self, why: &str) {
+        if !self.ahead_off.swap(true, Ordering::SeqCst) {
+            log::warn!("{why}: the next frame is not denoised ahead again this session");
+        }
+    }
+
+    /// Whether no more is run ahead in this process.
+    pub fn ahead_off(&self) -> bool {
+        self.ahead_off.load(Ordering::SeqCst)
+    }
+
+    /// The window's device was lost: whether a run ahead was under way,
+    /// which is then the last of this process.
+    pub fn lost_in_ahead(&self) -> bool {
+        let ahead = self.ahead.load(Ordering::SeqCst) > 0;
+        if ahead {
+            self.put_ahead_off("the window's GPU device was lost in a run ahead");
+        }
+        ahead
+    }
+
+    /// A run ahead asked to stop, and waited for up to `limit`, so what
+    /// it holds of the card is free for a model the user is about to
+    /// use. Whether none is under way.
+    pub fn ahead_gives_way(&self, limit: std::time::Duration) -> bool {
+        let asked = std::time::Instant::now();
+        self.ahead_unwanted.fetch_add(1, Ordering::SeqCst);
+        while self.ahead.load(Ordering::SeqCst) > 0 && asked.elapsed() < limit {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.ahead_unwanted.fetch_sub(1, Ordering::SeqCst);
+        self.ahead.load(Ordering::SeqCst) == 0
+    }
+
+    /// Whether a run ahead is asked to stop ([`Held::ahead_gives_way`]).
+    pub fn ahead_unwanted(&self) -> bool {
+        self.ahead_unwanted.load(Ordering::SeqCst) > 0
     }
 
     /// `run`, held as under way on the card while it runs when `on`
     /// names its session there. An error that says the device was lost
-    /// ([`device_lost`]) puts the model off the card at once, before the
+    /// ([`says_device_lost`]) puts the model off the card at once, before the
     /// window may hear of the loss (under `--cpu-ops` it hears at its
-    /// next frame).
+    /// next frame). In a run ahead ([`Held::ahead`]) neither.
     pub fn run<T, E: std::fmt::Display>(
         &self,
         on: Option<&OnCard>,
         run: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, E> {
-        let Some(on) = on else {
+        let Some(on) = on.filter(|_| !ahead_here()) else {
             return run();
         };
         let id = self.next.fetch_add(1, Ordering::Relaxed);
@@ -385,7 +471,7 @@ impl Held {
         let out = run();
         drop(ended);
         if let Err(e) = &out
-            && device_lost(&e.to_string())
+            && says_device_lost(&e.to_string())
         {
             self.put_off(std::slice::from_ref(on));
         }
@@ -675,7 +761,7 @@ const LOST_WORDS: [&str; 6] = [
 
 /// Whether an error from a run says its device was lost
 /// ([`LOST_WORDS`]).
-fn device_lost(text: &str) -> bool {
+pub fn says_device_lost(text: &str) -> bool {
     let t = text.to_ascii_lowercase();
     LOST_WORDS.iter().any(|w| t.contains(w))
 }
@@ -863,7 +949,7 @@ mod tests {
             "GetDeviceRemovedReason: DXGI_ERROR_DEVICE_HUNG",
             "DXGI_ERROR_DEVICE_RESET",
         ] {
-            assert!(device_lost(lost), "{lost}");
+            assert!(says_device_lost(lost), "{lost}");
         }
         for ordinary in [
             "Load model from /m/denoise-v20.onnx failed: No such file or directory",
@@ -872,8 +958,61 @@ mod tests {
             "Load model from /home/u/lost+found/lost.onnx failed: no such file",
             "the model answered with the wrong shape",
         ] {
-            assert!(!device_lost(ordinary), "{ordinary}");
+            assert!(!says_device_lost(ordinary), "{ordinary}");
         }
+    }
+
+    /// A run ahead on a lost device puts nothing on record and is not
+    /// named under way; the window's loss ends the runs ahead of the
+    /// process only when one was under way.
+    #[test]
+    fn a_run_ahead_that_loses_the_card_blames_no_model() {
+        let root = root("ahead");
+        let held = Held::new();
+        let best = on(&root, DENOISE_BEST.id, ADAPTER, BUILD);
+        assert!(!held.lost_in_ahead() && !held.ahead_off());
+        let out = held.ahead(|| {
+            held.run(Some(&best), || {
+                assert!(held.now().is_empty());
+                assert!(held.lost_in_ahead());
+                assert!(super::lost_ahead("VK_ERROR_DEVICE_LOST"));
+                assert!(!super::lost_ahead("no such file"));
+                Err::<(), _>("VK_ERROR_DEVICE_LOST")
+            })
+        });
+        assert!(out.is_err() && held.ahead_off());
+        assert!(!super::lost_ahead("VK_ERROR_DEVICE_LOST"), "over");
+        assert!(!off_card_path(&root).exists());
+        // Asked for by the user, the same failure is the model's.
+        let _flag = flag_lock();
+        let out = held.run(Some(&best), || Err::<(), _>("VK_ERROR_DEVICE_LOST"));
+        assert!(out.is_err() && off_card_path(&root).exists());
+        forget_off_card_at(&root, here());
+        greycard_core::testing::remove_dir_retry(&root);
+    }
+
+    /// Whoever is about to open a model of the user's has a run ahead
+    /// stop, and waits for it, up to a limit.
+    #[test]
+    fn a_run_ahead_gives_way_to_a_model_being_opened() {
+        let held = Held::new();
+        let limit = std::time::Duration::from_secs(60);
+        assert!(held.ahead_gives_way(limit) && !held.ahead_unwanted());
+        let (begun, wait) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                held.ahead(|| {
+                    begun.send(()).unwrap();
+                    while !held.ahead_unwanted() {
+                        std::thread::yield_now();
+                    }
+                })
+            });
+            wait.recv().unwrap();
+            assert!(held.ahead_gives_way(limit));
+        });
+        assert!(!held.ahead_unwanted());
+        held.ahead(|| assert!(!held.ahead_gives_way(std::time::Duration::ZERO)));
     }
 
     /// A record written later in this process is seen by the flag every

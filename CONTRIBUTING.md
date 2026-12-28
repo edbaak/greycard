@@ -11,6 +11,13 @@ on, and the develop stage by stage. The why behind every decision is
 in `docs/notes.md`, one numbered section a decision. Building is in
 `docs/building.md`.
 
+New to the project? Issues labeled [good first
+issue](https://github.com/jessolmstead/greycard/labels/good%20first%20issue)
+are small, wanted, and need no camera files or special hardware. Each
+one says where to start and what done looks like. Leave a comment
+before you begin, so two people don't do the same one, and ask there
+if you get stuck. If you can't get to it after all, just say so.
+
 ## Talk before you build
 
 A fix needs no ceremony: open the pull request. A feature or a
@@ -61,6 +68,10 @@ reached: the steps, or the input. A change nothing can reach today
 (a guard, a tidy) says so, and why it is worth carrying. For anything
 on the GPU, say which card and backend it ran on; I run it on mine
 before it merges.
+
+UI changes need before and after screenshots. Add a short video when
+the change is about motion or timing. Upload them to the pull
+request. Do not commit them.
 
 The note goes in as `docs/notes/<slug>.md`, with no number in its
 name or its title. The changelog lines for a tester go in the pull

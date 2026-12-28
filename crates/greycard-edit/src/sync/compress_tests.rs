@@ -5,8 +5,9 @@
 use std::path::{Path, PathBuf};
 
 use super::{Compared, Side, Stamp, compare, join, join_check, state_ids};
+use crate::look::LutChoice;
 use crate::setting::moved;
-use crate::{Adjustment, Edit, Exported, Placement, Sidecar};
+use crate::{Adjustment, Edit, Exported, Line, Placement, Sidecar};
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -117,6 +118,53 @@ fn interleaved_steps_come_out_one_a_setting_in_the_order_each_last_moved() {
     // Once is enough.
     assert!(!s.can_compress_history(&[]));
     assert!(!s.compress_history(&[]));
+}
+
+/// A section's controls compress apart whether or not one of them is
+/// written only off its default: the Vignette's Feather, its center
+/// picked (left out in the middle), and its Amount stay three steps,
+/// as the Feather and the Amount alone are two, each among Exposures
+/// that come out as one.
+#[test]
+fn a_sections_controls_stay_apart_with_one_left_out_at_its_default() {
+    type Change = fn(&mut Edit);
+    let feather: Change = |e| e.vignette.feather = 0.75;
+    let center: Change = |e| e.vignette.center = [0.4, 0.5];
+    let amount: Change = |e| e.vignette.amount = -2.0;
+    let roughness: Change = |e| e.grain.roughness = 0.8;
+    let size: Change = |e| e.grain.size = 1.5;
+    let halation: Change = |e| e.film.set_halation(1.5);
+    let paper: Change = |e| e.film.paper = "paper".into();
+    for (changes, want) in [
+        (vec![feather, amount], 2),
+        (vec![feather, center, amount], 3),
+        (vec![roughness, size], 2),
+        (vec![paper, halation], 2),
+    ] {
+        let mut s = Sidecar::default();
+        let mut e = Edit::default();
+        s.record(e.clone());
+        for change in &changes {
+            change(&mut e);
+            s.record(e.clone());
+            e.light.exposure += 0.5;
+            s.record(e.clone());
+        }
+        s.fill_ids();
+        assert!(s.compress_history(&[]));
+        let states: Vec<&Edit> = s
+            .history
+            .iter()
+            .map(|s| s.edit())
+            .chain([s.current()])
+            .collect();
+        // The first state, one step a control, and one Exposure.
+        assert_eq!(states.len(), 1 + want + 1, "{} changes", changes.len());
+        for pair in states.windows(2) {
+            assert_eq!(moved(pair[0], pair[1]).len(), 1, "one setting a step");
+        }
+        assert_eq!(*s.current(), e);
+    }
 }
 
 /// A history with one step a setting already, or too short to have a
@@ -596,4 +644,79 @@ fn a_compressed_copy_is_not_behind_one_that_still_has_the_steps() {
         assert_eq!(j.current(), compressed.current());
     }
     join_check::check(&compressed, &s);
+}
+
+/// A look renamed on one copy gives its first state another id, so the
+/// two begin apart: joined and compressed there, then joined with the
+/// other's old copy, rated since, the join begins at the compressed
+/// copy's first state, and without the tombstones at the other's. Every
+/// file here is one the editor writes. Nothing is lost: both first
+/// states, the current edit, and every state the compress left are held.
+#[test]
+fn a_look_renamed_then_compressed_joins_with_the_old_copy_and_loses_nothing() {
+    let dir = scratch("renamed");
+    let raws = ["desk", "laptop"].map(|place| dir.join(place).join("IMG_0001.CR3"));
+    for raw in &raws {
+        std::fs::create_dir_all(raw.parent().unwrap()).unwrap();
+    }
+    let [desk_raw, laptop_raw] = &raws;
+    let named = |name: &str| LutChoice::Named(name.into());
+
+    // An export makes the start, a look in it, the first state.
+    let mut start = Edit::default();
+    start.look_lut.lut = named("k0");
+    let mut desk = Sidecar {
+        line: Line::of(start.clone(), 0).unwrap(),
+        ..Sidecar::default()
+    };
+    let exported = Exported {
+        file: "/x/a.jpg".into(),
+        at: 5,
+        ..Exported::default()
+    };
+    assert!(desk.record_export(&start, exported));
+    let mut edit = start;
+    for exposure in [1.0, 2.0, 3.0, 4.0] {
+        edit.light.exposure = exposure;
+        assert!(desk.record(edit.clone()));
+    }
+    edit.look_lut.lut = named("k2");
+    assert!(desk.record(edit));
+    save(&mut desk, desk_raw, 10, "desk");
+    let mut desk = reread(desk_raw);
+
+    let mut laptop = desk.clone();
+    assert!(laptop.rename_look("k0", "k1"));
+    save(&mut laptop, laptop_raw, 20, "laptop");
+    desk.meta.rating = 2;
+    save(&mut desk, desk_raw, 15, "desk");
+    let mut desk = reread(desk_raw);
+
+    let mut compressed = join(&desk, &reread(laptop_raw));
+    save(&mut compressed, laptop_raw, 30, "laptop");
+    let mut compressed = reread(laptop_raw);
+    assert!(compressed.compress_history(&[]));
+    save(&mut compressed, laptop_raw, 40, "laptop");
+    let compressed = reread(laptop_raw);
+    desk.meta.rating = 4;
+    save(&mut desk, desk_raw, 50, "desk");
+    let desk = reread(desk_raw);
+
+    let (made, old) = (state_ids(&compressed), state_ids(&desk));
+    assert_ne!(made[0], old[0], "the two begin apart");
+    join_check::check(&desk, &compressed);
+    for j in [join(&desk, &compressed), join(&compressed, &desk)] {
+        let held = state_ids(&j);
+        assert_eq!(held[0], made[0]);
+        assert!(held.contains(&old[0]), "{held:?}");
+        assert!(made.iter().all(|id| held.contains(id)), "{held:?}");
+        assert!(
+            old.iter()
+                .all(|id| held.contains(id) || compressed.cleared.contains_key(id)),
+            "{held:?}"
+        );
+        assert_eq!(j.current(), desk.current());
+        assert_eq!(j.meta.rating, 4);
+    }
+    greycard_core::testing::remove_dir_retry(&dir);
 }

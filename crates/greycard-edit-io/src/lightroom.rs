@@ -295,7 +295,7 @@ struct Settings {
 
 /// The settings an XMP holds; an error when it holds none.
 fn settings_in(xml: &str) -> Result<Settings> {
-    let doc = roxmltree::Document::parse(xml).map_err(|e| Error::Preset(e.to_string()))?;
+    let doc = greycard_core::xml::parse(xml).map_err(|e| Error::Preset(e.to_string()))?;
     let mut keys: BTreeMap<String, String> = BTreeMap::new();
     let mut curves: BTreeMap<String, Vec<Point>> = BTreeMap::new();
     let mut name = None;
@@ -2466,6 +2466,14 @@ mod tests {
        <crs:GradientBasedCorrections><rdf:Seq><rdf:li rdf:parseType="Resource">
         <crs:CorrectionAmount>1</crs:CorrectionAmount></rdf:li></rdf:Seq></crs:GradientBasedCorrections>
       </rdf:Description></rdf:RDF></x:xmpmeta>"#;
+
+    /// A preset's settings are read from the descriptions inside no other.
+    #[test]
+    fn a_presets_descriptions_are_those_inside_no_other() {
+        for text in [SAMPLE, TEMPLATE_AS_XMP] {
+            assert!(crate::xmp::check_descriptions(text) > 0);
+        }
+    }
 
     /// A template comes across as the XMP of the same settings does:
     /// one mapping serves both.

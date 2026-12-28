@@ -125,6 +125,19 @@ pub fn unified_release(
     }
 }
 
+/// Whether the WebGPU sessions go before a film's print of `need` bytes
+/// at its peak on unified memory: where the machine's allowance has not
+/// the `room` for it beside the open frame and what the removals hold
+/// (`held`), or the system can give less than it and the margin
+/// ([`PRESSURE_MARGIN`]; `available`, read with the sessions held).
+/// The allowance is asked as well as the system because a Mac counts
+/// what it could compress as free: on a 24 GB one with a 102 MP frame it
+/// said 9.6 GiB and more, and the print took the process to 23 GB.
+pub fn lets_go_for_film(need: u64, room: u64, held: u64, available: Option<u64>) -> bool {
+    room.saturating_sub(held) < need
+        || available.is_some_and(|a| a < need.saturating_add(PRESSURE_MARGIN))
+}
+
 /// A holder of WebGPU sessions on another thread, behind a lock of its
 /// own (the thumbnails' reducer's models): read and let go from the
 /// worker's thread without waiting on it, so a run in flight there is
@@ -133,6 +146,9 @@ pub trait Elsewhere: Send + Sync {
     /// Whether it holds a WebGPU session; its lock held (a run in
     /// flight) counts as holding.
     fn holds_webgpu(&self) -> bool;
+    /// Whether it holds one that a run has now, so that
+    /// [`Elsewhere::let_go_webgpu`] would let nothing go.
+    fn webgpu_in_use(&self) -> bool;
     /// Its WebGPU sessions let go where its lock is free; false, and
     /// nothing let go, while a run holds it.
     fn let_go_webgpu(&self) -> bool;
@@ -145,6 +161,10 @@ impl Elsewhere for std::sync::Mutex<Ai> {
             Err(std::sync::TryLockError::WouldBlock) => true,
             Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().holds_webgpu(),
         }
+    }
+
+    fn webgpu_in_use(&self) -> bool {
+        matches!(self.try_lock(), Err(std::sync::TryLockError::WouldBlock))
     }
 
     fn let_go_webgpu(&self) -> bool {
@@ -513,6 +533,76 @@ impl Ai {
         busy
     }
 
+    /// Before a film's print of `need` bytes at its peak, of a picture
+    /// of `pixels`, on a unified machine of `ram` bytes the system could
+    /// give `available` of now: what the removals hold let go, with every
+    /// other WebGPU session, whose context would keep its buffers, where
+    /// the print does not fit beside it ([`lets_go_for_film`]). These
+    /// models', those lent to them ([`Ai::lend_others`]), and `others`',
+    /// the worker's that are not lent: the remove's UNet is one a
+    /// process, whichever ran it. Only where a removal ran since they
+    /// last went, and never while a merge runs. The next removal loads
+    /// its models again. The frame is counted at rest under a film
+    /// alone: what else its edit keeps is not known here. `beside` is
+    /// what is held besides it, the open frame while a set's other is
+    /// printed. True when they went.
+    pub fn give_back_for_film(
+        &mut self,
+        others: &mut [&mut Ai],
+        (ram, available): (u64, Option<u64>),
+        (pixels, beside): (u64, u64),
+        need: u64,
+    ) -> bool {
+        use crate::memory::{Beside, Gpu, Uses};
+        let ran = |a: &Ai| a.removes_ran;
+        if !(ran(self) || self.lent.iter().flatten().any(ran) || others.iter().any(|a| ran(a))) {
+            return false;
+        }
+        let held = std::iter::once(&*self)
+            .chain(self.lent.iter().flatten())
+            .chain(others.iter().map(|a| &**a))
+            .filter_map(|a| a.remove.as_ref())
+            .map(Remove::held)
+            .max()
+            .unwrap_or(greycard_ai::remove::Way::FRUGAL.peak(greycard_ai::remove::MAX));
+        let uses = Uses {
+            film: true,
+            ..Uses::NONE
+        };
+        let room = Beside::of(ram, pixels, Gpu::Unified, uses, beside, 0).room;
+        if !lets_go_for_film(need, room, held, available) {
+            return false;
+        }
+        let Some(_hold) = give_back_lock() else {
+            return false;
+        };
+        let mut busy = self.let_go_context();
+        for a in others.iter_mut() {
+            busy |= a.let_go_context();
+        }
+        // A UNet still being opened is not let go: looked at again.
+        let left = busy || greycard_ai::remove::unet_open();
+        self.removes_ran &= left;
+        for a in self.lent.iter_mut().flatten() {
+            a.removes_ran &= left;
+        }
+        for a in others.iter_mut() {
+            a.removes_ran &= left;
+        }
+        tracing::info!(
+            "unified memory, a film's print ahead: {} GiB wanted, {} GiB free beside the frames in hand, about {} GiB of it held by the removals: {}",
+            gib_said(need),
+            gib_said(room),
+            gib_said(held),
+            if left {
+                "the WebGPU sessions let go but one in use or being opened, which keeps the memory until it is done"
+            } else {
+                "every WebGPU session let go; the next removal loads its models again"
+            }
+        );
+        true
+    }
+
     /// After a removal: where nothing kept ONNX Runtime's WebGPU context
     /// alive past it ([`Ai::context_kept`], the remove's UNet held
     /// counted too), the context ended with its last session, and
@@ -564,31 +654,42 @@ impl Ai {
     /// model's, or the depth model's, on WebGPU. Core ML's and the
     /// CPU's are not in it.
     pub fn holds_other_webgpu_sessions(&self) -> bool {
+        self.other_webgpu_sessions().next().is_some()
+    }
+
+    /// Those sessions by name, the denoiser's by its tier's.
+    pub(super) fn other_webgpu_sessions(&self) -> impl Iterator<Item = &'static str> {
         let web = |p: Provider| p == Provider::WebGpu;
         let pair = |(a, b): (Provider, Provider)| web(a) || web(b);
-        let held = self.subject.as_ref().is_some_and(|m| web(m.provider()))
-            || self.sky.as_ref().is_some_and(|m| web(m.provider()))
-            || self.fill.as_ref().is_some_and(|m| web(m.provider()))
-            || self
-                .denoiser
-                .as_ref()
-                .is_some_and(|(_, d)| web(d.provider()))
-            || self.sam.as_ref().is_some_and(|m| pair(m.providers()))
-            || self.sam3.as_ref().is_some_and(|m| pair(m.providers()))
-            || self
-                .depth_session
-                .as_ref()
-                .is_some_and(|d| web(d.provider()));
+        let held = |name: &'static str, on: Option<bool>| on.unwrap_or(false).then_some(name);
         // A test's sessions holding the card back are WebGPU's.
         #[cfg(any(test, feature = "testing"))]
-        let held = held || self.freed_by_test > 0;
-        held
+        let by_test = held("a test's", Some(self.freed_by_test > 0));
+        #[cfg(not(any(test, feature = "testing")))]
+        let by_test = None;
+        [
+            held("subject", self.subject.as_ref().map(|m| web(m.provider()))),
+            held("sky", self.sky.as_ref().map(|m| web(m.provider()))),
+            held("fill", self.fill.as_ref().map(|m| web(m.provider()))),
+            self.denoiser
+                .as_ref()
+                .and_then(|(tier, d)| web(d.provider()).then_some(*tier)),
+            held("sam", self.sam.as_ref().map(|m| pair(m.providers()))),
+            held("sam3", self.sam3.as_ref().map(|m| pair(m.providers()))),
+            held(
+                "depth",
+                self.depth_session.as_ref().map(|d| web(d.provider())),
+            ),
+            by_test,
+        ]
+        .into_iter()
+        .flatten()
     }
 
     /// Every WebGPU session but the remove's dropped
     /// ([`Ai::holds_other_webgpu_sessions`]); Core ML's and the CPU's
     /// stay, and what any made is kept, as [`Ai::drop_sessions`] keeps it.
-    fn drop_webgpu_sessions(&mut self) {
+    pub(super) fn drop_webgpu_sessions(&mut self) {
         let web = |p: Provider| p == Provider::WebGpu;
         let pair = |(a, b): (Provider, Provider)| web(a) || web(b);
         if self.subject.as_ref().is_some_and(|m| web(m.provider())) {

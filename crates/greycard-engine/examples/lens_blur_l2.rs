@@ -91,7 +91,7 @@ fn trial(
     // The full-resolution develop to the patched picture.
     let started = Instant::now();
     let input = Input::Raw(std::sync::Arc::new(
-        greycard_core::decode::decode_path_unmapped(path)?,
+        greycard_core::decode::decode_path_in_turn(path)?,
     ));
     let facts = input.facts(0);
     let purpose = Purpose::Export(Box::default());

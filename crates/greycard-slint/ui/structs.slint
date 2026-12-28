@@ -139,6 +139,34 @@ export struct WheelPoint {
     y: float,
 }
 
+/// A grading wheel as the harmony has it (`panel::color::wheel_link`):
+/// whether it is linked, whether it is the anchor, its offset from the
+/// anchor's hue in words, and the tick at its rim, from `(x0, y0)` to
+/// `(x1, y1)` as `WheelPoint` has them.
+export struct WheelLink {
+    linked: bool,
+    anchor: bool,
+    offset: string,
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+}
+
+/// The harmony over the grading's wheels: the rule's name, `off` for
+/// none, the anchor wheel, and whether it is swapped; and what follows
+/// from them (`panel::color::put_harmony`): whether it can be swapped,
+/// the two wheels beside the anchor, and the one left free, -1 for none.
+export struct GradeHarmony {
+    rule: string,
+    anchor: int,
+    swapped: bool,
+    swaps: bool,
+    first: int,
+    second: int,
+    free: int,
+}
+
 /// The guide a wheel in a held drag shows (`panel::color::wheel_guide`):
 /// `kind` 0 none, 1 the held hue's line from `(x0, y0)` to `(x1, y1)`,
 /// 2 the held strength's circle of radius `r` about the center. All
@@ -281,16 +309,15 @@ export struct GridPlace {
     pic: length,
 }
 
-/// Where a frame's cell sits along the strip: its left edge from the
-/// row's start, and its width, its picture's shape at the row's height
-/// or the floor that shows its name whole; and its picture in it, how
-/// far the ring sits in from the cell's left edge and the picture's
-/// width inside the ring.
+/// Horizontal placement and image geometry for a filmstrip cell: its x offset
+/// and width along the row, followed by the image ring inset and image size
+/// inside the ring.
 export struct StripPlace {
     x: length,
     width: length,
     inset: length,
     photo: length,
+    high: length,
 }
 
 /// The rows a scroll of the strip shows any of, first and last; -1 for
@@ -341,6 +368,13 @@ export struct CompareTile {
     rating: int,
     flag: int,
     label: int,
+    /// True while the tile shows a stand-in and waits for a developed picture.
+    developing: bool,
+    /// Camera picture label for the tile's pill. Empty over a developed
+    /// picture or while `developing` is true.
+    picture: string,
+    /// True when rendering the tile's edit failed.
+    unmade: bool,
 }
 
 /// The two side panes and the strip, a flag each: which are put away,

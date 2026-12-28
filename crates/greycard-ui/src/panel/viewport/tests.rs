@@ -256,6 +256,75 @@ fn develops_info_card_is_one_line_and_its_click_is_told() {
     assert_eq!(told.get(), 2);
 }
 
+/// The open card is as tall with no size as with one, in the Loupe, where
+/// Camera JPEG has none, and in Develop, where it comes with the develop:
+/// the panel under it stays where it is (issue 595).
+#[test]
+fn the_info_card_keeps_its_height_with_no_size() {
+    let app = window(1);
+    let (_state, _worker) = crate::testing::state_for(&app, Vec::new());
+    app.set_file_name("A.RAF".into());
+    app.set_shot_camera("Fujifilm X-T5".into());
+    app.set_shot_exposure("1/250 s".into());
+    app.set_shot_time("2026-07-25 10:08:05".into());
+    app.set_info_expanded(true);
+    app.set_culling(false);
+    let height = |size: &str| {
+        app.set_shot_size(size.into());
+        crate::testing::settle(&app);
+        let card =
+            i_slint_backend_testing::ElementHandle::find_by_element_id(&app, "PhotoCard::card")
+                .next()
+                .expect("the card");
+        crate::testing::bounds_of(&card).1.height
+    };
+    for tab in ["Cull", "Info"] {
+        app.set_panel_tab(tab.into());
+        let developed = height("7728 \u{d7} 5152 \u{b7} 40 MP");
+        assert_eq!(height(""), developed, "{tab}");
+    }
+}
+
+/// The card opened shows the camera's style on a line of its own, and
+/// no line for a frame with none, in Develop's Info and in the Loupe.
+#[test]
+fn the_info_card_shows_the_cameras_style_where_there_is_one() {
+    let app = window(1);
+    let (_state, _worker) = crate::testing::state_for(&app, Vec::new());
+    app.set_file_name("A.RAF".into());
+    app.set_shot_camera("Fujifilm X-T5".into());
+    app.set_shot_exposure("1/250 s".into());
+    app.set_info_expanded(true);
+    app.set_culling(false);
+    let shown = || {
+        crate::testing::settle(&app);
+        crate::testing::count_id(&app, "PhotoCard::style-text")
+    };
+    for tab in ["Info", "Cull"] {
+        app.set_panel_tab(tab.into());
+        app.set_shot_style("".into());
+        assert_eq!(shown(), 0, "{tab}: no style, no line");
+        app.set_shot_style("Classic Chrome".into());
+        assert_eq!(shown(), 1, "{tab}");
+        assert_eq!(
+            crate::testing::label_of(&app, "PhotoCard::style-text"),
+            "Classic Chrome"
+        );
+        let settings = || crate::testing::count_id(&app, "PhotoCard::settings-text");
+        assert_eq!(settings(), 0, "{tab}: nothing set, no line");
+        app.set_shot_settings("DR400, Color +2".into());
+        crate::testing::settle(&app);
+        assert_eq!(settings(), 1, "{tab}");
+        app.set_shot_settings("".into());
+        let taking = || crate::testing::count_id(&app, "PhotoCard::taking-text");
+        assert_eq!(taking(), 0, "{tab}: nothing said, no line");
+        app.set_shot_taking("Spot metering".into());
+        crate::testing::settle(&app);
+        assert_eq!(taking(), 1, "{tab}");
+        app.set_shot_taking("".into());
+    }
+}
+
 #[test]
 fn the_proof_badge_is_hidden_with_the_proof_off() {
     let app = window(1);
@@ -1277,6 +1346,31 @@ fn shift_or_space_held_over_a_tool_pans_rather_than_paints() {
     };
     let a = (to[1] - from[1]).atan2(to[0] - from[0]).to_degrees();
     assert!((a - 15.0).abs() < 1e-3, "on the step: {a}");
+}
+
+/// With no tool in hand Space zooms at its press, once: held, its
+/// repeats do not go in and out. Z the same, and either with Shift.
+#[test]
+fn space_or_z_held_with_no_tool_zooms_once() {
+    use slint::platform::{Key, WindowEvent};
+    for (key, shift) in [(" ", false), ("z", false), (" ", true), ("Z", true)] {
+        let (app, _state, _worker) = hover_frame(1.0);
+        let _shift = shift.then(|| held(&app, Key::Shift));
+        let zooms = Rc::new(std::cell::Cell::new(0));
+        let n = zooms.clone();
+        app.on_zoom_key(move |_| n.set(n.get() + 1));
+        let text: slint::SharedString = key.into();
+        app.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        assert_eq!(zooms.get(), 1, "{key:?}: at the press");
+        for _ in 0..3 {
+            app.window()
+                .dispatch_event(WindowEvent::KeyPressRepeated { text: text.clone() });
+        }
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text });
+        assert_eq!(zooms.get(), 1, "{key:?}: and no more");
+    }
 }
 
 /// Deleting a shape puts a brush in hand down, as deleting a mask
@@ -4687,6 +4781,63 @@ fn auto_light_sets_the_sliders_in_one_step() {
     assert_eq!(app.get_exposure(), light.exposure);
 }
 
+/// Auto with Film on reads the scene the film printed, which comes with
+/// the print, and never the print: it sets the Exposure it sets with no
+/// film. A picture's under a film, or a print with no scene beside it,
+/// leaves the sliders where they are.
+#[test]
+fn auto_light_reads_the_scene_under_a_film() {
+    use greycard_core::WorkingImage;
+    use greycard_edit::auto::MIDDLE;
+    use greycard_render::finish::{BeforeFilm, FilmPrint, Guide, Source};
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    let wait = || {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(
+            crate::panel::edit::SAVE_MS + 100,
+        ))
+    };
+    wait();
+    // A frame a stop darker than Auto's middle, grey.
+    let mut scene = WorkingImage::new(80, 50);
+    for (i, px) in scene.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        let stops = MIDDLE - 3.0 + 4.0 * (i as f32 + 0.5) / 4000.0;
+        px.fill(0.18 * 2f32.powf(stops));
+    }
+    let film = Source::Film(FilmPrint::of(0.8, FilmPrint::GREYS.map(|g| g.min(2.2))));
+    let press = |guide: Guide| {
+        {
+            let mut st = state.borrow_mut();
+            st.develop.shown_turn = Some((0, current_turn(&st)));
+            st.develop.drawn_kind = film;
+            st.develop.drawn_guide = Arc::new(guide);
+        }
+        // The print, were it read: bright, so the Exposure would go down.
+        AUTO_WHITE_GRID.with(|g| *g.borrow_mut() = Some((vec![[0.9; 3]; 4000], 80)));
+        app.invoke_light_auto();
+        wait();
+        AUTO_WHITE_GRID.with(|g| g.borrow_mut().take());
+        let st = state.borrow();
+        st.sidecars[0].current().light
+    };
+    let before = state.borrow().sidecars[0].current().light;
+    assert_eq!(press(Guide::NONE), before);
+    let picture = BeforeFilm::of(&scene, Source::Display);
+    assert_eq!(press(Guide::NONE.with_before_film(picture)), before);
+
+    let raw = || Guide::NONE.with_before_film(BeforeFilm::of(&scene, Source::SCENE));
+    let auto = press(raw());
+    assert!((auto.exposure - 1.0).abs() < 0.05, "{auto:?}");
+    assert_eq!(app.get_exposure(), auto.exposure);
+    assert_eq!(
+        state.borrow().sidecars[0].current_label(),
+        Some(greycard_edit::history::AUTO_LIGHT)
+    );
+    // Again: the same scene gives the same sliders.
+    assert_eq!(press(raw()), auto);
+}
+
 /// Auto is a button in the Light section's header, 12 px after the
 /// title, there for the picture and not for a mask, whose light it
 /// does not set: shown only while the section is open, and a click on
@@ -6880,6 +7031,7 @@ fn a_carried_center_stays_over_the_same_source_pixel() {
             aspect: Aspect::Free,
             portrait: false,
             past_edge: false,
+            fill_edge: false,
             decided: false,
         };
         let frame = if rnd(0.0, 1.0) < 0.3 {
@@ -7003,6 +7155,7 @@ fn the_actual_pixels_switch_draws_blocks_at_whole_zooms_only() {
                 kind: crate::finish::Source::SCENE,
                 tone: None,
                 lag: 0,
+                past: Default::default(),
             },
         );
         let target = renderer.render(tw, th, &view).0;
@@ -7123,6 +7276,7 @@ fn a_lifted_edit_in_the_window_is_its_export() {
             kind,
             tone: None,
             lag: 0,
+            past: Default::default(),
         },
     );
     let target = renderer.render(w as u32, h as u32, &view).0;
@@ -7324,6 +7478,61 @@ fn the_curves_dropper_taken_after_the_brush_puts_it_down() {
     assert_eq!(app.get_picking(), "", "the dropper still in hand");
     drag_on_picture(&app);
     assert_eq!(strokes(&app, &state), 1, "the brush painted nothing");
+}
+
+/// Issue 938: the curve's dropper stays in hand from pick to pick, and
+/// over an undo of one, but goes down when a control of another section
+/// moves, on a mask as on the global look, when another section is
+/// reset, and when CURVES folds.
+#[test]
+fn the_curves_dropper_goes_down_when_its_section_is_left() {
+    let (app, state, _worker) = a_frame_with_a_mask();
+    let picking = || app.get_picking().to_string();
+    for tab in ["Masks", "Develop"] {
+        if app.get_shown_tab() != tab {
+            crate::testing::click_panel_tab(&app, tab);
+        }
+        crate::testing::click_id(&app, CURVE_PICK);
+        assert_eq!(picking(), "Curve", "{tab}");
+        app.set_curve_mode("Point".into());
+        app.invoke_curve_press(0.4, 0.4);
+        app.invoke_curve_release();
+        app.invoke_view_changed();
+        assert_eq!(picking(), "Curve", "{tab}: its own section");
+        app.set_exposure(app.get_exposure() + 0.5);
+        app.invoke_view_changed();
+        assert_eq!(picking(), "", "{tab}: the exposure moved");
+    }
+
+    // An edit put on the panel leaves it, and what moves from there
+    // puts it down.
+    crate::testing::click_id(&app, CURVE_PICK);
+    {
+        let mut st = state.borrow_mut();
+        let mut edit = read_edit(&app, &st.develop.edit, None);
+        edit.light.exposure = -1.0;
+        crate::panel::edit::show_edit(&st, &edit, &app, None);
+        st.develop.edit = edit;
+    }
+    app.invoke_curve_press(0.6, 0.6);
+    app.invoke_curve_release();
+    app.invoke_view_changed();
+    assert_eq!(picking(), "Curve", "another edit on the panel");
+    app.set_saturation(0.3);
+    app.invoke_view_changed();
+    assert_eq!(picking(), "", "the saturation moved");
+
+    crate::testing::click_id(&app, CURVE_PICK);
+    app.invoke_section_reset("curves".into());
+    assert_eq!(picking(), "Curve", "its own reset");
+    app.invoke_section_reset("light".into());
+    assert_eq!(picking(), "", "another section's reset");
+
+    crate::testing::click_id(&app, CURVE_PICK);
+    assert_eq!(picking(), "Curve");
+    app.set_collapsed_curves(true);
+    crate::testing::settle(&app);
+    assert_eq!(picking(), "", "CURVES folded");
 }
 
 /// What is in hand on the picture: a dropper, a shape (or a part's
@@ -7606,6 +7815,7 @@ fn the_output_sharpens_show_mask_reaches_the_view() {
                 kind: crate::finish::Source::SCENE,
                 tone: None,
                 lag: 0,
+                past: Default::default(),
             },
         )
         .show_output_sharpen

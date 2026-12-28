@@ -616,7 +616,7 @@ pub fn move_into(
 
 /// How an individual file in a frame's bundle reached the destination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LandedBy {
+pub(crate) enum LandedBy {
     /// Moved in place on the same filesystem (`rename_noreplace`).
     Renamed,
     /// Copied and BLAKE3-verified across filesystems (source still intact
@@ -777,7 +777,7 @@ fn remove_source(from: &Path, opts: &MoveOptions<'_>) -> std::io::Result<()> {
 /// frame then stays at the destination with everything that landed beside
 /// it, so its sidecars are never split from it. A copied raw's source is
 /// still whole, so a copy that cannot be removed is only stranded.
-fn rollback_landed(
+pub(crate) fn rollback_landed(
     landed: &[(PathBuf, PathBuf, LandedBy)],
     opts: &MoveOptions<'_>,
 ) -> Result<Vec<(PathBuf, String)>, (PathBuf, String)> {
@@ -908,10 +908,10 @@ fn copy_verified(from: &Path, to: &Path, opts: &MoveOptions<'_>) -> std::io::Res
         return Err(std::io::Error::other(msg));
     }
     let inner = || -> anyhow::Result<()> {
-        let meta = std::fs::metadata(from)?;
+        let mut src = greycard_core::fs::open_regular(from)?;
+        let meta = src.metadata()?;
         let modified = meta.modified().ok();
         let len = meta.len();
-        let mut src = std::fs::File::open(from)?;
         #[allow(clippy::needless_update)]
         let how = Landing {
             ending: TEMPORARY,
@@ -1078,6 +1078,48 @@ mod tests {
         assert!(res.companions.is_empty(), "{:?}", res.companions);
         assert!(export.is_file());
         drop(lib);
+        greycard_core::testing::remove_dir_retry(&root);
+    }
+
+    /// An export retouched in a program that drops our mark stays when
+    /// its raw moves, by the record's name and folder, with the index's
+    /// rows and without; the camera's JPEGs go. Moved on and back, the
+    /// raw still takes nothing of the export's.
+    #[test]
+    fn a_retouched_export_stays_when_its_raw_moves() {
+        use crate::delete::known::*;
+        let root = scratch("retouched");
+        for by_index in [false, true] {
+            let at = root.join(if by_index { "known" } else { "blind" });
+            let (src, dst) = (at.join("src"), at.join("dst"));
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::create_dir_all(&dst).unwrap();
+            let raws = retouched_shoot(&src);
+            let (lib, marks) = indexed(&at.join("library.sqlite"), &[&src]);
+            let opts = MoveOptions {
+                marks: by_index.then_some(&marks),
+                ..MoveOptions::default()
+            };
+            let res = move_to_folder_with(&raws, &raws, &dst, false, &opts);
+            assert_eq!(res.moved.len(), 3);
+            assert_eq!(names_under(&src), ["P.jpg"], "by index: {by_index}");
+            let there = names_under(&dst);
+            assert!(there.contains(&"Q.JPG".to_string()), "{there:?}");
+            assert!(there.contains(&"R.JPG".to_string()), "{there:?}");
+            // Back beside its export, and away again.
+            let raw = dst.join("P.CR3");
+            let back = move_to_folder(
+                std::slice::from_ref(&raw),
+                std::slice::from_ref(&raw),
+                &src,
+                false,
+            );
+            assert_eq!(back.moved.len(), 1);
+            let again = move_to_folder(&raws[..1], &raws[..1], &dst, false);
+            assert_eq!(again.moved.len(), 1);
+            assert_eq!(names_under(&src), ["P.jpg"], "by index: {by_index}");
+            drop(lib);
+        }
         greycard_core::testing::remove_dir_retry(&root);
     }
 

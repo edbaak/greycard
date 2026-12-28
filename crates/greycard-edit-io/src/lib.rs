@@ -21,4 +21,7 @@ mod stores;
 // standard fields in an `.xmp` beside the frame.
 pub mod xmp;
 
+// Any encoding's bytes as text, for the XMP.
+mod encoding;
+
 pub use stores::Stores;
