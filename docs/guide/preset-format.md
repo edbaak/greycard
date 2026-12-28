@@ -373,7 +373,7 @@ Points and radii are pairs of numbers in units of the developed
 picture's width, in both directions. A `pick` has `pos` and a
 `positive` boolean. A brush stroke has `points`, `radius` (Size) in the
 same units, `feather` and `flow` (Opacity) from `0` to `1`,
-`dab_flow` (Flow) from `0.01` to `1`, and `op`:
+`dab_flow` (Flow) from `0.01` to under `1`, or null, and `op`:
 `add`, `subtract`, `erase`, or `lift` (what Subtract did in older files).
 Other `group` and `route` strings are kept on write, but the shape
 counts as unknown to this build.
@@ -393,8 +393,8 @@ and `refine: 0`. A component defaults to `enabled: true`,
 `invert: false`, `mode: "add"`, and a linear shape from `[0,0]` to
 `[0,1]`. A stroke defaults to no points, `radius: 0.05`,
 `feather: 0.5`, `flow: 1`, `dab_flow: null`, and `op: "add"`. A
-missing or null `dab_flow` retains the earlier opacity-only stroke
-behavior; new Flow strokes record their own value, including `1`.
+missing or null `dab_flow` is a stroke that lays its whole opacity down
+at once; so is `1`, which is read as null and never written.
 A sky's omitted `picks`
 and an omitted `person` are respectively an empty array and `null`.
 An omitted `curvature` is `0`, a straight gradient.

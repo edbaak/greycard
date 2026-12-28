@@ -511,7 +511,10 @@ pub(crate) fn stroke_from(app: &App, at: (f32, f32)) -> Stroke {
         app.get_brush_flow().clamp(0.0, 1.0),
     );
     if matches!(stroke.op, Op::Add | Op::Subtract) {
-        stroke.dab_flow = Some(app.get_brush_dab_flow().clamp(0.01, 1.0));
+        // At 100% there is nothing to build up, and none is kept.
+        // To the percent the panel shows, so what reads 100% is.
+        let flow = (app.get_brush_dab_flow().clamp(0.01, 1.0) * 100.0).round() / 100.0;
+        stroke.dab_flow = (flow < 1.0).then_some(flow);
     }
     stroke.points.push([at.0, at.1]);
     stroke

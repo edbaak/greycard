@@ -363,7 +363,7 @@ pub const LEVELS: &[Level] = &[
                 a.quick_brush.as_ref().is_some_and(|b| b.dab_flow != 1.0)
                     || a.mask.components.iter().any(|c| match &c.shape {
                         crate::mask::Shape::Brush { strokes } => {
-                            strokes.iter().any(|s| s.dab_flow.is_some())
+                            strokes.iter().any(|s| s.building_flow().is_some())
                         }
                         _ => false,
                     })
@@ -494,7 +494,7 @@ mod tests {
         adjustment.mask.components.push(Component {
             shape: Shape::Brush {
                 strokes: vec![Stroke {
-                    dab_flow: Some(1.0),
+                    dab_flow: Some(0.99),
                     ..Stroke::default()
                 }],
             },
@@ -502,6 +502,11 @@ mod tests {
         });
         edit.adjustments.push(adjustment);
         assert_eq!(write_floor([&edit]), BRUSH_FLOW_LEVEL);
+        let Shape::Brush { strokes } = &mut edit.adjustments[0].mask.components[0].shape else {
+            unreachable!();
+        };
+        strokes[0].dab_flow = Some(1.0);
+        assert_eq!(write_floor([&edit]), VERSION, "a Flow of 100% is none");
         let Shape::Brush { strokes } = &mut edit.adjustments[0].mask.components[0].shape else {
             unreachable!();
         };

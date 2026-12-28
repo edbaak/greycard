@@ -42,6 +42,11 @@ smoothness and painting responsiveness, rather than fixed requirements.
 
 ## Compatibility and rendering
 
+A Flow of 100% is no Flow: a stroke at it records none, takes no new
+write floor, and is painted as it was before there was a Flow, by the
+strongest dab at each spot rather than their sum. The sum is for a Flow
+below that.
+
 The old stroke field `flow` is Opacity. A new `dab_flow` distinguishes
 Flow strokes from earlier opacity-only strokes, which must replay as
 before. A sidecar with a Flow stroke or a changed Quick Brush Flow

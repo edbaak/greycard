@@ -273,6 +273,7 @@ fn ordinary_and_quick_brushes_keep_separate_flow_settings() {
 fn ordinary_brush_records_flow_for_each_new_stroke() {
     let app = window(1);
     assert_eq!(app.get_brush_dab_flow(), 1.0);
+    assert_eq!(stroke_from(&app, (0.5, 0.3)).dab_flow, None, "none at 100%");
     app.set_brush_flow(0.4);
     app.set_brush_dab_flow(0.0);
     let first = stroke_from(&app, (0.5, 0.3));
@@ -291,8 +292,8 @@ fn ordinary_brush_records_flow_for_each_new_stroke() {
 
 #[test]
 fn a_flow_subtract_shows_its_touched_area() {
-    let mut stroke = Stroke::new(Op::Subtract, 0.02, 0.0, 0.5);
-    stroke.dab_flow = Some(1.0);
+    let mut stroke = Stroke::new(Op::Subtract, 0.02, 0.0, 1.0);
+    stroke.dab_flow = Some(0.5);
     stroke.points.push([0.5, 0.025]);
     let raster = RasterRef(Arc::new(Raster::of(&[stroke], 0.05)));
     assert_eq!(raster.0.at(0.5, 0.025), 0.0);

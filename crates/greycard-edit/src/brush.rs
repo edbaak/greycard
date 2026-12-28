@@ -340,6 +340,21 @@ fn is_full_flow(flow: &f32) -> bool {
     *flow == 1.0
 }
 
+fn is_no_dab_flow(flow: &Option<f32>) -> bool {
+    part_flow(*flow).is_none()
+}
+
+/// A Flow that builds up: one under 100%, or none.
+fn part_flow(flow: Option<f32>) -> Option<f32> {
+    flow.filter(|&f| f < 1.0)
+}
+
+/// A stroke's Flow as read from a file: 0.01 to 1, and none at 1.
+fn held_dab_flow<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    let flow = Option::<f32>::deserialize(d)?;
+    Ok(part_flow(flow.map(|f| held(f, 0.01, 1.0, 1.0))))
+}
+
 /// One stroke of the brush.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -355,8 +370,13 @@ pub struct Stroke {
     /// How much the stroke lays down or takes away, 0 to 1.
     #[serde(deserialize_with = "held_share")]
     pub flow: f32,
-    /// Flow per dab, or none for an opacity-only legacy stroke.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Flow per dab, 0.01 to under 1; none for a stroke that lays its
+    /// whole opacity down at once, which is what a Flow of 100% is
+    /// ([`Stroke::building_flow`]).
+    #[serde(
+        deserialize_with = "held_dab_flow",
+        skip_serializing_if = "is_no_dab_flow"
+    )]
     pub dab_flow: Option<f32>,
     #[serde(deserialize_with = "crate::meta::newer_loose")]
     pub op: Op,
@@ -398,6 +418,12 @@ impl Stroke {
             flow,
             ..Default::default()
         }
+    }
+
+    /// The Flow the stroke builds up by; none for one that lays its
+    /// whole opacity down at once, a Flow of 100% among them.
+    pub fn building_flow(&self) -> Option<f32> {
+        part_flow(self.dab_flow)
     }
 
     /// Whether `other` is this stroke with points added.
@@ -875,7 +901,7 @@ impl Raster {
         if self.is_at(strokes) {
             return false;
         }
-        if strokes.iter().any(|s| s.dab_flow.is_some()) {
+        if strokes.iter().any(|s| s.building_flow().is_some()) {
             return self.update_flow(strokes);
         }
         if self.flow_map.is_some() {
@@ -975,7 +1001,7 @@ impl Raster {
             self.clear_strokes();
             let first = strokes
                 .iter()
-                .position(|s| s.dab_flow.is_some())
+                .position(|s| s.building_flow().is_some())
                 .expect("Flow stroke");
             self.update(&strokes[..first]);
             self.done = strokes[..first].to_vec();
@@ -986,7 +1012,7 @@ impl Raster {
         if n > 0
             && n > strokes
                 .iter()
-                .position(|s| s.dab_flow.is_some())
+                .position(|s| s.building_flow().is_some())
                 .unwrap_or(n)
         {
             let from = self.done[n - 1].points.len();
@@ -998,7 +1024,7 @@ impl Raster {
             self.cover.fill(0);
             self.carry = 0.0;
             self.spent = 0;
-            self.flow_cover = match (stroke.dab_flow, stroke.op) {
+            self.flow_cover = match (stroke.building_flow(), stroke.op) {
                 (Some(flow), Op::Add | Op::Subtract) => Some(StrokeCoverage {
                     most: self.most,
                     ..StrokeCoverage::new(
@@ -1328,8 +1354,8 @@ mod tests {
     fn flow_brush_maps_additive_coverage_over_existing_masks() {
         let aspect = 0.05;
         let at = [0.5, 0.025];
-        let mut stroke = dab(at, 0.02, 0.0, 0.3, Op::Add);
-        stroke.dab_flow = Some(1.0);
+        let mut stroke = dab(at, 0.02, 0.0, 0.6, Op::Add);
+        stroke.dab_flow = Some(0.5);
         let mut r = Raster::of(std::slice::from_ref(&stroke), aspect);
         assert!((r.flow_at(at[0], at[1], 0.2).unwrap() - 0.5).abs() < 1e-5);
         assert_eq!(r.flow_at(at[0], at[1], 0.9), Some(1.0));
@@ -1392,8 +1418,8 @@ mod tests {
         let aspect = 0.05;
         let at = [0.5, 0.025];
         let legacy = dab(at, 0.02, 0.0, 0.5, Op::Add);
-        let mut flow = dab(at, 0.02, 0.0, 0.3, Op::Add);
-        flow.dab_flow = Some(1.0);
+        let mut flow = dab(at, 0.02, 0.0, 0.6, Op::Add);
+        flow.dab_flow = Some(0.5);
         let lift = dab(at, 0.02, 0.0, 0.5, Op::Lift);
         let erase = dab(at, 0.02, 0.0, 1.0, Op::Erase);
         let strokes = vec![legacy, flow.clone(), lift, flow.clone()];
@@ -1414,11 +1440,45 @@ mod tests {
         let legacy: Stroke = serde_json::from_str(r#"{"flow":0.3}"#).unwrap();
         assert_eq!(legacy.dab_flow, None);
         let mut flow = legacy.clone();
-        flow.dab_flow = Some(1.0);
+        flow.dab_flow = Some(0.5);
         let round_trip: Stroke =
             serde_json::from_str(&serde_json::to_string(&flow).unwrap()).unwrap();
         assert_eq!(round_trip, flow);
         assert_ne!(round_trip, legacy);
+    }
+
+    /// A Flow of 100% is no Flow: not written, read as none, and
+    /// painted to the bit as a stroke without one.
+    #[test]
+    fn a_full_flow_is_a_stroke_without_one() {
+        let points = vec![[0.1, 0.2], [0.6, 0.35], [0.3, 0.4]];
+        for op in [Op::Add, Op::Subtract] {
+            let plain = Stroke {
+                points: points.clone(),
+                ..Stroke::new(op, 0.05, 0.5, 0.7)
+            };
+            let full = Stroke {
+                dab_flow: Some(1.0),
+                ..plain.clone()
+            };
+            let under = Stroke::new(Op::Add, 0.2, 0.3, 0.8);
+            let under = Stroke {
+                points: vec![[0.4, 0.3]],
+                ..under
+            };
+            let of = |s: &Stroke| Raster::of(&[under.clone(), s.clone()], 0.75);
+            let (a, b) = (of(&plain), of(&full));
+            assert_eq!((a.data(), a.cut()), (b.data(), b.cut()), "{op:?}");
+            assert!(b.flow_lines().is_none());
+            let json = serde_json::to_string(&full).unwrap();
+            assert_eq!(json, serde_json::to_string(&plain).unwrap());
+        }
+        let read = |json: &str| serde_json::from_str::<Stroke>(json).unwrap().dab_flow;
+        assert_eq!(read(r#"{"dab_flow":1.0}"#), None);
+        assert_eq!(read(r#"{"dab_flow":null}"#), None);
+        assert_eq!(read(r#"{"dab_flow":7.0}"#), None);
+        assert_eq!(read(r#"{"dab_flow":0.0}"#), Some(0.01));
+        assert_eq!(read(r#"{"dab_flow":0.3}"#), Some(0.3));
     }
 
     /// A 16-bit raster reads its ends exactly, between texels as the
