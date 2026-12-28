@@ -1,4 +1,4 @@
-# Light's Auto under a film
+# §1093. Light's Auto under a film (2026-12-27)
 
 **What was wrong.** With Film on, Light's Auto did nothing and said so
 only in the log (issue 1081). What the window draws then is the film's

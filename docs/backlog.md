@@ -481,9 +481,6 @@ Requests nobody has agreed to yet. A line here is not a promise.
       channel; kin to the luminance curve (discussion 1062)
 - [ ] While the curve's dropper is over the picture, a mark on the curve
       shows where that tone sits, before the click (discussion 1062)
-- [ ] Light's Auto does nothing while Film is on, and says so only in
-      the log: read the picture before the film, and aim its tone
-      sliders by where they act (issue 1081)
 
 ### Library, sidecars, culling, and search
 
@@ -912,9 +909,6 @@ Requests nobody has agreed to yet. A line here is not a promise.
       user manager runs, and plainly where none does, so an
       out-of-memory kill ends greycard and not the desktop's shell
       (issue 450)
-- [ ] The file chooser's starting folder left out when it is a
-      Flatpak document path the host cannot see (issue 287; a PR was
-      offered)
 - [ ] Horizontal stripes for a picture on Intel Iris Xe under DX12
       with a 2021 driver; waits on the reporter's log (issue 628)
 - [ ] Windows on ARM: start on DX12 on a Qualcomm Adreno, whose Vulkan

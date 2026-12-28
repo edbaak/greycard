@@ -3222,6 +3222,30 @@ msgstr "画笔"
 
 #: crates/greycard-slint/ui/panel/mask.slint
 #, fuzzy
+#| msgid "Exposure"
+msgid "Exposure (-)"
+msgstr "曝光度"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Exposure"
+msgid "Exposure (+)"
+msgstr "曝光度"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Highlights"
+msgid "Highlights (-)"
+msgstr "高光"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Highlights"
+msgid "Highlights (+)"
+msgstr "高光"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
 #| msgid "Midtones"
 msgid "Midtones (-)"
 msgstr "中间调"
@@ -3231,6 +3255,42 @@ msgstr "中间调"
 #| msgid "Midtones"
 msgid "Midtones (+)"
 msgstr "中间调"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Shadows"
+msgid "Shadows (-)"
+msgstr "阴影"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Shadows"
+msgid "Shadows (+)"
+msgstr "阴影"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Saturation"
+msgid "Saturation (-)"
+msgstr "饱和度"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Saturation"
+msgid "Saturation (+)"
+msgstr "饱和度"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Clarity"
+msgid "Clarity (-)"
+msgstr "清晰度"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Clarity"
+msgid "Clarity (+)"
+msgstr "清晰度"
 
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "MASK"

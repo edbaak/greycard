@@ -35,6 +35,7 @@ design note behind it.
 - Fill frame, a new mask shape, covers the whole picture in one press. Thanks to @jakepfaffenroth (PR 950, [§1074](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1074-a-fill-frame-shape.md))!
 - Stepping to a frame that uses AI Denoise is quicker: the next frame's denoise runs ahead while the card is idle ([§1076](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1076-the-next-frame-is-denoised-ahead.md)).
 - A raw with no blown highlights no longer has its whole frame copied while its highlights are rebuilt. Thanks to @BliksemNr1 (PR 1053)!
+- Quick Brushes now cover Exposure, Highlights, Midtones, Shadows, Saturation, and Clarity, with a decrease and an increase for each. Thanks to @edbaak (PR 678)!
 - Choose a Quick Brush to paint a named local adjustment, and return to its settings on each picture. Thanks to @edbaak (PR 677, [§1079](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1079-quick-brushes.md))!
 - On Linux, Remove's Best and Fast fills run several times quicker on an AMD graphics card without Resizable BAR ([§1080](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1080-the-models-weights-off-system-memory.md)).
 - Dragging Sharpen, Clarity, or Texture keeps the window moving on slower graphics cards ([§1081](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1081-short-pieces-while-a-detail-slider-is-held.md)).
@@ -80,6 +81,7 @@ design note behind it.
 - The log file can now be read only by its own user.
 - A fill refused for lack of memory, a fill cut short, and a damaged or oversized Lightroom catalog now each say so plainly.
 - Long hover texts now wrap onto two or three lines instead of being cut off at the window's edge.
+- In the Flatpak, the file chooser no longer shows a missing-folder error when the open folder came through the portal. Thanks to @ToSMaverick (PR 1099)!
 
 ### Develop
 
@@ -119,6 +121,7 @@ design note behind it.
 - A camera profile named by the camera's EXIF model, such as Panasonic DC-G9M2, is no longer flagged as another camera's.
 - Four lines corrects the perspective whichever order you draw them in, such as round a window's frame (issue 630, [§1088](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1088-four-lines-in-any-order.md)).
 - A Heal over a sky or a plain wall now follows its gradient, with no visible step at the sides (issue 1091, [§1089](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1089-heal-over-a-gradient.md)).
+- **Auto** in Light now works with Film on: it reads the picture before the film and sets the sliders for the print. Thanks to @Bokehlicious (PR 1097, [§1093](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1093-auto-under-a-film.md))!
 
 ### Library
 

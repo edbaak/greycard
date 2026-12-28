@@ -3271,6 +3271,32 @@ msgstr "Penseel"
 
 #: crates/greycard-slint/ui/panel/mask.slint
 #, fuzzy
+#| msgid "Exposure"
+msgid "Exposure (-)"
+msgstr "Belichting"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Exposure"
+msgid "Exposure (+)"
+msgstr "Belichting"
+
+# I don’t like ‘Hooglichten’ a better term IMO would be ‘Hoge tonen” (High Tones), but am not 100% what is the standard language used by dutch photographers. So leaving as-is for now. There are plenty of places in the po. where this is used.
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Highlights"
+msgid "Highlights (-)"
+msgstr "Hooglichten"
+
+# I don’t like ‘Hooglichten’ a better term IMO would be ‘Hoge tonen” (High Tones), but am not 100% what is the standard language used by dutch photographers. So leaving as-is for now. There are plenty of places in the po. where this is used.
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Highlights"
+msgid "Highlights (+)"
+msgstr "Hooglichten"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
 #| msgid "Midtones"
 msgid "Midtones (-)"
 msgstr "Middentonen"
@@ -3280,6 +3306,42 @@ msgstr "Middentonen"
 #| msgid "Midtones"
 msgid "Midtones (+)"
 msgstr "Middentonen"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Shadows"
+msgid "Shadows (-)"
+msgstr "Schaduwen"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Shadows"
+msgid "Shadows (+)"
+msgstr "Schaduwen"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Saturation"
+msgid "Saturation (-)"
+msgstr "Verzadiging"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Saturation"
+msgid "Saturation (+)"
+msgstr "Verzadiging"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Clarity"
+msgid "Clarity (-)"
+msgstr "Helderheid"
+
+#: crates/greycard-slint/ui/panel/mask.slint
+#, fuzzy
+#| msgid "Clarity"
+msgid "Clarity (+)"
+msgstr "Helderheid"
 
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "MASK"

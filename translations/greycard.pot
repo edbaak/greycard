@@ -3020,11 +3020,51 @@ msgid "Quick Brush"
 msgstr ""
 
 #: crates/greycard-slint/ui/panel/mask.slint
+msgid "Exposure (-)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Exposure (+)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Highlights (-)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Highlights (+)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
 msgid "Midtones (-)"
 msgstr ""
 
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "Midtones (+)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Shadows (-)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Shadows (+)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Saturation (-)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Saturation (+)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Clarity (-)"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/mask.slint
+msgid "Clarity (+)"
 msgstr ""
 
 #: crates/greycard-slint/ui/panel/mask.slint
