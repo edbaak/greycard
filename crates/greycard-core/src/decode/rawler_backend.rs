@@ -2419,6 +2419,12 @@ pub(crate) fn shot_of(metadata: &RawMetadata) -> Shot {
             .or_else(|| metadata.lens.as_ref().map(|l| l.lens_make.clone())),
         lens_model: text(&exif.lens_model)
             .or_else(|| metadata.lens.as_ref().map(|l| l.lens_name.clone())),
+        decoder_lens_model: metadata
+            .lens
+            .as_ref()
+            .map(|l| l.lens_model.trim())
+            .filter(|name| !name.is_empty() && Some(*name) != exif.lens_model.as_deref())
+            .map(str::to_string),
         focal_length: exif.focal_length.as_ref().and_then(rational),
         f_number: exif.fnumber.as_ref().and_then(rational),
         focus_distance: exif.subject_distance.as_ref().and_then(rational),
@@ -2462,19 +2468,60 @@ fn exposure_lift_of(source: &RawSource) -> Option<f32> {
     }
 }
 
-/// The decoder's metadata for `source`, with the lens a Pentax DNG
-/// names only in its maker note ([`with_maker_note_lens`]), and a
-/// Panasonic's or an Olympus's ([`with_maker_note_lens_name`]).
+/// The decoder's metadata for `source`, with a Sony ARW's EXIF lens name
+/// restored ([`with_sony_exif_lens_model`]), the lens a Pentax DNG names only
+/// in its maker note ([`with_maker_note_lens`]), and a Panasonic's or an
+/// Olympus's ([`with_maker_note_lens_name`]).
 fn metadata_of(
     decoder: &dyn ::rawler::decoders::Decoder,
     source: &RawSource,
     params: &RawDecodeParams,
 ) -> ::rawler::Result<RawMetadata> {
     let mut metadata = decoder.raw_metadata(source, params)?;
+    with_sony_exif_lens_model(decoder, source, params, &mut metadata);
     with_maker_note_lens(decoder, source, &mut metadata);
     with_maker_note_lens_name(&mut metadata, source.buf());
     with_maker_note_zone(&mut metadata, source.buf());
     Ok(metadata)
+}
+
+/// The lens a Sony ARW names in its EXIF `LensModel`, restored after
+/// rawler resolves its maker-note lens ID. Rawler replaces the tag with
+/// its own database's spelling, which may omit the mount and model code
+/// that lensfun uses (Sony's "E 18-300mm F3.5-6.3 B061" becomes
+/// "18-300mm F3.5-6.3 Di III-A VC VXD"). The resolved description stays
+/// in `metadata.lens`; the camera's standard tag stays the name greycard
+/// shows and exports, and the one a lens profile is looked for by when
+/// rawler's ([`Shot::decoder_lens_model`]) finds none. An ARW without the tag, or with one of no letter or
+/// digit (the "----" of a lens the body does not know), keeps rawler's
+/// resolved name.
+fn with_sony_exif_lens_model(
+    decoder: &dyn ::rawler::decoders::Decoder,
+    source: &RawSource,
+    params: &RawDecodeParams,
+    metadata: &mut RawMetadata,
+) {
+    use ::rawler::decoders::{FormatHint, WellKnownIFD};
+    use ::rawler::tags::ExifTag;
+
+    if decoder.format_hint() != FormatHint::ARW {
+        return;
+    }
+
+    let Ok(Some(ifd)) = decoder.ifd(source, params, WellKnownIFD::Exif) else {
+        return;
+    };
+
+    let Some(model) = ifd
+        .get_entry(ExifTag::LensModel)
+        .and_then(|entry| entry.value.as_string())
+        .map(|model| model.trim().to_string())
+        .filter(|model| model.chars().any(char::is_alphanumeric))
+    else {
+        return;
+    };
+
+    metadata.exif.lens_model = Some(model);
 }
 
 /// The lens of a Panasonic, Olympus, or OM System raw that names it
@@ -4884,6 +4931,121 @@ mod tests {
         let source = RawSource::new_from_slice(&bytes);
         let decoder = ::rawler::get_decoder(&source).unwrap();
         metadata_of(decoder.as_ref(), &source, &RawDecodeParams::default()).unwrap()
+    }
+
+    /// An ARW's metadata, its EXIF naming `lens` when given and its
+    /// maker note naming rawler's Tamron 18-300mm by id.
+    fn sony_arw_metadata(lens: Option<&str>) -> RawMetadata {
+        use ::rawler::formats::tiff::{DirectoryWriter, TiffWriter};
+        use ::rawler::tags::{ExifTag, TiffCommonTag};
+
+        // One undefined tag 0x940c of eleven bytes at offset 18, with
+        // lens id 49468 enciphered at its offset 9.
+        let mut note = 1u16.to_le_bytes().to_vec();
+        note.extend(0x940cu16.to_le_bytes());
+        note.extend(7u16.to_le_bytes());
+        note.extend(11u32.to_le_bytes());
+        note.extend(18u32.to_le_bytes());
+        note.extend(0u32.to_le_bytes());
+        note.extend([0, 0, 0, 0, 0, 0, 0, 0, 0, 0x75, 0xb2]);
+
+        let mut file = std::io::Cursor::new(Vec::new());
+        let mut tiff = TiffWriter::new(&mut file).unwrap();
+        let mut exif = DirectoryWriter::default();
+        if let Some(lens) = lens {
+            exif.add_tag(ExifTag::LensModel, lens);
+        }
+        exif.add_tag_undefined(ExifTag::MakerNotes, note);
+        let exif_at = exif.build(&mut tiff).unwrap();
+        let mut root = DirectoryWriter::default();
+        root.add_tag(ExifTag::Make, "SONY");
+        root.add_tag(ExifTag::Model, "ILCE-7M4");
+        root.add_tag(TiffCommonTag::ExifIFDPointer, exif_at);
+        tiff.build(root).unwrap();
+
+        // This note's values are addressed from the file's start.
+        let data_at = file
+            .get_ref()
+            .windows(2)
+            .position(|w| w == [0x75, 0xb2])
+            .map(|at| at - 9)
+            .unwrap() as u32;
+        let entry_at = file
+            .get_ref()
+            .windows(8)
+            .position(|w| w == [0x0c, 0x94, 7, 0, 11, 0, 0, 0])
+            .unwrap();
+        file.get_mut()[entry_at + 8..entry_at + 12].copy_from_slice(&data_at.to_le_bytes());
+
+        let source = RawSource::new_from_slice(file.get_ref());
+        let decoder = ::rawler::get_decoder(&source).unwrap();
+        let makernote = decoder
+            .ifd(
+                &source,
+                &RawDecodeParams::default(),
+                ::rawler::decoders::WellKnownIFD::Makernote,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            makernote.get_entry(0x940c).unwrap().value,
+            ::rawler::formats::tiff::Value::Undefined(vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0x75, 0xb2])
+        );
+        let rawler = decoder
+            .raw_metadata(&source, &RawDecodeParams::default())
+            .unwrap();
+        assert_eq!(
+            rawler.exif.lens_model.as_deref(),
+            Some("18-300mm F3.5-6.3 Di III-A VC VXD"),
+            "{rawler:?}"
+        );
+        metadata_of(decoder.as_ref(), &source, &RawDecodeParams::default()).unwrap()
+    }
+
+    /// A Sony's standard EXIF name stands beside rawler's resolved lens;
+    /// without it, rawler's name is the fallback.
+    #[test]
+    fn a_sonys_exif_lens_model_wins_over_the_resolved_lens_name() {
+        let named = sony_arw_metadata(Some("E 18-300mm F3.5-6.3 B061"));
+        assert_eq!(
+            named.exif.lens_model.as_deref(),
+            Some("E 18-300mm F3.5-6.3 B061")
+        );
+        assert_eq!(
+            named.lens.as_ref().map(|l| l.lens_name.as_str()),
+            Some("Tamron 18-300mm F3.5-6.3 Di III-A VC VXD")
+        );
+        assert_eq!(
+            shot_of(&named).lens_model.as_deref(),
+            Some("E 18-300mm F3.5-6.3 B061")
+        );
+        // rawler's name goes along, for finding the profile.
+        assert_eq!(
+            shot_of(&named).decoder_lens_model.as_deref(),
+            Some("18-300mm F3.5-6.3 Di III-A VC VXD")
+        );
+
+        let unnamed = sony_arw_metadata(None);
+        assert_eq!(
+            unnamed.exif.lens_model.as_deref(),
+            Some("18-300mm F3.5-6.3 Di III-A VC VXD")
+        );
+        assert_eq!(shot_of(&unnamed).decoder_lens_model, None, "the same name");
+    }
+
+    /// A Sony's EXIF name with no letter or digit names no lens, so
+    /// rawler's stands.
+    #[test]
+    fn a_sonys_lens_model_of_dashes_or_spaces_is_no_name() {
+        for blank in ["----", "   ", "- - -"] {
+            let shot = shot_of(&sony_arw_metadata(Some(blank)));
+            assert_eq!(
+                shot.lens_model.as_deref(),
+                Some("18-300mm F3.5-6.3 Di III-A VC VXD"),
+                "{blank:?}"
+            );
+            assert_eq!(shot.decoder_lens_model, None, "{blank:?}");
+        }
     }
 
     /// A Nikon's metadata as rawler gives it, with the zones `standard`

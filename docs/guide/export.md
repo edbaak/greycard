@@ -557,7 +557,7 @@ where they go.
 | `--no-sidecars` | Reads and writes no `.gcd`: each frame exports as an unedited one, a raw from the [default preset](settings.md#preset) if there is one, and nothing is recorded. |
 | `--sidecar-folder` | Writes the `.gcd` into the hidden `.greycard` folder for this run. |
 | `--xmp-sidecars` | Also writes an XMP beside the raw for this run. |
-| `--author NAME`, `--copyright TEXT` | The author and copyright notice written into each file for this run, over the settings' and the camera's. `--author ""` leaves the camera's for this run. |
+| `--author NAME`, `--copyright TEXT` | The author and copyright notice written into each file for this run, over the frame's own, the settings', and the camera's. `--author ""` leaves the camera's for this run. |
 
 **Author and copyright.** Every export can name you and carry your
 notice: EXIF Artist and Copyright, and in the XMP `dc:creator` and
@@ -567,6 +567,10 @@ window's exports and the command line's alike, in **Settings**,
 menu closes, and written into the next export. Or for one run with
 the two flags. Separate several authors with `;`. Yours replace what
 the camera wrote; with neither set, the camera's stay as they were.
+A creator or a copyright that another program, such as Lightroom, wrote
+into the frame's `.xmp` goes over yours in Settings for that frame, and
+the two flags go over both. The copyright status, the usage terms and their web page,
+and the creator's e-mail and website from there go into the XMP too.
 Under **Metadata: None** nothing is written, yours included, even
 with the flags; the run says so.
 

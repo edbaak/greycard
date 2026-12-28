@@ -191,6 +191,90 @@ impl Label {
     }
 }
 
+/// Whether a frame is under copyright, as `xmpRights:Marked` has it:
+/// absent, `True`, or `False`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyrightStatus {
+    #[default]
+    Unknown,
+    Copyrighted,
+    PublicDomain,
+}
+
+impl CopyrightStatus {
+    pub const ALL: [CopyrightStatus; 3] = [
+        CopyrightStatus::Unknown,
+        CopyrightStatus::Copyrighted,
+        CopyrightStatus::PublicDomain,
+    ];
+
+    /// What `xmpRights:Marked` says for it; none for unknown.
+    pub fn marked(self) -> Option<bool> {
+        match self {
+            CopyrightStatus::Unknown => None,
+            CopyrightStatus::Copyrighted => Some(true),
+            CopyrightStatus::PublicDomain => Some(false),
+        }
+    }
+
+    /// The status `xmpRights:Marked` says.
+    pub fn of_marked(marked: bool) -> CopyrightStatus {
+        if marked {
+            CopyrightStatus::Copyrighted
+        } else {
+            CopyrightStatus::PublicDomain
+        }
+    }
+}
+
+/// Who made a frame, on what terms it may be used, and how to reach
+/// them: IPTC's creator and rights, each empty when unsaid. One
+/// statement, so one field of a join ([`Field::Credit`]).
+///
+/// From Alan Chen's metadata presets (#254), with the usage terms added.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Credit {
+    /// The creators in order, `dc:creator`'s sequence, each one once.
+    #[serde(deserialize_with = "keywords", skip_serializing_if = "Vec::is_empty")]
+    pub creator: Vec<String>,
+    /// The copyright notice, `dc:rights`.
+    #[serde(deserialize_with = "text", skip_serializing_if = "String::is_empty")]
+    pub copyright: String,
+    #[serde(deserialize_with = "loose", skip_serializing_if = "is_unknown")]
+    pub status: CopyrightStatus,
+    /// What the frame may be used for, `xmpRights:UsageTerms`.
+    #[serde(deserialize_with = "text", skip_serializing_if = "String::is_empty")]
+    pub usage_terms: String,
+    /// Where the terms are on the web, `xmpRights:WebStatement`.
+    #[serde(deserialize_with = "text", skip_serializing_if = "String::is_empty")]
+    pub rights_url: String,
+    /// The creator's e-mail and website, `CiEmailWork` and `CiUrlWork`
+    /// in `Iptc4xmpCore:CreatorContactInfo`.
+    #[serde(deserialize_with = "text", skip_serializing_if = "String::is_empty")]
+    pub email: String,
+    #[serde(deserialize_with = "text", skip_serializing_if = "String::is_empty")]
+    pub website: String,
+}
+
+fn is_unknown(status: &CopyrightStatus) -> bool {
+    *status == CopyrightStatus::Unknown
+}
+
+impl Credit {
+    /// Nothing said of who made it or of its rights.
+    pub fn is_empty(&self) -> bool {
+        *self == Credit::default()
+    }
+
+    /// Set the creators, as a file's are read: trimmed, the empty ones
+    /// dropped, each once.
+    pub fn set_creator(&mut self, names: Vec<String>) {
+        self.creator = normalize(names);
+    }
+}
+
 /// A frame's meta, beside its edit.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -240,6 +324,11 @@ pub struct Meta {
     /// raises the write floor ([`crate::levels`]).
     #[serde(deserialize_with = "loose", skip_serializing_if = "Option::is_none")]
     pub position: Option<Place>,
+    /// Who made the frame and its rights. Left out when nothing is said;
+    /// a build before it drops it on a write, so it raises the write
+    /// floor ([`crate::levels`]).
+    #[serde(deserialize_with = "loose", skip_serializing_if = "Credit::is_empty")]
+    pub credit: Credit,
 }
 
 /// What a frame's position says when one is said here.
@@ -762,7 +851,8 @@ impl Meta {
             state,
             country,
             time_shift,
-            position;
+            position,
+            credit;
             keywords
         );
         let (keywords, words) = merged_words(&self.keywords, &base.keywords, &theirs.keywords);
@@ -943,6 +1033,8 @@ pub struct Times {
     pub time_shift: Set,
     #[serde(deserialize_with = "loose", skip_serializing_if = "Set::is_unset")]
     pub position: Set,
+    #[serde(deserialize_with = "loose", skip_serializing_if = "Set::is_unset")]
+    pub credit: Set,
 }
 
 /// The fields of the facts, in one place, so that stamping, pinning
@@ -968,10 +1060,14 @@ pub enum Field {
     /// Where the frame was taken on the globe: joined as any other
     /// field, and moved to another frame only by Paste position.
     Position,
+    /// Who made the frame and its rights, the whole [`Credit`] as one
+    /// choice: a notice from one copy beside the terms of another would
+    /// be a statement nobody made.
+    Credit,
 }
 
 impl Field {
-    pub const ALL: [Field; 13] = [
+    pub const ALL: [Field; 14] = [
         Field::Rating,
         Field::Flag,
         Field::Label,
@@ -985,6 +1081,7 @@ impl Field {
         Field::Turn,
         Field::TimeShift,
         Field::Position,
+        Field::Credit,
     ];
 
     /// Whether `a` and `b` say the same for this field.
@@ -1003,6 +1100,7 @@ impl Field {
             Field::Turn => a.turn == b.turn,
             Field::TimeShift => a.meta.time_shift == b.meta.time_shift,
             Field::Position => a.meta.position == b.meta.position,
+            Field::Credit => a.meta.credit == b.meta.credit,
         }
     }
 
@@ -1027,6 +1125,7 @@ impl Field {
             Field::Turn => into.turn = from.turn,
             Field::TimeShift => into.meta.time_shift = from.meta.time_shift,
             Field::Position => into.meta.position = from.meta.position,
+            Field::Credit => into.meta.credit = from.meta.credit.clone(),
         }
     }
 
@@ -1051,6 +1150,7 @@ impl Field {
             Field::Turn => serde_json::to_string(&(facts.turn % 4)),
             Field::TimeShift => serde_json::to_string(&facts.meta.time_shift),
             Field::Position => serde_json::to_string(&facts.meta.position),
+            Field::Credit => serde_json::to_string(&facts.meta.credit),
         }
         .expect("a value serializes");
         blake3::hash(json.as_bytes()).to_hex()[..8].to_string()
@@ -1071,6 +1171,7 @@ impl Field {
             Field::Turn => &times.turn,
             Field::TimeShift => &times.time_shift,
             Field::Position => &times.position,
+            Field::Credit => &times.credit,
         }
     }
 
@@ -1089,6 +1190,7 @@ impl Field {
             Field::Turn => &mut times.turn,
             Field::TimeShift => &mut times.time_shift,
             Field::Position => &mut times.position,
+            Field::Credit => &mut times.credit,
         }
     }
 }
@@ -2461,6 +2563,86 @@ mod tests {
         assert!(!caption.is_key());
         assert_eq!(Text::at(Text::Country.index()), Some(Text::Country));
         assert!(Text::State.is_place() && !Text::Caption.is_place());
+    }
+
+    /// The credit is read loosely, a part at a time, kept in order, and
+    /// left out of the file, whole and part by part, when unsaid.
+    #[test]
+    fn the_credit_is_kept_and_left_out_when_empty() {
+        let read = |json: &str| serde_json::from_str::<Meta>(json).unwrap();
+        let m = read(
+            r#"{"rating": 2, "credit": {"creator": [" B ", "A", "", "b"],
+                "copyright": " © A ", "status": "public_domain", "usage_terms": 7,
+                "email": "a@example.com", "later": true}}"#,
+        );
+        assert_eq!(m.rating, 2);
+        assert_eq!(m.credit.creator, ["B", "A"]);
+        assert_eq!(m.credit.copyright, "© A");
+        assert_eq!(m.credit.status, CopyrightStatus::PublicDomain);
+        assert_eq!(m.credit.usage_terms, "");
+        assert_eq!(m.credit.email, "a@example.com");
+        let json = serde_json::to_string(&m).unwrap();
+        assert_eq!(read(&json), m);
+        assert!(
+            !json.contains("website") && !json.contains("usage"),
+            "{json}"
+        );
+        let none = serde_json::to_string(&Meta::default()).unwrap();
+        assert!(!none.contains("credit"), "{none}");
+        for broken in [
+            r#"{"rating": 3, "credit": 5}"#,
+            r#"{"rating": 3, "credit": {"status": "x"}}"#,
+        ] {
+            let m = read(broken);
+            assert_eq!(m.rating, 3);
+            assert!(m.credit.is_empty());
+        }
+    }
+
+    /// A city set on one copy and a copyright on the other both survive a
+    /// join; two credits are one choice, the later, never a mix.
+    #[test]
+    fn two_copies_join_the_credit_whole_and_apart_from_the_location() {
+        let facts = |f: &dyn Fn(&mut Meta)| {
+            let mut facts = Facts::default();
+            f(&mut facts.meta);
+            facts
+        };
+        let joined = |a: &Facts, b: &Facts| {
+            let (mut ta, mut tb) = (Times::default(), Times::default());
+            ta.stamp(&Facts::default(), a, 10, "aa");
+            tb.stamp(&Facts::default(), b, 20, "bb");
+            let side = |facts, times| Side {
+                facts,
+                times,
+                knows: &[],
+            };
+            join(side(a, &ta), side(b, &tb)).0.meta
+        };
+        let city = facts(&|m| m.city = "Bergen".into());
+        let ours = facts(&|m| m.credit.copyright = "© A".into());
+        let both = joined(&city, &ours);
+        assert_eq!((&*both.city, &*both.credit.copyright), ("Bergen", "© A"));
+        let theirs = facts(&|m| m.credit.email = "b@example.com".into());
+        assert_eq!(joined(&ours, &theirs).credit, theirs.meta.credit);
+        assert_eq!(joined(&theirs, &ours).credit, ours.meta.credit);
+    }
+
+    /// Another program's credit is taken where ours is as it was, and
+    /// ours stands, and is said, where both changed.
+    #[test]
+    fn a_credit_another_program_changed_is_rebased_as_one_field() {
+        let of = |text: &str| Meta {
+            credit: Credit {
+                copyright: text.into(),
+                ..Credit::default()
+            },
+            ..Meta::default()
+        };
+        let (out, both) = of("a").rebased(&of("a"), &of("b"));
+        assert_eq!((out, both.both.len()), (of("b"), 0));
+        let (out, both) = of("c").rebased(&of("a"), &of("b"));
+        assert_eq!((out, both.both), (of("c"), vec!["credit"]));
     }
 
     /// Two copies of a frame join each of the location's four as a

@@ -69,8 +69,9 @@ pub struct Request {
     pub sidecar_folder: bool,
     /// Write the `.xmp` with each sidecar, over the settings' choice.
     pub xmp_sidecars: bool,
-    /// The author each file names, over the settings' (and so over the
-    /// camera's); blank for none this run, the camera's standing.
+    /// The author each file names, over the frame's own and the settings'
+    /// (and so over the camera's); blank for none this run, the camera's
+    /// standing.
     pub author: Option<String>,
     /// The copyright each file carries, as `author`.
     pub copyright: Option<String>,
@@ -95,6 +96,18 @@ impl Request {
                 None => kept.copyright,
             },
             ..export::Rights::default()
+        }
+    }
+
+    /// What a frame's meta says for its exports ([`export::said_of`]),
+    /// but an author or a copyright the run gives a flag for, blank or
+    /// not: typed for the run, it wins over the frame's own.
+    fn said_of(&self, meta: &greycard_edit::Meta) -> export::Rights {
+        let said = export::said_of(meta);
+        export::Rights {
+            author: said.author.filter(|_| self.author.is_none()),
+            copyright: said.copyright.filter(|_| self.copyright.is_none()),
+            ..said
         }
     }
 }
@@ -556,7 +569,7 @@ pub fn plan(
             version: frame_version,
             turn: sidecar.turn,
             time_shift: sidecar.meta.time_shift,
-            said: Box::new(export::said_of(&sidecar.meta)),
+            said: Box::new(req.said_of(&sidecar.meta)),
             // The position a geotagger put in the XMP, read by the
             // worker as the sidecars are, or not at all.
             read_position: write_sidecars,
@@ -2349,6 +2362,48 @@ mod tests {
             let rights = plan(&flagged, &kept, None, None).unwrap().settings.rights;
             assert_eq!(rights.author.as_deref(), Some("Zoë Ångström"), "{choice}");
         }
+    }
+
+    /// A frame's own creator and copyright go over the settings', and a
+    /// flag typed for the run over them, each on its own; a blank flag
+    /// takes the frame's out too. Its usage terms stand throughout.
+    #[test]
+    fn a_flag_goes_over_the_frames_own_creator_and_copyright() {
+        let scratch = Scratch::new("rights-frame");
+        let files = names(&scratch.0, 1);
+        let mut sidecar = greycard_edit::Sidecar::default();
+        sidecar.meta.credit = greycard_edit::meta::Credit {
+            creator: vec!["Frame".into()],
+            copyright: "© Frame".into(),
+            usage_terms: "No resale".into(),
+            ..Default::default()
+        };
+        sidecar.save(&files[0]).unwrap();
+        let target = scratch.folder("out");
+        let remembered = Shared {
+            author: "Settings".into(),
+            copyright: "© Settings".into(),
+            ..Default::default()
+        };
+        let written = |author: Option<&str>, copyright: Option<&str>| {
+            let req = Request {
+                all: true,
+                author: author.map(Into::into),
+                copyright: copyright.map(Into::into),
+                ..to(&[&scratch.0], &target)
+            };
+            let planned = plan(&req, &remembered, None, None).unwrap();
+            let r = (*planned.frames[0].said)
+                .clone()
+                .over(&planned.settings.rights);
+            assert_eq!(r.usage_terms.as_deref(), Some("No resale"));
+            (r.author, r.copyright)
+        };
+        let of = |a: &str, c: &str| (Some(a.to_string()), Some(c.to_string()));
+        assert_eq!(written(None, None), of("Frame", "© Frame"));
+        assert_eq!(written(Some("Typed"), None), of("Typed", "© Frame"));
+        assert_eq!(written(None, Some("© Typed")), of("Frame", "© Typed"));
+        assert_eq!(written(Some(""), Some(" ")), (None, None));
     }
 
     /// `--also ROWS` into a folder: the frame opened and the rows, in

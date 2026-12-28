@@ -73,9 +73,13 @@ pub const QUICK_BRUSH_LEVEL: u32 = 40;
 /// number, settled at landing.
 pub const HARMONY_LEVEL: u32 = 41;
 
+/// The file level of a frame's creator and rights ([`FILE_LEVELS`]): a
+/// named number, settled at landing.
+pub const CREDIT_LEVEL: u32 = 42;
+
 /// The level of accumulating brush flow: a named number, settled at
 /// landing.
-pub const BRUSH_FLOW_LEVEL: u32 = 42;
+pub const BRUSH_FLOW_LEVEL: u32 = 43;
 
 /// Every level, in order.
 pub const LEVELS: &[Level] = &[
@@ -420,6 +424,14 @@ pub const FILE_LEVELS: &[FileLevel] = &[
         level: START_LEVEL,
         name: "line start",
         holds: |s| s.lines().any(|l| l.recorded && l.start_id.is_some()),
+    },
+    // 2026-12-27: who made the frame and its rights (`Meta::credit`),
+    // and the time they were set at. A build at 41 reads the meta
+    // without them and would drop them on its next save.
+    FileLevel {
+        level: CREDIT_LEVEL,
+        name: "meta credit",
+        holds: |s| !s.meta.credit.is_empty() || !s.meta_at.credit.is_unset(),
     },
 ];
 
@@ -902,6 +914,22 @@ mod tests {
         assert_eq!(file_floor(&s), POSITION_LEVEL);
         assert_eq!(write_floor([&Edit::default()]), VERSION);
         const { assert!(KNOWN >= POSITION_LEVEL, "this build knows the level") };
+    }
+
+    /// A credit holds its file level, and its time alone (one set and
+    /// cleared) too; a frame that says none is written as before.
+    #[test]
+    fn a_credit_holds_its_file_level() {
+        let mut s = Sidecar::default();
+        assert_eq!(file_floor(&s), VERSION);
+        assert!(!s.to_json().contains("credit"));
+        s.meta.credit.copyright = "© A".into();
+        assert_eq!(file_floor(&s), CREDIT_LEVEL);
+        s.meta.credit = crate::meta::Credit::default();
+        assert_eq!(file_floor(&s), VERSION);
+        s.meta_at.credit.at = 5;
+        assert_eq!(file_floor(&s), CREDIT_LEVEL);
+        const { assert!(KNOWN >= CREDIT_LEVEL, "this build knows the level") };
     }
 
     /// An edit whose crop may pass the picture's edge holds level 18,

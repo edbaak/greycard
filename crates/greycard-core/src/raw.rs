@@ -949,9 +949,13 @@ pub struct Shot {
     /// reads the frame's tidied ones ([`RawFrame::make`]).
     pub camera: Option<CameraTags>,
     pub lens_make: Option<String>,
-    /// The lens's name as the camera wrote it (`LensModel`), or as the
-    /// decoder's own lens table names it when the tag is missing.
+    /// The lens name greycard displays and matches against lensfun, from
+    /// EXIF `LensModel` or the decoder's lens database.
     pub lens_model: Option<String>,
+    /// The decoder's lens database's name for the lens, where it is
+    /// another than `lens_model`: only for finding a lens profile,
+    /// tried before `lens_model`, never shown or exported.
+    pub decoder_lens_model: Option<String>,
     /// Focal length, millimeters.
     pub focal_length: Option<f32>,
     /// The aperture, as an f-number.
@@ -1450,6 +1454,7 @@ mod tests {
             camera: None,
             lens_model: Some("RF50mm F1.2 L USM".into()),
             lens_make: Some("Canon".into()),
+            decoder_lens_model: None,
             focal_length: Some(50.0),
             f_number: Some(1.2),
             exposure_time: Some(1.0 / 250.0),

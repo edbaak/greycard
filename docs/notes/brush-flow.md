@@ -50,7 +50,7 @@ below that.
 The old stroke field `flow` is Opacity. A new `dab_flow` distinguishes
 Flow strokes from earlier opacity-only strokes, which must replay as
 before. A sidecar with a Flow stroke or a changed Quick Brush Flow
-holds write floor 42, so an older build cannot overwrite it.
+holds write floor 43, so an older build cannot overwrite it.
 
 Additive, capped paint is not the affine paint-and-cut map used for an
 old brush over another shape. A Flow brush keeps the minimum of affine

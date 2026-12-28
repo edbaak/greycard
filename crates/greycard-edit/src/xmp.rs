@@ -45,6 +45,13 @@ pub struct Adopted {
     /// once, while the frame's are still what that build read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub paths: bool,
+    /// Whether the packet was taken by a build that reads who made the
+    /// frame and its rights (`dc:creator`, `dc:rights`, and the rest of
+    /// [`crate::meta::Credit`]), as every mark this build makes says. A
+    /// mark without it was taken by an earlier build, which read none:
+    /// they are still to be taken, once, as [`Self::place`]'s are.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub credit: bool,
     /// The packet says how the frame stands, and the camera's own tag could
     /// not be read to take the turn out of it: the frame's quarter turns
     /// then. Its turn is still to be taken, by the first read or save that
@@ -116,12 +123,14 @@ impl PartialEq for Adopted {
             hash: _,
             place,
             paths,
+            credit,
             unturned,
             said: _,
             stood: _,
         } = self;
         self.same_file(other)
-            && (*place, *paths, *unturned) == (other.place, other.paths, other.unturned)
+            && (*place, *paths, *credit, *unturned)
+                == (other.place, other.paths, other.credit, other.unturned)
     }
 }
 
@@ -144,6 +153,7 @@ impl Adopted {
             hash: format!("{hash:016x}"),
             place: true,
             paths: true,
+            credit: true,
             unturned: None,
             said: None,
             stood: None,

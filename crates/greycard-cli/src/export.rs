@@ -76,12 +76,12 @@ pub(crate) struct ExportArgs {
     /// Write an `.xmp` with each sidecar, over the editor's setting
     #[arg(long)]
     xmp_sidecars: bool,
-    /// The author each file names, over the editor's setting and the
-    /// camera's
+    /// The author each file names, over the frame's own, the editor's
+    /// setting, and the camera's
     #[arg(long, value_name = "NAME")]
     author: Option<String>,
-    /// The copyright notice each file carries, over the editor's
-    /// setting and the camera's
+    /// The copyright notice each file carries, over the frame's own, the
+    /// editor's setting, and the camera's
     #[arg(long, value_name = "TEXT")]
     copyright: Option<String>,
     /// Develop on the CPU alone, without the GPU the editor would use:

@@ -4786,6 +4786,7 @@ mod tests {
             hash: "0".into(),
             place: true,
             paths: true,
+            credit: true,
             unturned: None,
             said: None,
             stood: None,

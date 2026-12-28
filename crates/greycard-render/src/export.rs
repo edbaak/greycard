@@ -1684,7 +1684,8 @@ pub struct Origin {
     pub focal_length_35mm: Option<u16>,
 }
 
-/// What a frame's meta says for its exports: its title, its caption,
+/// What a frame's meta says for its exports: its creator, its rights,
+/// and its creator's contact ([`Rights::with_credit`]), its title, its caption,
 /// and its location, as [`Rights::with_frame`] reads them, its
 /// keywords as flat words ([`Rights::with_keywords`], every part of a
 /// path, as Lightroom exports its parents) with their paths beside
@@ -1697,13 +1698,25 @@ pub struct Origin {
 /// flag stays with the catalog. With nothing said of the position here,
 /// the worker reads another tool's from the XMP beside the frame
 /// (`queue::Frame::take_position`).
-/// The author and the copyright are the settings'.
+/// An author and a copyright it does not say are the settings'.
 pub fn said_of(meta: &greycard_edit::Meta) -> Rights {
     let label = match meta.label {
         greycard_edit::meta::Label::None => "",
         l => l.name(),
     };
+    let credit = &meta.credit;
     let said = Rights::default()
+        .with_credit(
+            &credit.creator,
+            &credit.copyright,
+            credit.status.marked(),
+            [
+                &credit.usage_terms,
+                &credit.rights_url,
+                &credit.email,
+                &credit.website,
+            ],
+        )
         .with_frame(
             &meta.title,
             &meta.caption,

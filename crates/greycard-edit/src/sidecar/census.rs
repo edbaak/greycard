@@ -26,7 +26,7 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use super::*;
-use crate::levels::{FILE_LEVELS, KNOWN, POSITION_LEVEL, START_LEVEL};
+use crate::levels::{CREDIT_LEVEL, FILE_LEVELS, KNOWN, POSITION_LEVEL, START_LEVEL};
 use crate::line::{HeadAt, LineOut, Snapshot, SnapshotOut, Step, StepOut};
 use crate::meta::{Flag, Label, Laid, Set, Times};
 use crate::sync::Revision;
@@ -257,6 +257,7 @@ fn census() -> Vec<(&'static str, &'static str)> {
             country,
             time_shift,
             position,
+            credit,
         }
     ));
     all.extend(fields!(
@@ -275,6 +276,7 @@ fn census() -> Vec<(&'static str, &'static str)> {
             turn,
             time_shift,
             position,
+            credit,
         }
     ));
     all.extend(fields!(
@@ -296,6 +298,7 @@ fn census() -> Vec<(&'static str, &'static str)> {
             hash,
             place,
             paths,
+            credit,
             unturned,
         } never {
             said,
@@ -448,6 +451,9 @@ const LATER: &[(&str, &str, Since)] = &[
     // position), and in no other file of ours.
     ("Meta", "position", Since::Level(POSITION_LEVEL)),
     ("Times", "position", Since::Level(POSITION_LEVEL)),
+    // Who made the frame and its rights, and when they were set.
+    ("Meta", "credit", Since::Level(CREDIT_LEVEL)),
+    ("Times", "credit", Since::Level(CREDIT_LEVEL)),
     // 0.14.0: the hand-overs to another app (Edit in).
     ("Line", "handed_over", Since::Dropped(RECORD)),
     ("Step", "handed_over", Since::Dropped(RECORD)),
@@ -485,6 +491,12 @@ const LATER: &[(&str, &str, Since)] = &[
         "Adopted",
         "paths",
         Since::Dropped("the packet's keyword paths are taken once more"),
+    ),
+    // Whether an XMP mark's credit was read, as its location.
+    (
+        "Adopted",
+        "credit",
+        Since::Dropped("the packet's credit is taken once more"),
     ),
     // 0.15.1: a turn in the XMP that could not be taken yet. Dropped, it
     // is not taken, as in every build before.
@@ -563,6 +575,7 @@ fn full() -> Value {
         "turn",
         "time_shift",
         "position",
+        "credit",
     ] {
         meta_at.insert(k.into(), set(100));
     }
@@ -592,10 +605,11 @@ fn full() -> Value {
         "meta": {"rating": 3, "flag": "pick", "label": "red", "keywords": ["k"],
                  "title": "T", "caption": "C", "sublocation": "Bryggen", "city": "Bergen",
                  "state": "Vestland", "country": "Norway", "time_shift": 60,
-                 "position": {"lat": 60.397, "lon": 5.324, "alt": 12.5}},
+                 "position": {"lat": 60.397, "lon": 5.324, "alt": 12.5},
+                 "credit": {"creator": ["A. Photographer"], "copyright": "© A. Photographer"}},
         "meta_at": meta_at,
         "turn": 1,
-        "xmp": {"file": "a.xmp", "len": 3, "hash": "h", "place": true, "paths": true, "unturned": 1},
+        "xmp": {"file": "a.xmp", "len": 3, "hash": "h", "place": true, "paths": true, "credit": true, "unturned": 1},
         "xmp_shared": {"rating": 2, "label": "Red"},
         "turn_owed": 1,
         "lightroom": {"rating": 3, "flag": "pick", "label": "red", "keywords": ["k"],
@@ -633,8 +647,9 @@ fn full_unrecorded() -> Value {
 fn keys_outside_states(v: &Value, out: &mut BTreeSet<String>) {
     const STATES: [&str; 2] = ["current", "edit"];
     const MAPS: [&str; 4] = ["removed", "snapshots_removed", "cleared", "sources"];
-    // A value written as an object of its own: the meta's position.
-    const LEAVES: [&str; 1] = ["position"];
+    // A value written as an object of its own: the meta's position and
+    // its credit.
+    const LEAVES: [&str; 2] = ["position", "credit"];
     let step: BTreeSet<&str> = census()
         .into_iter()
         .filter(|(t, _)| *t == "Step")
