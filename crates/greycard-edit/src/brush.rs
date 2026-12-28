@@ -411,6 +411,68 @@ impl Stroke {
     }
 }
 
+/// Adds one stamp of `texels` to what a stroke has cost, and says so
+/// in the log when that takes it past the most it may.
+fn spend(spent: &mut u64, most: u64, texels: u64) {
+    let was = *spent;
+    *spent += 1 + texels;
+    if was <= most && *spent > most {
+        log::warn!("a brush stroke is painted no further: it has cost {was} texels");
+    }
+}
+
+/// The stamps of the line from `a` to `b` (texels) where it nears a
+/// raster of `size`, for one too long to walk ([`MOST_STEPS`]): the
+/// same stamps, each placed by its number along the line rather than by
+/// adding to the last, and those that reach no texel passed over. Its
+/// ends are held to [`FAR`] here too, for a stroke no file held, and a
+/// line whose ends are not numbers has no stamps. The carry past its
+/// end; none when it has no stamps or `stamp` ends it by false.
+fn far_stamps(
+    a: (f32, f32),
+    b: (f32, f32),
+    size: (usize, usize),
+    radius: f32,
+    carry: f32,
+    spacing: f32,
+    mut stamp: impl FnMut((f32, f32)) -> bool,
+) -> Option<f32> {
+    let far = f64::from(FAR) * size.0 as f64;
+    let wide = |p: (f32, f32)| [p.0, p.1].map(|v| f64::from(v).clamp(-far, far));
+    let (a, b) = (wide(a), wide(b));
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let len = d[0].hypot(d[1]);
+    if len.is_nan() {
+        return None;
+    }
+    // The stretch of it within a radius and a texel of the raster.
+    let reach = f64::from(radius) + 1.0;
+    let (mut from, mut to) = (0.0, len);
+    for (k, side) in [size.0, size.1].into_iter().enumerate() {
+        let step = d[k] / len;
+        let (lo, hi) = (-reach - a[k], side as f64 + reach - a[k]);
+        if step != 0.0 {
+            from = f64::max(from, (lo / step).min(hi / step));
+            to = f64::min(to, (lo / step).max(hi / step));
+        } else if lo > 0.0 || hi < 0.0 {
+            to = -1.0;
+        }
+    }
+    let (carry, spacing) = (f64::from(carry), f64::from(spacing));
+    // The stamps are numbered from the carry; the first past the end is
+    // the next line's.
+    let mut n = ((from - carry) / spacing).ceil().max(0.0) as u64;
+    while carry + n as f64 * spacing <= to {
+        let t = (carry + n as f64 * spacing) / len;
+        if !stamp(((a[0] + d[0] * t) as f32, (a[1] + d[1] * t) as f32)) {
+            return None;
+        }
+        n += 1;
+    }
+    let past = ((len - carry) / spacing).floor().max(-1.0) + 1.0;
+    Some((carry + past * spacing - len) as f32)
+}
+
 /// The unquantized contribution of one continuous Flow stroke.
 #[derive(Clone)]
 struct StrokeCoverage {
@@ -424,6 +486,9 @@ struct StrokeCoverage {
     values: Vec<f32>,
     last: Option<(f32, f32)>,
     carry: f32,
+    /// What the stroke has cost, and the most it may ([`STROKE_WORK`]).
+    spent: u64,
+    most: u64,
 }
 
 impl StrokeCoverage {
@@ -448,6 +513,8 @@ impl StrokeCoverage {
             values: vec![0.0; width * height],
             last: None,
             carry: 0.0,
+            spent: 0,
+            most: STROKE_WORK,
         }
     }
 
@@ -465,9 +532,26 @@ impl StrokeCoverage {
         if let Some(a) = self.last {
             let (dx, dy) = (b.0 - a.0, b.1 - a.1);
             let length = dx.hypot(dy);
+            self.last = Some(b);
+            let steps = length / spacing;
+            if steps.is_nan() || steps > MOST_STEPS {
+                let (size, radius, carry) = ((self.width, self.height), self.radius, self.carry);
+                let past = far_stamps(a, b, size, radius, carry, spacing, |center| {
+                    let on = self.spent <= self.most;
+                    if on {
+                        self.dab_with(center, &mut changed);
+                    }
+                    on
+                });
+                self.carry = past.unwrap_or(carry);
+                return;
+            }
             let mut distance = self.carry;
             // A point on a dab boundary can round just short of it.
             while distance <= length + 1e-4 && length > 0.0 {
+                if self.spent > self.most {
+                    return;
+                }
                 let at = distance.min(length);
                 let center = (a.0 + dx * at / length, a.1 + dy * at / length);
                 self.dab_with(center, &mut changed);
@@ -477,8 +561,8 @@ impl StrokeCoverage {
         } else {
             self.dab_with(b, &mut changed);
             self.carry = spacing;
+            self.last = Some(b);
         }
-        self.last = Some(b);
     }
 
     #[cfg(test)]
@@ -496,6 +580,8 @@ impl StrokeCoverage {
         let y0 = (center.1 - self.radius).floor().max(0.0) as usize;
         let x1 = ((center.0 + self.radius).ceil().max(0.0) as usize).min(self.width);
         let y1 = ((center.1 + self.radius).ceil().max(0.0) as usize).min(self.height);
+        let texels = x1.saturating_sub(x0) as u64 * y1.saturating_sub(y0) as u64;
+        spend(&mut self.spent, self.most, texels);
         if x0 >= x1 || y0 >= y1 {
             return;
         }
@@ -772,7 +858,7 @@ impl Raster {
             let (a, b) = (px(pair[0]), px(pair[1]));
             let (dx, dy) = (b.0 - a.0, b.1 - a.1);
             left -= dx.hypot(dy);
-            if left <= 1e-4 {
+            if left.is_nan() || left <= 1e-4 {
                 return false;
             }
         }
@@ -913,15 +999,18 @@ impl Raster {
             self.carry = 0.0;
             self.spent = 0;
             self.flow_cover = match (stroke.dab_flow, stroke.op) {
-                (Some(flow), Op::Add | Op::Subtract) => Some(StrokeCoverage::new(
-                    self.width,
-                    self.height,
-                    self.aspect,
-                    stroke.radius,
-                    stroke.feather,
-                    stroke.flow,
-                    flow,
-                )),
+                (Some(flow), Op::Add | Op::Subtract) => Some(StrokeCoverage {
+                    most: self.most,
+                    ..StrokeCoverage::new(
+                        self.width,
+                        self.height,
+                        self.aspect,
+                        stroke.radius,
+                        stroke.feather,
+                        stroke.flow,
+                        flow,
+                    )
+                }),
                 _ => None,
             };
             if stroke.op == Op::Lift {
@@ -992,49 +1081,18 @@ impl Raster {
         }
     }
 
-    /// The line from `a` to `b` (texels) stamped where it nears the
-    /// raster, for one too long to walk ([`MOST_STEPS`]): the same
-    /// stamps, each placed by its number along the line rather than by
-    /// adding to the last, and those that reach no texel passed over.
-    /// Its ends are held to [`FAR`] here too, for a stroke no file held,
-    /// and a line whose ends are not numbers has no stamps.
+    /// The line from `a` to `b` stamped by [`far_stamps`], for one too
+    /// long to walk ([`MOST_STEPS`]).
     fn stamp_far(&mut self, a: (f32, f32), b: (f32, f32), radius: f32, spacing: f32, s: &Stroke) {
-        let far = f64::from(FAR) * self.width as f64;
-        let wide = |p: (f32, f32)| [p.0, p.1].map(|v| f64::from(v).clamp(-far, far));
-        let (a, b) = (wide(a), wide(b));
-        let d = [b[0] - a[0], b[1] - a[1]];
-        let len = d[0].hypot(d[1]);
-        if len.is_nan() {
-            return;
-        }
-        // The stretch of it within a radius and a texel of the raster.
-        let reach = f64::from(radius) + 1.0;
-        let (mut from, mut to) = (0.0, len);
-        for (k, side) in [self.width, self.height].into_iter().enumerate() {
-            let step = d[k] / len;
-            let (lo, hi) = (-reach - a[k], side as f64 + reach - a[k]);
-            if step != 0.0 {
-                from = f64::max(from, (lo / step).min(hi / step));
-                to = f64::min(to, (lo / step).max(hi / step));
-            } else if lo > 0.0 || hi < 0.0 {
-                to = -1.0;
+        let (size, carry) = ((self.width, self.height), self.carry);
+        let past = far_stamps(a, b, size, radius, carry, spacing, |c| {
+            let on = self.spent <= self.most;
+            if on {
+                self.stamp(c, radius, s);
             }
-        }
-        let (carry, spacing) = (f64::from(self.carry), f64::from(spacing));
-        // The stamps are numbered from the carry; the first past the
-        // end is the next line's.
-        let mut n = ((from - carry) / spacing).ceil().max(0.0) as u64;
-        while carry + n as f64 * spacing <= to {
-            if self.spent > self.most {
-                return;
-            }
-            let t = (carry + n as f64 * spacing) / len;
-            let c = ((a[0] + d[0] * t) as f32, (a[1] + d[1] * t) as f32);
-            self.stamp(c, radius, s);
-            n += 1;
-        }
-        let past = ((len - carry) / spacing).floor().max(-1.0) + 1.0;
-        self.carry = (carry + past * spacing - len) as f32;
+            on
+        });
+        self.carry = past.unwrap_or(carry);
     }
 
     /// One disc of the brush at `c` (texels): the stroke's coverage is
@@ -1054,11 +1112,7 @@ impl Raster {
         let x1 = ((c.0 + radius).ceil().max(0.0) as usize).min(self.width);
         let y1 = ((c.1 + radius).ceil().max(0.0) as usize).min(self.height);
         let texels = x1.saturating_sub(x0) as u64 * y1.saturating_sub(y0) as u64;
-        let was = self.spent;
-        self.spent += 1 + texels;
-        if was <= self.most && self.spent > self.most {
-            log::warn!("a brush stroke is painted no further: it has cost {was} texels");
-        }
+        spend(&mut self.spent, self.most, texels);
         for y in y0..y1 {
             let dy = y as f32 + 0.5 - c.1;
             for x in x0..x1 {

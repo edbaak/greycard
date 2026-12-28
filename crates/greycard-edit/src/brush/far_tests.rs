@@ -288,3 +288,69 @@ fn a_point_past_f32_is_refused_or_held() {
     assert!(sidecar.read_only());
     assert_eq!(strokes(&sidecar.current)[0].points[1], [FAR, 0.0]);
 }
+
+fn flow_line(points: Vec<Pos>, radius: f32) -> Stroke {
+    Stroke {
+        dab_flow: Some(0.1),
+        ..line(points, radius)
+    }
+}
+
+/// A Flow stroke has the brush's own limits: a point far off the
+/// picture, or not a number, paints in bounded work.
+#[test]
+fn a_flow_stroke_with_a_far_point_paints_in_time() {
+    for (what, stroke) in far() {
+        let stroke = Stroke {
+            dab_flow: Some(0.1),
+            ..stroke
+        };
+        in_time(what, move || Raster::of(&[stroke], 0.75));
+    }
+}
+
+/// And paints on the picture what a line ending just off it does, the
+/// stroke going on from there.
+#[test]
+fn a_far_flow_line_paints_what_a_near_one_does_on_the_picture() {
+    for radius in [0.004, 0.05] {
+        let near = Raster::of(&[flow_line(vec![[0.1, 0.3], [2.0, 0.3]], radius)], 0.75);
+        assert!(near.at(0.5, 0.3) > 0.0);
+        for x in [1e6f32, 1e8, f32::INFINITY] {
+            let far = Raster::of(&[flow_line(vec![[0.1, 0.3], [x, 0.3]], radius)], 0.75);
+            let apart = far.data().iter().zip(near.data());
+            let most = apart.map(|(&a, &b)| a.abs_diff(b)).max().unwrap();
+            assert!(most <= 2, "{x}: {most}");
+        }
+    }
+    let on = vec![[0.1, 0.1], [1e8, 0.1], [0.9, 0.6], [0.2, 0.6]];
+    assert!(Raster::of(&[flow_line(on, 0.02)], 0.75).at(0.5, 0.6) > 0.0);
+}
+
+/// Over what a stroke may cost, a Flow stroke stops at the same dab
+/// painted at once or as it was drawn, and the next has its own count.
+#[test]
+fn a_flow_stroke_that_costs_too_much_stops_at_the_same_dab_either_way() {
+    let points: Vec<Pos> = (0..40).map(|i| [0.02 * i as f32, 0.3]).collect();
+    let limited = || {
+        let mut r = Raster::new(0.75);
+        r.most = 400_000;
+        r
+    };
+    let both = [
+        flow_line(points.clone(), 0.03),
+        flow_line(vec![[0.9, 0.6]], 0.03),
+    ];
+    let mut whole = limited();
+    whole.update(&both);
+    assert!(whole.at(0.1, 0.3) > 0.0);
+    assert_eq!(whole.at(0.7, 0.3), 0.0);
+    assert!(whole.at(0.9, 0.6) > 0.0);
+    let mut step = limited();
+    for n in 1..=points.len() {
+        step.update(&[flow_line(points[..n].to_vec(), 0.03)]);
+    }
+    step.update(&both);
+    assert_eq!(step.data(), whole.data());
+    assert!(Raster::of(&both, 0.75).at(0.7, 0.3) > 0.0);
+}
