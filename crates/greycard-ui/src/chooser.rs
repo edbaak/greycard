@@ -542,15 +542,48 @@ fn portal_filters(filter: (String, Vec<String>)) -> Option<PortalFilters> {
     Some(vec![(name, globs)])
 }
 
-/// The portal's `SaveFile` or `OpenFile`: the request's folder is
-/// where the chooser opens, its name is offered when there is one,
+/// The host chooser may not see the document portal mount that
+/// greycard sees in the sandbox. Let it pick its own starting folder.
+#[cfg(target_os = "linux")]
+fn portal_current_folder(path: &Path) -> Option<Vec<u8>> {
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    portal_current_folder_with_runtime_dir(path, runtime_dir.as_deref())
+}
+
+#[cfg(target_os = "linux")]
+fn portal_current_folder_with_runtime_dir(
+    path: &Path,
+    runtime_dir: Option<&Path>,
+) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let user_doc = path.strip_prefix("/run/user").is_ok_and(|rest| {
+        let mut parts = rest.iter();
+        parts
+            .next()
+            .is_some_and(|uid| uid.as_bytes().iter().all(u8::is_ascii_digit))
+            && parts.as_path().starts_with("doc")
+    });
+    if path.starts_with("/run/flatpak/doc")
+        || user_doc
+        || runtime_dir.is_some_and(|dir| dir.is_absolute() && path.starts_with(dir.join("doc")))
+    {
+        return None;
+    }
+
+    let mut folder = path.as_os_str().as_bytes().to_vec();
+    folder.push(0);
+    Some(folder)
+}
+
+/// The portal's `SaveFile` or `OpenFile`: the folder, when sent,
+/// is where the chooser opens. A save offers the request's name,
 /// `directory` asks for a folder chooser rather than a file one, and
 /// `multiple` for as many files as the user picks. Nothing picked is
 /// a cancel.
 #[cfg(target_os = "linux")]
 fn portal(request: &Ask) -> Result<Vec<PathBuf>> {
     use std::collections::HashMap;
-    use std::os::unix::ffi::OsStrExt;
     use std::sync::atomic::{AtomicU32, Ordering};
     use zbus::blocking::{Connection, Proxy};
     use zbus::zvariant::{OwnedObjectPath, OwnedValue, SerializeDict, Type};
@@ -562,7 +595,7 @@ fn portal(request: &Ask) -> Result<Vec<PathBuf>> {
         modal: bool,
         /// Only a save dialog takes a name; left out otherwise.
         current_name: Option<String>,
-        current_folder: Vec<u8>,
+        current_folder: Option<Vec<u8>>,
         /// Left out when there is no filter to offer: the portal
         /// refuses a filter whose name is empty.
         filters: Option<PortalFilters>,
@@ -607,13 +640,11 @@ fn portal(request: &Ask) -> Result<Vec<PathBuf>> {
         "/org/freedesktop/portal/desktop",
         "org.freedesktop.portal.FileChooser",
     )?;
-    let mut folder = request.folder.as_os_str().as_bytes().to_vec();
-    folder.push(0);
     let options = Options {
         handle_token: token,
         modal: true,
         current_name: request.name.clone(),
-        current_folder: folder,
+        current_folder: portal_current_folder(&request.folder),
         filters: portal_filters(request.filter.clone()),
         directory: request.directory.then_some(true),
         multiple: request.multiple.then_some(true),
@@ -704,6 +735,37 @@ mod tests {
         assert_eq!(nearest_folder(&dir), dir.path());
         assert_eq!(nearest_folder(&dir.join("gone").join("deeper")), dir.path());
         crate::testing::remove_dir_retry(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_host_chooser_gets_no_folder_on_a_document_portal_mount() {
+        let folder = |path: &str| {
+            portal_current_folder_with_runtime_dir(Path::new(path), Some(Path::new("/custom")))
+        };
+        for path in [
+            "/run/flatpak/doc",
+            "/run/flatpak/doc/abc/Photos",
+            "/run/user/1000/doc",
+            "/run/user/1000/doc/abc/Photos",
+            "/custom/doc/abc/Photos",
+        ] {
+            assert_eq!(folder(path), None, "{path}");
+        }
+        for path in [
+            "/home/alice/Photos",
+            "/run/flatpak/documents",
+            "/run/user/1000/documents",
+            "/run/user/1000/gvfs",
+            "/run/user/alice/doc",
+            "/custom/documents",
+        ] {
+            assert_eq!(
+                folder(path),
+                Some(format!("{path}\0").into_bytes()),
+                "{path}"
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]

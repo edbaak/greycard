@@ -17,7 +17,8 @@
 //! keeps the retouch's patched picture when it has one, so the fills
 //! are not made again ([`crate::walk::Kept::shelve`]). The learned
 //! denoiser's pair the base was blended from, two pictures the size of
-//! the base, goes with it while the shelf has room, and is the first
+//! the base, goes with it while the shelf has room (not where the
+//! frame was left with its denoiser off), and is the first
 //! thing let go when it has not, the oldest frame's first, before any
 //! base: a move of the strength after a return without it makes the
 //! pair again, from the denoiser's answer in its disk cache while that
@@ -361,6 +362,8 @@ pub(super) enum Gone {
     Frame(Box<Shelved>),
     /// A frame's learned pair.
     Pair(DroppedPair),
+    /// A decode kept with no base.
+    Decode(Box<Decoded>),
     /// What a frame left behind kept, not put on the shelf.
     Held(Box<FrameKept>),
 }
@@ -407,6 +410,19 @@ impl FileNow {
     }
 }
 
+/// A neighbor's decode kept with no base beside it: its edit asks for
+/// the learned denoiser, whose answer was not to be had ahead of its
+/// open ([`Shelf::keep_decode`]).
+struct Alone {
+    path: PathBuf,
+    stat: Stat,
+    decoded: Decoded,
+}
+
+/// The most decodes kept with no base: the neighbors of one open.
+const ALONE_KEPT: usize =
+    (super::prefetch::DEEPEST.ahead + super::prefetch::DEEPEST.behind) as usize;
+
 /// The bases left behind, the most recently left first.
 pub(super) struct Shelf {
     /// The budget now, within `cap`.
@@ -421,11 +437,17 @@ pub(super) struct Shelf {
     /// What the open frame holds at the last sizing, as the machine's
     /// memory counts it.
     open: u64,
+    /// The cap and the budget a merge's hold took the place of
+    /// ([`Shelf::hold_to_what_is_left`]), none with no such hold.
+    held_from: Option<(Budget, Budget)>,
     /// What a model holds beside the open frame between its runs, on
     /// unified memory: the remove's sessions after a fill
     /// ([`Shelf::set_beside`]). A prefetch makes no base into it.
     beside: u64,
     held: VecDeque<Shelved>,
+    /// Decodes with no base beside them, the newest first. Counted with
+    /// the rest, and let go after the pairs and before any base.
+    alone: VecDeque<Alone>,
     /// Where what a step lets go of is freed: off the worker, on a
     /// thread of its own, for the shelf the worker makes.
     let_go: LetGo<Gone>,
@@ -438,8 +460,10 @@ impl Shelf {
             cap: budget,
             machine: None,
             open: 0,
+            held_from: None,
             beside: 0,
             held: VecDeque::new(),
+            alone: VecDeque::new(),
             let_go: LetGo::here(),
         }
     }
@@ -507,6 +531,49 @@ impl Shelf {
         gone
     }
 
+    /// Whether a learned pair of `pair` bytes may stay with the open
+    /// frame of `pixels` while its denoiser is off: only in what the
+    /// machine has over everything it may be asked for, the frame and
+    /// the room beside it ([`COST`]), a neighbor's base made under the
+    /// learned denoiser, what a model holds, and the shelf's whole
+    /// budget. So the pair is the first thing let go when memory is
+    /// short, and never costs a neighbor its base. As on the shelf, none
+    /// stays where the machine's memory is not known, and a budget given
+    /// by a setting asks nothing of the machine.
+    pub(super) fn has_room_for_rested(&self, pair: u64, pixels: u64, gpu: Gpu, uses: Uses) -> bool {
+        let Some(machine) = self.machine else {
+            return self.cap != Budget::One;
+        };
+        let Budget::Bytes(budget) = self.budget else {
+            return false;
+        };
+        let (held, making) = COST.charged(pixels, gpu, uses);
+        let learned = pixels.saturating_mul(super::prefetch::LEARNED_MAKING);
+        [held, making, learned, self.beside, budget, pair]
+            .into_iter()
+            .fold(0u64, u64::saturating_add)
+            <= machine.allowance
+    }
+
+    /// What this shelf lets go of given to `let_go`, a test's.
+    #[cfg(test)]
+    pub(super) fn let_go_by_test(&mut self, let_go: LetGo<Gone>) {
+        self.let_go = let_go;
+    }
+
+    /// Let go of the learned pair `held`, the open frame, keeps while its
+    /// denoiser is off, freed where the shelf frees what a step lets go
+    /// of ([`LetGo`]), a little after this. Whether there was one. Not
+    /// for a caller that reads the memory free next, which drops it in
+    /// place.
+    pub(super) fn let_go_rested(&self, held: &mut FrameKept) -> bool {
+        let Some(pair) = held.kept.drop_rested_pair() else {
+            return false;
+        };
+        self.let_go.give(Gone::Pair(pair));
+        true
+    }
+
     /// Room on the machine for a base of `bytes` of the file `file`,
     /// made at a cost of `making`, beside the open frame (as the last
     /// sizing counted it) and the shelf. Where there is not, the bases
@@ -532,7 +599,8 @@ impl Shelf {
             need,
             room: room(on),
         };
-        // The pairs first, the oldest frame's first, then the bases.
+        // The pairs first, the oldest frame's first, then the decodes
+        // with no base, then the bases.
         let mut pairs = 0;
         for s in self.held.iter().rev() {
             if need <= room(on) {
@@ -540,6 +608,14 @@ impl Shelf {
             }
             on -= s.pair;
             pairs += 1;
+        }
+        let mut alone = 0;
+        for a in self.alone.iter().rev() {
+            if need <= room(on) {
+                break;
+            }
+            on -= a.decoded.bytes();
+            alone += 1;
         }
         let mut going = 0;
         for s in self.held.iter().rev() {
@@ -558,6 +634,7 @@ impl Shelf {
         for s in self.held.iter_mut().rev().take(pairs) {
             s.drop_pair();
         }
+        self.alone.truncate(self.alone.len() - alone);
         self.held.truncate(self.held.len() - going);
         Ok(going)
     }
@@ -582,6 +659,11 @@ impl Shelf {
                 freed += s.drop_pair();
             }
         }
+        while freed < bytes
+            && let Some(a) = self.alone.pop_back()
+        {
+            freed += a.decoded.bytes();
+        }
         while freed < bytes {
             let Some(at) = self
                 .held
@@ -597,6 +679,27 @@ impl Shelf {
         (went, freed)
     }
 
+    /// Hold no more than is on the shelf now, whatever is opened, until
+    /// [`Shelf::hold_no_more`]: a merge was let have the rest. One base at
+    /// most stays that.
+    pub(super) fn hold_to_what_is_left(&mut self) {
+        if self.cap == Budget::One {
+            return;
+        }
+        self.held_from.get_or_insert((self.cap, self.budget));
+        self.cap = Budget::Bytes(self.bytes());
+        self.budget = self.cap;
+    }
+
+    /// The merge is over: the budget is what it was, and worked out
+    /// again at the next sizing.
+    pub(super) fn hold_no_more(&mut self) {
+        if let Some((cap, budget)) = self.held_from.take() {
+            self.cap = cap;
+            self.budget = budget;
+        }
+    }
+
     /// The bases on the shelf.
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
@@ -610,7 +713,12 @@ impl Shelf {
 
     /// The bytes of pictures the shelf holds.
     pub(super) fn bytes(&self) -> u64 {
-        self.held.iter().map(|s| s.bytes).sum()
+        self.held.iter().map(|s| s.bytes).sum::<u64>() + self.alone_bytes()
+    }
+
+    /// The bytes of the decodes kept with no base.
+    fn alone_bytes(&self) -> u64 {
+        self.alone.iter().map(|a| a.decoded.bytes()).sum()
     }
 
     /// The bytes of the bases [`Shelf::let_go_oldest`] may let go: all
@@ -620,7 +728,8 @@ impl Shelf {
             .iter()
             .filter(|s| keep.is_none_or(|k| s.file.path != k))
             .map(|s| s.bytes)
-            .sum()
+            .sum::<u64>()
+            + self.alone_bytes()
     }
 
     /// What a model holds beside the open frame between its runs, which
@@ -680,9 +789,13 @@ impl Shelf {
             self.let_go.give(Gone::Held(Box::new(held)));
             return false;
         }
+        // Freed off the worker, before the shelve would free it here.
+        self.let_go_rested(&mut held);
         held.kept.shelve();
         held.planes = None;
         held.printed = None;
+        held.edges = None;
+        held.for_edges = None;
         held.from_shelf = false;
         let decoded = decoded.filter(|d| matches!(d.input, Input::Raw(_)) && file.frame.is_some());
         let mut put = Shelved::new(file, held, decoded);
@@ -695,6 +808,7 @@ impl Shelf {
             self.let_go.give(Gone::Frame(Box::new(put)));
             return false;
         }
+        self.alone.retain(|a| a.path != put.file.path);
         let (replaced, kept) = std::mem::take(&mut self.held)
             .into_iter()
             .partition(|s| Self::replaced(s, &put.file, &put.held));
@@ -704,7 +818,38 @@ impl Shelf {
         true
     }
 
-    /// The decode kept beside a base of the file at `path`, made when
+    /// Keep `decoded`, the decode of the file `file`, with no base: a
+    /// neighbor whose learned denoise is not to be had ahead of its open,
+    /// which then need not decode it. In place of the file's last such,
+    /// the oldest let go past [`ALONE_KEPT`]; not kept where the bases
+    /// would have to go for it, nor under the one-base budget of a
+    /// machine whose memory is not known. Whether it was.
+    pub(super) fn keep_decode(&mut self, file: &FileKey, decoded: Decoded) -> bool {
+        self.alone.retain(|a| a.path != file.path);
+        if !matches!(decoded.input, Input::Raw(_)) {
+            return false;
+        }
+        let Budget::Bytes(most) = self.budget else {
+            return false;
+        };
+        self.alone.truncate(ALONE_KEPT - 1);
+        let bases: u64 = self.held.iter().map(Shelved::bare).sum();
+        while bases + self.alone_bytes() + decoded.bytes() > most {
+            if self.alone.pop_back().is_none() {
+                return false;
+            }
+        }
+        self.alone.push_front(Alone {
+            path: file.path.clone(),
+            stat: file.stat.clone(),
+            decoded,
+        });
+        self.fit();
+        true
+    }
+
+    /// The decode kept beside a base of the file at `path`, or alone
+    /// ([`Shelf::keep_decode`]), made when
     /// the file system said of it what it says now (`stat`) and its
     /// ends hashed as they hash now (`ends`): the same bytes, so an
     /// open takes it rather than decoding them again.
@@ -713,6 +858,12 @@ impl Shelf {
             .iter()
             .filter(|s| s.file.path == path && s.file.stat == *stat)
             .filter_map(|s| s.decoded.as_ref())
+            .chain(
+                self.alone
+                    .iter()
+                    .filter(|a| a.path == path && a.stat == *stat)
+                    .map(|a| &a.decoded),
+            )
             .find(|d| d.ends == *ends)
             .cloned()
     }
@@ -732,6 +883,8 @@ impl Shelf {
         (has_gpu, stands_in): (bool, bool),
         lenses: Option<&greycard_lens::Database>,
     ) -> Option<FrameKept> {
+        // Opened: its decode is the worker's now.
+        self.alone.retain(|a| a.path != file.path);
         let (stale, kept) = std::mem::take(&mut self.held)
             .into_iter()
             .partition(|s| s.file.path == file.path && s.file != *file);
@@ -754,7 +907,8 @@ impl Shelf {
     /// base found is taken for the edit's: the edits are otherwise the
     /// same, and a base made without a learned tier does not depend on
     /// it. A base standing in for the learned denoiser is not counted:
-    /// a prefetch makes no learned frame's base.
+    /// a prefetch makes a learned frame's base from the denoiser's own
+    /// answer or not at all.
     pub(super) fn holds(
         &self,
         (path, stat): (&Path, &Stat),
@@ -929,6 +1083,11 @@ impl Shelf {
             }
             out.extend(self.held[at].take_pair().map(Gone::Pair));
         }
+        while !self.budget.holds(self.held.len(), self.bytes())
+            && let Some(a) = self.alone.pop_back()
+        {
+            out.push(Gone::Decode(Box::new(a.decoded)));
+        }
         let mut gone = 0;
         while !self.budget.holds(self.held.len(), self.bytes())
             && let Some(s) = self.held.pop_back()
@@ -950,6 +1109,7 @@ impl Shelf {
     /// changed (the lens database).
     pub(super) fn clear(&mut self) {
         self.held.clear();
+        self.alone.clear();
     }
 
     /// The budget's line for the log.
@@ -958,6 +1118,10 @@ impl Shelf {
         let pairs = match self.pairs() {
             0 => String::new(),
             n => format!(", {n} learned pair(s)"),
+        };
+        let pairs = match self.alone.len() {
+            0 => pairs,
+            n => format!("{pairs}, {n} decode(s) alone"),
         };
         match self.budget {
             Budget::Bytes(most) => format!(
@@ -1028,6 +1192,26 @@ mod tests {
             },
             ..Edit::default()
         }
+    }
+
+    /// The corners past the edge and the picture they are made of are
+    /// counted while the frame is open, and stay behind as it is shelved.
+    #[test]
+    fn a_frame_leaves_its_corners_as_it_is_shelved() {
+        let mut held = base(&Edit::default(), 0, 32, 24);
+        let bare = held.bytes();
+        let picture = greycard_core::image::WorkingImage::new(32, 24);
+        held.for_edges = Some(Arc::new(greycard_render::halves::Halves::from_image(
+            &picture, None,
+        )));
+        assert_eq!(held.bytes(), bare + 32 * 24 * 8);
+        held.edges = Some((Default::default(), Err(crate::ai::NoFill::Later)));
+        let mut shelf = Shelf::new(Budget::Bytes(1 << 30));
+        shelf.put(file("a.CR3"), held, false);
+        let kept = shelf
+            .take(&file("a.CR3"), &Edit::default(), 0, (false, false), None)
+            .expect("shelved");
+        assert!(kept.edges.is_none() && kept.for_edges.is_none());
     }
 
     /// The learned denoiser as the plain demosaic, for a pair to be had
@@ -1404,6 +1588,87 @@ mod tests {
             alone.pushes_out_before(&file("n"), one, &keep(&["left"])),
             Some(PathBuf::from("left"))
         );
+    }
+
+    /// A decode kept with no base is found for its file as one beside a
+    /// base is, counted, kept once a file and [`ALONE_KEPT`] in all, and
+    /// let go after the pairs and before any base: a put, a fit, a
+    /// prefetch's making, and a removal's let-go. It pushes no base out,
+    /// and goes with an open of its file or a base of it.
+    #[test]
+    fn a_decode_alone_goes_before_any_base() {
+        let ends = Ends(blake3::hash(b"ends"));
+        let decode = |w: usize, h: usize| Decoded {
+            input: Input::Raw(raw(w, h)),
+            metadata: Arc::default(),
+            ends: ends.clone(),
+        };
+        let bytes = decode(32, 24).bytes();
+        assert!(bytes > 0);
+        let sample = paired(0.5);
+        let (bare, pair) = (
+            sample.bytes() - sample.kept.pair_bytes(),
+            sample.kept.pair_bytes(),
+        );
+        let has = |s: &Shelf, name: &str| {
+            s.decoded(Path::new(name), &file(name).stat, &ends)
+                .is_some()
+        };
+
+        let mut shelf = Shelf::new(Budget::Bytes(1 << 30));
+        for i in 0..=ALONE_KEPT {
+            assert!(shelf.keep_decode(&file(&format!("{i}")), decode(32, 24)));
+        }
+        assert!(shelf.keep_decode(&file("1"), decode(32, 24)));
+        assert_eq!(shelf.bytes(), ALONE_KEPT as u64 * bytes, "each once");
+        assert!(!has(&shelf, "0") && has(&shelf, "1") && has(&shelf, "2"));
+        let edit = Edit::default();
+        shelf.put(file("1"), base(&edit, 0, 32, 24), false);
+        assert!(!has(&shelf, "1"), "a base of it, put with no decode");
+        assert!(
+            shelf
+                .take(&file("2"), &edit, 0, (true, false), None)
+                .is_none()
+        );
+        assert!(!has(&shelf, "2"), "its open");
+
+        // The pair goes for it, and it goes for a second base.
+        let mut shelf = Shelf::new(Budget::Bytes(bare + pair));
+        shelf.put(file("a"), paired(0.5), false);
+        assert!(shelf.keep_decode(&file("n"), decode(32, 24)));
+        assert_eq!((shelf.pairs(), shelf.bytes()), (0, bare + bytes));
+        let mut tight = Shelf::new(Budget::Bytes(bare + bytes - 1));
+        tight.put(file("a"), paired(0.5), false);
+        assert!(!tight.keep_decode(&file("n"), decode(32, 24)));
+        assert_eq!(
+            (tight.len(), has(&tight, "n")),
+            (1, false),
+            "the base stays"
+        );
+        assert!(!Shelf::new(Budget::One).keep_decode(&file("n"), decode(32, 24)));
+
+        let mut shelf = Shelf::new(Budget::Bytes(2 * bare));
+        shelf.put(file("a"), paired(0.5), false);
+        shelf.keep_decode(&file("n"), decode(32, 24));
+        shelf.put(file("b"), paired(0.5), false);
+        assert_eq!(shelf.fit(), 0, "no base for it");
+        assert_eq!((shelf.len(), has(&shelf, "n")), (2, false));
+
+        shelf.budget = Budget::Bytes(1 << 30);
+        shelf.keep_decode(&file("n"), decode(32, 24));
+        assert_eq!(shelf.let_go_oldest(1, None), (0, bytes));
+
+        let mut shelf = Shelf::on(
+            Budget::Bytes(1 << 30),
+            Machine {
+                allowance: bare + bytes,
+            },
+        );
+        shelf.put(file("a"), base(&edit, 0, 32, 24), false);
+        shelf.keep_decode(&file("n"), decode(32, 24));
+        let room = shelf.machine.unwrap().allowance - shelf.bytes();
+        assert_eq!(shelf.room_to_make(&file("b"), (room + 1, 0), &[]), Ok(0));
+        assert_eq!((shelf.len(), has(&shelf, "n")), (1, false));
     }
 
     /// The file's own base at another turn stays on a put, as `put`
@@ -1788,6 +2053,210 @@ mod tests {
         assert_eq!(one_base.pairs(), 0);
     }
 
+    /// The pair in use let go for a removal short of room on unified
+    /// memory: its bytes go, the base the round starts from stays the
+    /// very picture it was, and a move of the strength after makes the
+    /// base a develop at that strength makes. With room, on a card, with
+    /// no removal in the edit or its retouch off, nothing goes. With the
+    /// denoiser's stand-in, so it runs without ONNX Runtime, where the
+    /// worker's own test of it does not.
+    #[test]
+    fn a_pair_let_go_for_a_removal_leaves_the_base_as_it_was() {
+        use super::super::unified::{Here, let_go_pair};
+        use crate::memory::{Beside, Gpu, Uses};
+        use greycard_edit::retouch::{Method, Patch, Retouch};
+        let input = crate::walk::Input::Raw(raw(32, 24));
+        let mut removal = learned(0.5);
+        removal.retouch = Retouch {
+            enabled: true,
+            patches: vec![Patch {
+                id: 1,
+                method: Method::Fill,
+                points: vec![[0.5, 0.5]],
+                radius: 0.1,
+                remove: true,
+                ..Default::default()
+            }],
+        };
+        let mut lama = removal.clone();
+        lama.retouch.patches[0].remove = false;
+        let mut off = removal.clone();
+        off.retouch.enabled = false;
+        for (what, gib, unified, edit, goes) in [
+            ("short", 8, true, &removal, true),
+            ("room", 64, true, &removal, false),
+            ("card", 8, false, &removal, false),
+            // LaMa is smaller: room at 8 GiB, short at 6.
+            ("lama", 8, true, &lama, false),
+            ("lama short", 6, true, &lama, true),
+            ("retouch off", 8, true, &off, false),
+        ] {
+            let mut b = cpu_points(FrameKept::walked_with(
+                &input,
+                &learned(0.5),
+                0,
+                &mut Network,
+            ));
+            let base = b.kept.picture(Keep::Base).unwrap().clone();
+            let (held, pair) = (b.kept.bytes(), b.kept.pair_bytes());
+            assert_eq!(pair, 2 * base.data.len() as u64 * 4);
+            let here = Here {
+                ram: Some(gib << 30),
+                unified: Some(unified),
+            };
+            let beside = Beside::of(gib << 30, 32 * 24, Gpu::Unified, Uses::NONE, 0, 0);
+            let went = let_go_pair(Some(&mut b), edit, here, Some(beside));
+            assert_eq!(went, if goes { pair } else { 0 }, "{what}");
+            assert_eq!(b.kept.bytes(), held - went, "{what}");
+            assert_eq!(b.kept.holds(Keep::Pair), !goes, "{what}");
+            assert!(
+                Arc::ptr_eq(b.kept.picture(Keep::Base).unwrap(), &base),
+                "{what}"
+            );
+            let from = move_strength(&mut b, &input, 0.3);
+            assert_eq!(from, (!goes).then_some(Keep::Pair), "{what}");
+        }
+    }
+
+    /// The pair lent for a learned mask goes only once a model about to
+    /// run is short of the room beside it. A mask kept from before, which
+    /// runs none, has it back however short the machine is, and so has
+    /// one with the room, the very pair: a move of the strength after
+    /// starts from it. On a card, and for a mask no model makes, nothing
+    /// is lent.
+    #[test]
+    fn a_mask_lets_the_pair_go_only_where_its_model_is_short() {
+        use super::super::unified::{Here, lend_mask_room, take_mask_room};
+        use crate::ai::{Ai, MaskModel, SharedMachine};
+        use crate::memory::Beside;
+        let input = crate::walk::Input::Raw(raw(32, 24));
+        let subject = Some(MaskModel::Subject);
+        // Subject wants 6 GiB: 3.3 free at 8, 14 at 24.
+        for (what, gib, unified, learned, runs, goes) in [
+            ("short", 8, true, true, subject, true),
+            ("kept from before", 8, true, true, None, false),
+            (
+                "a smaller model",
+                8,
+                true,
+                true,
+                Some(MaskModel::Sky),
+                false,
+            ),
+            ("room", 24, true, true, subject, false),
+            ("no model's", 8, true, false, None, false),
+            ("card", 8, false, true, subject, false),
+        ] {
+            let edit = self::learned(0.5);
+            let mut b = cpu_points(FrameKept::walked_with(&input, &edit, 0, &mut Network));
+            let (held, pair) = (b.kept.bytes(), b.kept.pair_bytes());
+            assert!(pair > 0);
+            let mut ai = Ai::for_test(
+                greycard_ai::Store::at("no-store"),
+                vec![greycard_ai::Provider::WebGpu, greycard_ai::Provider::Cpu],
+            );
+            let here = Here {
+                ram: Some(gib << 30),
+                unified: Some(unified),
+            };
+            ai.machine_by_test = here.fitted_ram().map(|ram| SharedMachine {
+                ram,
+                available: None,
+                apple: true,
+            });
+            let mut shelf = Some(Shelf::new(Budget::Bytes(1 << 30)));
+            let mut lent = lend_mask_room(
+                &mut ai,
+                &mut shelf,
+                Some(&mut b),
+                learned,
+                (here, None),
+                None,
+            );
+            let lends = unified && learned;
+            assert_eq!(lent.is_some(), lends, "{what}");
+            assert_eq!(b.kept.holds(Keep::Pair), !lends, "{what}");
+            let whole = Beside::of(
+                gib << 30,
+                32 * 24,
+                crate::memory::Gpu::of(None),
+                crate::memory::Uses::of(&edit),
+                0,
+                0,
+            );
+            let rooms: Vec<u64> = ai.rooms_lent_by_test.iter().map(|r| r.room).collect();
+            let counted = [whole.room - pair];
+            assert_eq!(rooms, counted[..usize::from(lends)], "{what}");
+            if let Some(model) = runs {
+                assert_eq!(ai.mask_room(model), Ok(()), "{what}");
+            }
+            take_mask_room(&mut ai, &mut lent, &mut shelf, Some(&mut b));
+            assert!(shelf.is_some() && ai.take_pair().is_none(), "{what}");
+            assert_eq!(b.kept.holds(Keep::Pair), !goes, "{what}");
+            let left = if goes { held - pair } else { held };
+            assert_eq!(b.kept.bytes(), left, "{what}");
+            let from = move_strength(&mut b, &input, 0.3);
+            assert_eq!(from, (!goes).then_some(Keep::Pair), "{what}");
+        }
+    }
+
+    /// A frame left with its denoiser off goes on the shelf without the
+    /// pair it kept for the switch back on, however much room there is.
+    #[test]
+    fn a_frame_left_with_its_denoiser_off_leaves_its_pair() {
+        let input = crate::walk::Input::Raw(raw(32, 24));
+        let on = learned(0.5);
+        let mut off = on.clone();
+        off.noise.enabled = false;
+        let mut b = cpu_points(FrameKept::walked_with(&input, &on, 0, &mut Network));
+        let (steps, plan) = window_steps(&off, &b.facts_at(0), None, false);
+        crate::walk::walk(
+            &steps,
+            &plan,
+            &input,
+            &mut b.kept,
+            &mut Network,
+            &mut None,
+            &crate::walk::NoHold,
+        )
+        .expect("the walk");
+        b.edit = off.clone();
+        assert!(b.kept.rested_pair_bytes() > 0);
+        let mut shelf = Shelf::new(Budget::Bytes(1 << 30));
+        assert!(shelf.put(file("a"), b, false));
+        assert_eq!(shelf.pairs(), 0);
+        let b = shelf
+            .take(&file("a"), &off, 0, (true, false), None)
+            .expect("its base");
+        assert!(!b.kept.holds(Keep::Pair));
+    }
+
+    /// The pair of an open frame whose denoiser is off stays only in
+    /// what the machine has over the frame, what is made beside it, and
+    /// the shelf's whole budget: a 45 MP frame's on 16 GB with a card,
+    /// not on 8 GB nor beside what a model holds, and none where the
+    /// memory is not known.
+    #[test]
+    fn a_resting_pair_stays_only_in_room_nothing_else_may_ask_for() {
+        const G: u64 = 1 << 30;
+        let pixels = 45_000_000;
+        let pair = pixels * 24;
+        let stays = |ram: u64, gpu: Gpu, beside: u64| {
+            let mut shelf = Shelf::on(Budget::of(ram), Machine::of(ram));
+            shelf.size_for(pixels, gpu, Uses::NONE);
+            shelf.set_beside(beside);
+            shelf.has_room_for_rested(pair, pixels, gpu, Uses::NONE)
+        };
+        assert!(stays(16 * G, Gpu::Discrete, 0));
+        assert!(!stays(16 * G, Gpu::Discrete, 4 * G));
+        assert!(!stays(8 * G, Gpu::Discrete, 0));
+        assert!(!stays(16 * G, Gpu::Unified, 0));
+        assert!(stays(32 * G, Gpu::Unified, 0));
+        let asks = |cap| Shelf::new(cap).has_room_for_rested(pair, pixels, Gpu::None, Uses::NONE);
+        assert!(!asks(Budget::One));
+        assert!(asks(Budget::Bytes(0)));
+    }
+
     /// Whether the frame of `name` holds its learned pair on `shelf`.
     fn has_pair(shelf: &Shelf, name: &str) -> bool {
         shelf
@@ -1869,6 +2338,7 @@ mod tests {
                 .map(|g| match g {
                     Gone::Frame(_) => "frame",
                     Gone::Pair(_) => "pair",
+                    Gone::Decode(_) => "decode",
                     Gone::Held(_) => "held",
                 })
                 .collect::<Vec<_>>()
@@ -2212,8 +2682,9 @@ mod tests {
     /// in tiles, `O` one at a time and in tiles), with how many of the
     /// shelf's bases are let go for what it is still short of. Best and
     /// Fast choose alike: the room is all the choice reads, and the
-    /// 4-step UNet is the same graph's size. No cell is refused, none
-    /// lets go of the UNet where the machine's way keeps it, no cell
+    /// 4-step UNet is the same graph's size. No cell is refused, the
+    /// UNet is let go only at 102 MP on 24 GB, which fits no other way
+    /// (16 GB, whose own way runs the decoder in tiles, keeps it), no cell
     /// whose way fits the room changes, and none is ever more than the
     /// machine's way. A discrete card's way is the machine's whatever
     /// the room. A run at 512 lets no more go than one at 1024, cell by
@@ -2273,14 +2744,10 @@ mod tests {
                     assert!(Way::LADDER.contains(&now));
                     let at = |w| Way::LADDER.iter().position(|&l| l == w).unwrap();
                     assert!(at(now) >= at(master));
-                    assert!(
-                        !master.memory.keeps_unet() || now.memory.keeps_unet(),
-                        "{gib} GB, {pixels} px"
-                    );
                     // The way is the machine's wherever the shelf covers it,
                     // and where the machine's is the floor.
-                    let floor = if master.memory.keeps_unet() {
-                        Way::LADDER[2]
+                    let floor = if master.vae == Vae::Whole {
+                        Way::FRUGAL
                     } else {
                         master
                     };
@@ -2311,13 +2778,13 @@ mod tests {
         // Columns: 12, 24, 45, 61, and 102 MP. The open frame at 53 a
         // pixel since its upload is three planes (57 when the branch was
         // written) lets one base fewer go at 12 and 24 MP on 24 GB and
-        // at 102 MP on 32 GB; no way changes.
+        // at 102 MP on 32 GB; no way changed then.
         assert_eq!(
             table,
             [
                 " 8 GB O: O7 O3 O0 O0 O0",
                 "16 GB T: T22 T11 T5 T4 T0",
-                "24 GB W: W3 W4 W5 W5 T3",
+                "24 GB W: W3 W4 W5 W5 O3",
                 "32 GB R: R0 R0 R0 R0 R2",
                 "48 GB R: R0 R0 R0 R0 R0",
                 "64 GB R: R0 R0 R0 R0 R0",
@@ -2560,5 +3027,165 @@ mod tests {
         ai.set_removes_ran_by_test(false);
         shelf.set_beside(ai.held_beside(true));
         assert_eq!(shelf.room_to_make(&file("n"), (one, 2 * one), &[]), Ok(0));
+    }
+
+    /// A merge short of memory has the open frame's learned pair first,
+    /// as a fill short of shared memory does, then the shelf's pairs and
+    /// its bases, the oldest first, then the models' sessions; each only
+    /// while it is still short. The open frame's base stays, and a move
+    /// of the strength makes the pair again. A session on a card of its
+    /// own stays, and what goes without coming free is not followed by
+    /// the rest of the shelf.
+    #[test]
+    fn a_merge_lets_go_in_the_policy_s_order_and_no_more_than_it_is_short() {
+        use super::super::merge_memory::{Ask, Held, Went, answer};
+        use crate::ai::Ai;
+        let input = crate::walk::Input::Raw(raw(32, 24));
+        const HELD: u64 = 1 << 20;
+        // The shelf's older frame with a pair of its own, and one without.
+        let pair = paired(0.5).kept.pair_bytes();
+        let plain = {
+            let mut s = Shelf::new(Budget::Bytes(1 << 30));
+            s.put(file("plain"), base(&warmer(), 0, 32, 24), false);
+            s.bytes()
+        };
+        let whole = {
+            let mut s = Shelf::new(Budget::Bytes(1 << 30));
+            s.put(file("old"), paired(0.5), false);
+            s.bytes()
+        };
+        let (old, all) = (whole - pair, pair + whole + plain);
+        assert!(pair > 0 && old > 0 && plain > 0);
+        let is = |pair, bases, shelf, sessions| Went {
+            pair,
+            bases,
+            shelf,
+            sessions,
+        };
+        for (what, short, moves, shared, want) in [
+            ("fits", 0, true, true, is(0, 0, 0, false)),
+            ("a byte", 1, true, true, is(pair, 0, 0, false)),
+            ("the pair", pair, true, true, is(pair, 0, 0, false)),
+            ("over it", pair + 1, true, true, is(pair, 0, pair, false)),
+            (
+                "over the pairs",
+                2 * pair + 1,
+                true,
+                true,
+                is(pair, 1, whole, false),
+            ),
+            ("all", all, true, true, is(pair, 2, whole + plain, false)),
+            (
+                "over all",
+                all + 1,
+                true,
+                true,
+                is(pair, 2, whole + plain, true),
+            ),
+            (
+                "on a card",
+                all + 1,
+                true,
+                false,
+                is(pair, 2, whole + plain, false),
+            ),
+            (
+                "kept by the allocator",
+                1,
+                false,
+                false,
+                is(pair, 0, pair, false),
+            ),
+        ] {
+            let mut open = cpu_points(FrameKept::walked_with(
+                &input,
+                &learned(0.5),
+                0,
+                &mut Network,
+            ));
+            let image = open.image.clone();
+            let mut shelf = Shelf::new(Budget::Bytes(1 << 30));
+            shelf.put(file("old"), paired(0.5), false);
+            shelf.put(file("plain"), base(&warmer(), 0, 32, 24), false);
+            let mut ai = Ai::for_test(
+                greycard_ai::Store::at("no-store"),
+                vec![greycard_ai::Provider::WebGpu, greycard_ai::Provider::Cpu],
+            );
+            ai.freed_by_test = HELD;
+            let (mut a, mut b, mut c) = (None, None, None);
+            let needs = 10 * HELD;
+            let (ask, heard) = Ask::by_test(needs, 1, move |went| {
+                Some(needs - short + if moves { went } else { 0 })
+            });
+            answer(
+                ask,
+                Held {
+                    base: Some(&mut open),
+                    shelf: Some(&mut shelf),
+                    open: Some(std::path::Path::new("open")),
+                    models: Some((&mut ai, [&mut a, &mut b, &mut c])),
+                    shared,
+                },
+            );
+            assert_eq!(heard.try_recv(), Ok(want), "{what}");
+            assert_eq!(shelf.bytes(), whole + plain - want.shelf, "{what}");
+            assert_eq!(ai.freed_by_test, if want.sessions { 0 } else { HELD });
+            // The open frame draws from the same base.
+            assert!(open.kept.holds(Keep::Base), "{what}");
+            assert!(Arc::ptr_eq(&open.image, &image), "{what}");
+            assert_eq!(open.kept.holds(Keep::Pair), want.pair == 0, "{what}");
+            move_strength(&mut open, &input, 0.3);
+            // Held to what is left until the merge is over.
+            assert!(!shelf.put(file("more"), base(&Edit::default(), 0, 96, 64), false));
+            shelf.hold_no_more();
+            assert!(shelf.put(file("more"), base(&Edit::default(), 0, 96, 64), false));
+        }
+    }
+
+    /// Where the allocator keeps what is freed, the shelf goes only as far
+    /// as shows it. A system that says what is free in coarse steps, as a
+    /// Mac does, is not taken for one: the shelf goes on until it shows.
+    #[test]
+    fn a_merge_does_not_empty_the_shelf_where_nothing_comes_free() {
+        use super::super::merge_memory::{Ask, Held, answer};
+        let one = {
+            let mut s = Shelf::new(Budget::Bytes(1 << 30));
+            s.put(file("0"), base(&warmer(), 0, 32, 24), false);
+            s.bytes()
+        };
+        let coarse = |went: u64| went / (one * 3 / 2) * (one * 3 / 2);
+        let needs = 100 * one;
+        type Seen<'a> = &'a (dyn Fn(u64) -> u64 + Sync);
+        let nothing: Seen = &|_| 0;
+        let all: Seen = &|went| went;
+        let steps: Seen = &coarse;
+        for (what, short, seen, goes) in [
+            ("kept", 4 * one, nothing, 2),
+            ("kept, little short", 1, nothing, 2),
+            ("comes free", 4 * one, all, 4),
+            ("in steps", one, steps, 2),
+            ("in steps, more short", 3 * one, steps, 4),
+        ] {
+            let mut shelf = Shelf::new(Budget::Bytes(1 << 30));
+            for k in 0..5 {
+                shelf.put(file(&k.to_string()), base(&warmer(), 0, 32, 24), false);
+            }
+            let says: Vec<u64> = (0..=5).map(|k| needs - short + seen(k * one)).collect();
+            let (ask, heard) = Ask::by_test(needs, 2 * one, move |went| {
+                Some(says[(went / one) as usize])
+            });
+            answer(
+                ask,
+                Held {
+                    base: None,
+                    shelf: Some(&mut shelf),
+                    open: None,
+                    models: None,
+                    shared: false,
+                },
+            );
+            assert_eq!(heard.try_recv().unwrap().bases, goes, "{what}");
+            assert_eq!(shelf.len(), 5 - goes, "{what}");
+        }
     }
 }

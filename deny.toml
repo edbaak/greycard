@@ -31,6 +31,14 @@ all-features = false
 # so a notice is seen wherever it sits; the command line makes it a
 # warning. A vulnerability has no such setting and always fails.
 unmaintained = "all"
+# zbus 5 stops reading at a header field it does not know, so a
+# program on the same session bus can cut us off from the file chooser,
+# the monitor profile, and Report a problem; no picture is at risk. The
+# fix is in zbus 6 alone, and Slint and accesskit ask for zbus 5. Take
+# this out when Slint moves. The same line is in .cargo/audit.toml.
+ignore = [
+    { id = "RUSTSEC-2026-0724", reason = "zbus 5 is Slint's and accesskit's; fixed only in zbus 6" },
+]
 
 [bans]
 # The tree carries several versions of some crates, most of them

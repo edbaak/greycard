@@ -184,11 +184,12 @@ fn the_halation_meets_the_reference() {
     let pack = pack();
     let (w, h) = (160, 107);
     let raw = planes(w, h, 0.5, 0.0);
-    for px in [2.0, 6.0] {
+    // At the film's own amount, and at half and twice it.
+    for (px, amount) in [(2.0, 1.0), (6.0, 1.0), (6.0, 0.5), (6.0, 2.0)] {
         let mut sp = SpatialParams::off(px);
         let mut hal = greycard_film::frame::Halation::for_film(&pack.profiles["test_film"]);
         hal.strength = [0.3, 0.1, 0.02];
-        sp.halation = Some(hal);
+        sp.halation = Some(hal.at(amount));
         let f = film(&pack, "test_film", &Params::new(), &sp);
         let passes = ctx.film_passes(&f).unwrap();
         let gpu = on_gpu(&ctx, &raw, |i| {
@@ -196,8 +197,8 @@ fn the_halation_meets_the_reference() {
         });
         let cpu = f.halation(&raw, w, h, Rect::new(0, 0, w, h), 2);
         let (d, at, peak) = worst(&gpu, &cpu);
-        println!("halation at {px} µm: {d:.2e} of {peak:.1} at {at:?}");
-        assert!(d <= 2e-6 * peak, "{px} µm: {d:.2e} at {at:?}");
+        println!("halation at {amount}, {px} µm: {d:.2e} of {peak:.1} at {at:?}");
+        assert!(d <= 2e-6 * peak, "{amount}, {px} µm: {d:.2e} at {at:?}");
     }
 }
 
@@ -500,6 +501,58 @@ fn black_and_white_grain_and_halation_are_one_channels() {
     }
 }
 
+/// The grain at half and twice the film's own amount, the blend and the
+/// wider swing: the reference's field, by the bounds of
+/// [`the_grain_is_the_references_field`]; and at 1 the film's own print
+/// on the device to the bit.
+#[test]
+fn the_grains_amounts_are_the_references_field() {
+    let Some(ctx) = context() else { return };
+    let pack = pack();
+    let (w, h) = (240, 180);
+    let d = density(w, h);
+    let own = greycard_film::grain::GrainParams::default();
+    let at = |px: f64, grain| {
+        let sp = SpatialParams {
+            grain: Some(grain),
+            seed: 9,
+            ..SpatialParams::off(px)
+        };
+        let f = film(&pack, "test_film", &Params::new(), &sp);
+        let passes = ctx.film_passes(&f).unwrap();
+        let gpu = on_gpu(&ctx, &d, |i| ctx.film_stage(i, &passes, FilmStage::Grain));
+        (f, gpu)
+    };
+    for px in [6.0, 2.0] {
+        for amount in [0.5, 2.0] {
+            let (f, gpu) = at(px, own.at(amount));
+            let rect = Rect::new(0, 0, w, h);
+            let cpu = f.grain(&d, w, h, rect, 2);
+            let m = compare_grain(&gpu, &cpu, 2e-5);
+            let again = greycard_film::testing::with_seed(&f, 10).grain(&d, w, h, rect, 2);
+            let fresh = compare_grain(&again, &cpu, 0.0).worst;
+            let line = planes_most_in_a_line(&gpu, &cpu, 2e-5);
+            println!(
+                "grain at {amount}, {px} µm: {:.3}% tipped, the worst {:.2e} against {fresh:.2e}, \
+                 {:.1}% at most in a line",
+                100.0 * m.tipped,
+                m.worst,
+                100.0 * line
+            );
+            assert!(m.tipped < 0.01, "{amount}, {px} µm: {}", m.tipped);
+            assert!(m.worst <= fresh, "{amount}, {px} µm: {}", m.worst);
+            assert!(line <= 0.5, "{amount}, {px} µm: {line}");
+            assert!((m.means.0 - m.means.1).abs() < 1e-4, "{amount}, {px} µm");
+            assert!((m.vars.0 / m.vars.1 - 1.0).abs() < 0.005, "{amount}");
+        }
+        let (_, plain) = at(px, own);
+        let (_, one) = at(px, own.at(1.0));
+        for c in 0..3 {
+            assert!(plain[c].data == one[c].data, "{px} µm");
+        }
+    }
+}
+
 /// Printing and the folded scan with the glare and the unsharp mask,
 /// printed and scanned, and a slide scanned.
 ///
@@ -614,6 +667,45 @@ fn the_whole_print_meets_the_reference_at_two_sizes() {
                     println!("{w}x{h} at {pitch:.1} µm, no grain: the worst {worst:.2e}");
                     assert!(worst <= 1e-4, "{w}x{h}: {worst:.2e}");
                 }
+            }
+        }
+    }
+}
+
+/// The whole print meets the reference at the pitch each film format
+/// gives a 24 megapixel frame, 35 mm to 8 × 10 inches: from blurs on the
+/// coarse grids to ones under a pixel. Held as
+/// [`the_whole_print_meets_the_reference_at_two_sizes`] holds it.
+#[test]
+fn the_whole_print_meets_the_reference_at_every_formats_pitch() {
+    let Some(ctx) = context() else { return };
+    let pack = pack();
+    let (w, h) = (330, 220);
+    let img = scene(w, h);
+    for mm in [35.0, 56.0, 70.0, 84.0, 120.0, 245.0] {
+        let pitch = pixel_um(mm, 6000, 4000);
+        for grain in [false, true] {
+            let mut sp = SpatialParams::for_film(&pack.profiles["test_film"], pitch, 0x5EED);
+            if !grain {
+                sp.grain = None;
+            }
+            let f = film(&pack, "test_film", &Params::new(), &sp);
+            let cpu = f.render(&img, Path::Folded, 4);
+            let gpu = print_on_gpu(&ctx, &f, &img);
+            assert!(ctx.film_print_held() <= Context::film_print_bytes(w, h));
+            let (worst, share, mean, line) = print_apart(&gpu, &cpu.data, w, h);
+            println!(
+                "{mm} mm, {pitch:.1} µm, grain {grain}: the worst {worst:.2e}, {:.3}% past 1e-4",
+                100.0 * share
+            );
+            match fresh_draw(&f, &img, &cpu.data) {
+                Some(fresh) => {
+                    assert!(share < 0.01, "{mm}: {:.3}%", 100.0 * share);
+                    assert!(worst <= fresh, "{mm}: {worst} against {fresh}");
+                    assert!(line <= 0.5, "{mm}: {line}");
+                    assert!(mean.abs() < 1e-4, "{mm}: {mean}");
+                }
+                None => assert!(worst <= 1e-4, "{mm}: {worst:.2e}"),
             }
         }
     }
@@ -749,14 +841,22 @@ fn a_print_holds_no_more_than_it_asks_room_for() {
         (3500, 2333),
     ] {
         let img = scene(w, h);
-        let every = [(true, true), (false, true), (true, false), (false, false)];
-        let cases = if w > 1000 { &every[..1] } else { &every[..] };
+        // The grain blended (under its own amount) keeps the density
+        // before it a while longer.
+        let every = [
+            (0.5, true),
+            (1.0, true),
+            (2.0, true),
+            (0.0, true),
+            (1.0, false),
+            (0.5, false),
+            (0.0, false),
+        ];
+        let cases = if w > 1000 { &every[..2] } else { &every[..] };
         for &(grain, halation) in cases {
             let mut sp =
                 SpatialParams::for_film(&pack.profiles["test_film"], pixel_um(35.0, w, h), 1);
-            if !grain {
-                sp.grain = None;
-            }
+            sp.grain = sp.grain.filter(|_| grain > 0.0).map(|g| g.at(grain));
             if !halation {
                 sp.halation = None;
             }

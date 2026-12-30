@@ -1,6 +1,6 @@
 # Exporting
 
-An export writes a frame as a JPEG, PNG, TIFF, or WebP under its edit. This
+An export writes a frame as a JPEG, PNG, TIFF, WebP, or JPEG XL under its edit. This
 chapter covers the Export menu, export presets, exporting several
 frames, the export queue and exporting from the command line.
 
@@ -19,7 +19,7 @@ frames**, and each frame is written under its own edit.
 ### Export again at once
 
 **Ctrl+E** exports the selected frames with the menu's choices as they
-stand, into the **Output folder** (or **Subfolder**), at once:
+stand, where **Output folder** and **Subfolder** say, at once:
 the menu does not open. The first time, before any export has gone
 out from the menu, **Ctrl+E** opens the menu instead, as
 **Ctrl+Shift+E** does.
@@ -43,11 +43,11 @@ open, a frame developing, or an export already running).
 | **Full-size JPEG** | Exports a JPEG at quality 92 at the original resolution. |
 | A preset | Exports with that preset. Up to three are shown (most recently used first), with the rest under **More presets**. |
 
-**Small JPEG**, **Full-size JPEG**, and presets without a **Subfolder**
-open the folder chooser first (starting at the last export folder).
-Picking a folder starts the export and updates the Export menu's
-**Output folder**; canceling exports nothing. Presets with a
-**Subfolder** export immediately next to each original.
+**Small JPEG**, **Full-size JPEG**, and presets saved with an **Output
+folder** open the folder chooser first (starting at the last export
+folder). Picking a folder starts the export, and an **Output folder**
+chosen in the Export menu becomes that one too; canceling exports
+nothing. Presets saved as **Beside each original** export at once.
 
 Quick exports and preset exports from this menu do not change the Export
 menu's settings, so **Ctrl+E** continues using whatever you configured
@@ -65,17 +65,19 @@ Use the arrow keys to navigate the menu, Enter to activate a row, Right to open
 
 | Row | Choices | Default | What it does |
 |---|---|---|---|
-| **Format** | **JPEG**, **PNG**, **TIFF 8-bit**, **TIFF 16-bit**, **WebP** | JPEG | JPEG for sharing. PNG is lossless. TIFF 16-bit keeps the most tonal detail, for printing or further work in another editor. TIFF 8-bit is the same file with 8-bit samples, dithered as a PNG is. WebP is lossless too, and smaller than a PNG; it takes no side longer than 16383 px. |
-| **Quality** | 50 to 100 | 92 | JPEG only. Higher is a larger file with fewer artifacts. |
-| **Long edge** | **Full**, **4096**, **2048**, **1024**, **Custom** | Full | The size of the picture's longer side, in pixels. An export is never made larger than the picture. |
+| **Format** | **JPEG**, **PNG**, **TIFF 8-bit**, **TIFF 16-bit**, **WebP**, **JPEG XL** | JPEG | JPEG for sharing. PNG is lossless. TIFF 16-bit keeps the most tonal detail, for printing or further work in another editor. TIFF 8-bit is the same file with 8-bit samples, dithered as a PNG is. WebP is lossless too, and smaller than a PNG; it takes no side longer than 16383 px. JPEG XL up to a **Quality** of 95 is about half the size of the JPEG and keeps detail much as it does, but smooths fine color noise more; at 98 and 99 it keeps more and saves less, and at 100 it is lossless at 16 bits; fewer programs open one. |
+| **Quality** | 50 to 100 | 92 | JPEG and JPEG XL only. Higher is a larger file with fewer artifacts. A JPEG XL at 100 is lossless, and much larger than at 99. |
+| **Long edge** | **Full**, **4096**, **2048**, **1024**, **Custom** | Full | The size of the picture's longer side, in pixels. A number larger than the picture leaves it as it is; **Enlarge** makes it larger. |
+| **Enlarge** | **Off**, **1.25x**, **1.5x**, **2x** | Off | Shown with **Full**. Makes the export that much larger on each side, for a large print, and the menu shows the size that comes out. It spreads the picture's pixels over more of them and adds no detail. An enlarged export over 200 megapixels is refused, and so is a WebP over 16383 pixels on a side. |
 | **Pixels** | a number | 1600 | Shown with **Custom**. The menu shows the size that comes out, such as 1600 × 1067. |
-| **Sharpen** | **Off**, **Low**, **Standard**, **High** | Standard | Sharpens the picture after it is made smaller, since shrinking softens it. It does nothing at **Full** size, and the label is dimmed then. A frame whose edit has an [Output sharpen](develop.md#output-sharpen) takes that instead, and the menu says so. |
+| **Sharpen** | **Off**, **Low**, **Standard**, **High** | Standard | Sharpens the picture after it is made smaller or enlarged, since both soften it. It does nothing at **Full** size with **Enlarge** off, and the label is dimmed then. A frame whose edit has an [Output sharpen](develop.md#output-sharpen) takes that instead, and the menu says so. |
 | **Color profile** | **sRGB**, **Display P3**, **Rec.2020**, **Adobe RGB**, **ProPhoto RGB**, **Gray Gamma 2.2**, or a profile from **Add color profile from a file...** | sRGB | sRGB for the web and most screens. Display P3 for recent phones and Macs. Rec.2020 for the widest color. Adobe RGB for a print lab or a workflow that asks for it; it has its own gamma, and the file's profile says so. ProPhoto RGB for a workflow that works in it. **Add color profile from a file...** exports to an RGB matrix ICC profile you load; see [A profile from a file](#a-profile-from-a-file). Gray Gamma 2.2 writes one grey channel; see [Grey](#grey). |
-| **Embed profile** | on or off | on | Writes the color profile into the file, so other programs show its colors correctly. Leave it on. Outside sRGB the profile is always written, and the switch shows on and greyed. |
+| **Embed profile** | on or off | on | Writes the color profile into the file, so other programs show its colors correctly. Leave it on. Outside sRGB, and in a JPEG XL, the color is always written, and the switch shows on and greyed. |
 | **Metadata** | **All**, **No edit**, **None** | All | What the file says about where it came from. See below. |
-| **Subfolder** | a folder name | empty | Where the file goes. See [Where the files go](#where-the-files-go). |
+| **Subfolder** | a folder name | empty | A folder to put the files in, inside the **Output folder**. See [Into a subfolder](#into-a-subfolder). |
 | **Name** | a pattern | `{name}` | What each file is called. See [The file's name](#the-files-name). |
 | **If it exists** | **Increment**, **Overwrite**, **Overwrite if changed**, **Skip** | Increment | What happens when a file of that name is already there. See [When a file is already there](#when-a-file-is-already-there). |
+| **Reveal in file manager when done** | on or off | off | Shows what was written in your file manager as the export finishes. It is kept for every export, and is not part of a preset. |
 | **Watermark** | **Off**, **Text**, **PNG** | Off | A mark laid over the picture. See [Watermark](#watermark). |
 | **Border** | **Off**, four colors, **Picture average** | Off | A band of color around the picture. See [Border](#border). |
 | **Output folder** | **Choose...** | the last folder chosen | Where **Export** writes, at the foot of the menu. See [Where the files go](#where-the-files-go). |
@@ -98,8 +100,8 @@ that it is rounded.
 
 ### Grey
 
-**Gray Gamma 2.2** writes every picture as a greyscale JPEG, PNG, or
-TIFF under a grey profile, for a print or a page that asks for one.
+**Gray Gamma 2.2** writes every picture as a greyscale JPEG, PNG,
+TIFF, or JPEG XL under a grey profile, for a print or a page that asks for one.
 Color in the picture is dropped: toning, the light tint in grain, and
 a watermark in color all become their grey. A picture made black and
 white looks the same as in sRGB, one channel in place of three.
@@ -108,9 +110,8 @@ A WebP has no greyscale form, so it is written as grey in sRGB.
 
 The picture on screen keeps its color; only the file is grey.
 
-**Edit in** writes sRGB, in color, when a grey space is chosen. greycard
-itself does not read a grey profile yet, so a grey export opened in it
-shows shifted tones.
+**Edit in** writes sRGB, in color, when a grey space is chosen. A grey
+export opened in greycard shows the tones it was exported with.
 
 ### Metadata
 
@@ -192,25 +193,27 @@ A preset keeps every choice on the menu under a name, such as "Web
   saved preset. Save it again to keep the change.
 
 A preset keeps its **Subfolder** too, so a Web preset can write into
-`web` and a Print one into `print`. Presets are kept in the settings
-file.
+`web` and a Print one into `print`, and whether the files go beside each
+original or in the **Output folder**. Which folder that is belongs to
+the menu, not to the preset. Presets are kept in the settings file.
 
 ## Where the files go
 
 ### The output folder
 
-At the foot of the menu, above its buttons, **Output folder** names the
-folder **Export** will write to, with **Choose...** beside it.
-**Export** writes there at once, without asking, for one frame or a set.
-The folder is the last one you chose, after a restart too, so a day's
-exports land in one place. Before you have chosen one, it is the frame's
-own folder.
+At the foot of the menu, above its buttons, **Output folder** says where
+**Export** will write. It writes there at once, without asking, for one
+frame or a set.
 
-**Choose...** opens on the folder shown. If that folder is gone, as on
-an unplugged drive, it opens on the nearest folder above it that is
-still there. A folder you choose is shown at once and kept. Choosing
-one while **Subfolder** has a name in it empties the field, since the
-field would otherwise win.
+Until you choose a folder it says **Beside each original**: each frame
+goes into its own raw's folder. **Choose...** picks one folder for all of
+them. It is kept, after a restart too, so a day's exports land in one
+place. **Reset**, beside a chosen folder, goes back to **Beside each
+original**.
+
+**Choose...** opens on the folder shown, or on the last one you chose
+after a **Reset**. If that folder is gone, as on an unplugged drive, it
+opens on the nearest folder above it that is still there.
 
 If the folder is missing or can't be written to when you press
 **Export**, the status line says so and the chooser opens. Choose
@@ -236,6 +239,7 @@ pattern, text with these tokens in it:
 | `{date:%Y%m%d}` | the day by `%Y`, `%y`, `%m`, and `%d` (`%%` for a `%`): `20261031` |
 | `{date:%Y%m%d-%H%M%S}` | the time it was taken too, by `%H`, `%M`, and `%S`: `20261031-143005`, so frames from several cameras sort by time; midnight when only the day is known |
 | `{camera}` | the camera's make and model, as the import shows it, or "Unknown camera" |
+| `{title}` | the frame's **Title** from METADATA, or the original file name for a frame without one |
 
 So `Trip {date} {seq}` names a set of twelve `Trip 2026-10-31 01.jpg`
 to `Trip 2026-10-31 12.jpg`. The day is the capture time with any
@@ -255,9 +259,15 @@ For `{ms}`, greycard reads the source file's metadata even when the
 frame is in the library index, which stores times only to the second.
 This extra read can slow naming, especially for files on a network drive.
 
-`{total}` counts the set when it is queued, including any frames later
-skipped or not written. Each queued set has its own total. Use
+`{total}` counts the batch when it is queued, including any frames later
+skipped or not written. Each queued batch has its own total. Use
 `({seq} of {total})` to number an export set, such as `(01 of 12)`.
+
+A frame with no title has its original file name in the title's place:
+`{date}_{title}` writes `2026-10-31_Dusk.jpg` for a frame titled Dusk and
+`2026-10-31_IMG_0001.jpg` for one with no title. Frames that share a
+title are numbered: `Dusk.jpg`, `Dusk-1.jpg`. A title too long for a file
+name is cut, and the rest of the pattern is kept.
 
 A `/` in the pattern makes a folder under the destination:
 `{yyyy}/{mm}/{date}-{name}` writes `2026/10/2026-10-31-IMG_0001.jpg`,
@@ -272,9 +282,25 @@ Two frames of one name, such as a raw and its camera JPEG, or two the
 pattern names alike, are told apart with `-1` on the second
 (`IMG_0001-1.jpg`), `-2` on a third.
 
-Written into the frame's own folder, the name is
-`IMG_0001.greycard.jpg`, so an export can never be taken for, or
-written over, the camera's own `IMG_0001.JPG`.
+In the frame's own folder an export takes the frame's own name, and
+never the place of a file greycard cannot prove it wrote, whatever
+**If it exists** says and however you export. Beside the camera's own
+`IMG_0001.JPG`, the raw's export is `IMG_0001-1.jpg`, and the next
+export finds that file again. An export you have since retouched and
+saved in another program is yours: the next export goes beside it. A
+number that is another raw's or version's name is passed over, so
+`IMG_0001-1.jpg` stays free for `IMG_0001-1.CR3`.
+
+greycard proves a file by the size and hash it notes in the frame's
+history at each export. An export with `--no-sidecars`, or with a
+setting such as `--exposure` in place of the frame's edit, is not noted,
+so there each run adds another file.
+
+Under **Metadata: None** nothing in a JPEG tells it from the camera's,
+so one with the raw's very name is written `IMG_0001.greycard.jpg`.
+Before 0.16.0 every export into the frame's own folder was named that
+way. Those files are left as they are, so the first export of such a
+folder writes every photo again, under **Skip** too.
 
 A file of that name already there follows **If it exists** (below),
 for one frame as for a set.
@@ -283,30 +309,33 @@ for one frame as for a set.
 
 A [version](presets-and-history.md#versions-of-a-frame) is written
 with its name after the frame's: the version Warm of `IMG_0001.CR3`
-becomes `IMG_0001-Warm.jpg`, and `IMG_0001-Warm.greycard.jpg` in the
-frame's own folder. Characters a file name can't hold become `_`.
+becomes `IMG_0001-Warm.jpg`. Characters a file name can't hold become `_`.
 The export is recorded in the version's own history, and the status
 line and the queue name it "IMG_0001 (Warm)".
 
 ### Into a subfolder
 
 Type a folder name in **Subfolder**, such as `export` or `export/web`,
-and each frame goes into that folder inside its own raw's folder, made
-when needed. Frames from three shoots land in three `export` folders,
-one beside each shoot. A name in **Subfolder** wins over the folder
-chosen, so a preset with its own subfolder always writes there.
+and the files go into that folder, made when needed, inside the place
+**Output folder** shows:
+
+| **Output folder** | **Subfolder** | Frames from three shoots go into |
+|---|---|---|
+| Beside each original | empty | each shoot's own folder |
+| Beside each original | `web` | three `web` folders, one in each shoot |
+| `~/Exports` | empty | `~/Exports` |
+| `~/Exports` | `web` | `~/Exports/web` |
+
 Tokens such as `{yyyy}` go in **Name**, not **Subfolder**; a subfolder
 name with `{` or `}` is refused.
 
-The **Output folder** row says so, such as "edited beside each original",
-and so does a line under the field: "Saved in edited beside each
-original." Both show the name as it will be used, so `./export//web/`
-shows as `export/web`: spaces around the name, a leading `./` and
-doubled slashes are cleaned away. A long name is cut at the front in
-the row to fit it; the line under the field has it whole.
+A line under the field says so: "Saved in web beside each original." or
+"Saved in web in the Output folder." It shows the name as it will be
+used, so `./export//web/` shows as `export/web`: spaces around the name,
+a leading `./` and doubled slashes are cleaned away.
 
-The name must go down from the raw's folder. A full path, or one with
-`..`, is refused: the reason shows under the field in yellow, and
+The name must go down from the folder it is made in. A full path, or
+one with `..`, is refused: the reason shows under the field in yellow, and
 **Export** is dimmed until the name is fixed.
 
 ## When a file is already there
@@ -314,22 +343,37 @@ The name must go down from the raw's folder. A full path, or one with
 **If it exists** decides:
 
 - **Increment** writes beside it as `IMG_0001-1.jpg`.
-- **Overwrite** replaces it.
+- **Overwrite** replaces it, whatever it is, a file that another
+  program puts at the name while the frame is being developed too. In
+  the frame's own folder it replaces only a file greycard wrote and
+  nothing has changed since; beside any other it writes a new one.
 - **Overwrite if changed** passes over a file that is already what
   this export would write, and writes over a file greycard made that
   is out of date, such as after you edited the frame, without asking.
-  A file greycard did not make is asked about on the menu below,
-  where **Keep both** writes beside it. A frame whose last export was
+  A file greycard did not make, or cannot prove it made, is asked
+  about on the menu below, where **Keep both** writes beside it. The
+  queue and the command line do not ask: they write beside it, and the
+  next run passes over or updates that new file rather than adding
+  another. greycard proves a file by the frame's own export record, so
+  it cannot prove an export made before 0.14.0, one changed since by
+  another program, or one from the command line with `--no-sidecars` or
+  with a setting such as `--exposure` in place of the frame's edit.
+  Under those two, each run adds another copy. A file that another
+  program puts at the name while the frame is being developed is
+  treated the same way. A frame whose last export was
   made without something its edit names, such as a model that was not
   downloaded, is never passed over.
-- **Skip** leaves it and writes nothing.
+- **Skip** leaves it and writes nothing. In the frame's own folder it
+  does so only for a file greycard wrote and nothing has changed since;
+  beside any other it writes the export.
 
 Under **Overwrite**, greycard first checks for files it would replace;
-under **Overwrite if changed**, for files it did not make.
+under **Overwrite if changed**, for files it cannot prove it made.
 If any are there, a menu lists every one by its full path and asks:
 
 - **Keep both** (the default, and what Enter does) writes each new
-  file beside the old one under the next free name.
+  file beside the old one under the next free name. It never writes
+  over an earlier copy, so answering it again adds another file.
 - **Overwrite**, in red, replaces them. Only a click reaches it.
 - **Cancel** or Esc exports nothing.
 
@@ -342,7 +386,14 @@ card, with a bar, its count and a **Stop** that does the same.
 Each export is also a job on the jobs list, at the right of the top
 bar: its frames and where they go, how far it has got, and a square
 that stops it as Esc does. An export where a frame did not
-go stays on the list, in red, until its **×** dismisses it.
+go stays on the list, in red, until its **×** dismisses it or you quit.
+Its row names each frame that failed and says why.
+
+When it is over, the folder button on the card shows what it wrote in
+your file manager: the file itself, or the folder of several (the first
+one's, if they went to more than one). Turn on **Reveal in file manager
+when done** in the Export menu to have every export do so by itself,
+unless you stopped it.
 
 If an edit uses something this computer has not got, such as a
 Subject mask whose model is not downloaded, the file is still written
@@ -354,35 +405,36 @@ The queue keeps exports to run later, such as a day's picks to send
 once you are done editing.
 
 1. Set up the menu as for an export.
-2. Click **Add to queue**. The set goes to the **Output folder**, or to
-   **Subfolder** when it has a name. Nothing is exported yet.
+2. Click **Add to queue**. The batch goes where **Output folder** and
+   **Subfolder** say now. Nothing is exported yet.
 3. Repeat for other frames or other presets.
 4. When ready, open the Export menu and click **Export the queue**.
 
-What is kept for each set:
+What is kept for each batch:
 
 - the frames, each under its edit as it was when queued (later changes
   to a frame are not used)
 - the menu's choices and the preset's name
 - the destination
 
-The foot of the menu lists the sets, one row each with its preset
+The foot of the menu lists the batches, one row each with its preset
 (or format), its frame count, and its folder, above a count such as
-"2 sets, 3 frames queued". The bin at a row's end removes that set at
-once, without asking, except the set being exported. The queue
+"2 batches, 3 frames queued". The bin at a row's end removes that batch
+at once, without asking, except the batch being exported. The queue
 survives quitting and restarting, and never runs on its own.
 
 When it runs:
 
-- Sets are sent in the order they were added.
+- Batches are sent in the order they were added.
 - **Stop** on the card, or Esc, stops after the frame in hand. The rest stay
   queued.
 - A frame whose file is not there, such as on an unplugged drive,
   stays queued and is named in the status line.
 - A destination folder or a watermark PNG that is not there stops the
   queue, with the reason. Nothing in it is lost.
-- A frame that fails leaves the queue. The status line names it.
-- It does not ask before replacing files: each set uses the **If it
+- A frame that fails leaves the queue. The jobs list names it and
+  says why.
+- It does not ask before replacing files: each batch uses the **If it
   exists** choice it was queued with.
 
 **Clear** empties the whole queue after asking.
@@ -396,12 +448,12 @@ frame it sent.
 Click **EXPORT QUEUE** in Library's left panel to see every queued frame
 as a tile. The tiles are grouped under a heading for each destination,
 such as "JPEG quality 92, long edge 2048, sRGB, to edited beside each
-original", with how many frames go there. Sets whose choices and folder
+original", with how many frames go there. Batches whose choices and folder
 read the same share a heading. A frame queued twice shows twice.
 
 - **Delete**, or **Remove from queue...** in the frame menu, takes
   the selected frames out of the queue after asking. Their files are
-  not touched. A set left with no frames goes. The frames of the set
+  not touched. A batch left with no frames goes. The frames of the batch
   being exported stay.
 - While the queue runs, the frame being written shows a running bar.
 - Double-click a tile, or press **E**, to open the frame as it will
@@ -434,8 +486,9 @@ until you take it off with **×**.
 right-clicked, with its edit (a version as itself), as a 16-bit TIFF
 at full size in the color space the Export menu holds. The file goes
 beside the raw, named after it with `-edit`, such as
-`IMG_0001-edit.greycard.tif`, or `IMG_0001-edit.greycard-1.tif` when
-that is taken. greycard then opens it in the app.
+`IMG_0001-edit.tif`, or `IMG_0001-edit-1.tif` when that is taken.
+greycard then opens it in the app. If the app will not start, the
+status line says so; the TIFF stays, to open in the app yourself.
 
 When the app saves the file, greycard indexes it and shows it beside
 the raw as a frame of its own, in the raw's stack if it has one or in
@@ -497,12 +550,13 @@ greycard export ~/Pictures/shoot out/ --all
 ```
 
 The file is written under the frame's saved edit, and the export is
-added to its history, as in the window. The frames come first, then
+added to its history, as in the window. An unedited raw exports from the
+[default preset](settings.md#preset), as the window shows it. The frames come first, then
 where they go.
 
 | Path or flag | What it does |
 |---|---|
-| `FILE` last | Writes one frame to `FILE`. Its extension (`.jpg`, `.png`, `.tif`, `.webp`) sets the format; another extension, or one of the frames, is refused. |
+| `FILE` last | Writes one frame to `FILE`. Its extension (`.jpg`, `.png`, `.tif`, `.webp`, `.jxl`) sets the format; another extension, or one of the frames, is refused. In the raw's own folder, a `FILE` already there that greycard cannot prove it wrote stays, and the export takes a numbered name beside it, which is printed. |
 | `FOLDER/` last | Writes into a folder: one that exists, or a path ending in `/`. Each frame keeps its own name. |
 | Several frames | Writes each into the folder. A folder among them needs `--all`. |
 | `--also 2,5,7` | With a folder: adds more frames from the opened folder, counted from 0 in the folder's order. |
@@ -515,19 +569,23 @@ where they go.
 | `--preset NAME` | Applies a develop preset first, saved as a step in the history of the frame opened: the file given, or in a folder the one you last had open. Not with `--all`; lay a preset over many files with `greycard presets --apply NAME <files>`, then export. |
 | `--cpu` | Develops on the CPU alone, without the GPU. Slower, and the same file on every machine. The editor's `--export` takes `--cpu-ops` for this. |
 | `--exposure EV`, `--develop-temperature K`, `--agx` | Change this export only, on the frame opened (with `--all` or several frames, on every frame). Not saved to the frame. `--exposure 0` sets the exposure to 0. |
-| `--no-sidecars` | Reads and writes no `.gcd`: each frame exports at its defaults, and nothing is recorded. |
+| `--no-sidecars` | Reads and writes no `.gcd`: each frame exports as an unedited one, a raw from the [default preset](settings.md#preset) if there is one, and nothing is recorded. |
 | `--sidecar-folder` | Writes the `.gcd` into the hidden `.greycard` folder for this run. |
 | `--xmp-sidecars` | Also writes an XMP beside the raw for this run. |
-| `--author NAME`, `--copyright TEXT` | The author and copyright notice written into each file for this run, over the settings' and the camera's. `--author ""` leaves the camera's for this run. |
+| `--author NAME`, `--copyright TEXT` | The author and copyright notice written into each file for this run, over the frame's own, the settings', and the camera's. `--author ""` leaves the camera's for this run. |
 
 **Author and copyright.** Every export can name you and carry your
 notice: EXIF Artist and Copyright, and in the XMP `dc:creator` and
-`dc:rights`, in JPEG, PNG, TIFF, and WebP. Set them once, for the
+`dc:rights`, in JPEG, PNG, TIFF, WebP, and JPEG XL. Set them once, for the
 window's exports and the command line's alike, in **Settings**,
 **Export**: **Author** and **Copyright**, taken on Enter or as the
 menu closes, and written into the next export. Or for one run with
 the two flags. Separate several authors with `;`. Yours replace what
 the camera wrote; with neither set, the camera's stay as they were.
+A creator or a copyright that another program, such as Lightroom, wrote
+into the frame's `.xmp` goes over yours in Settings for that frame, and
+the two flags go over both. The copyright status, the usage terms and their web page,
+and the creator's e-mail and website from there go into the XMP too.
 Under **Metadata: None** nothing is written, yours included, even
 with the flags; the run says so.
 

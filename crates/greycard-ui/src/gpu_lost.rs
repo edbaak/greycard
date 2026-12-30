@@ -32,6 +32,13 @@
 //! and read back, and the start again carries `--after-model-loss`: a
 //! loss in it starts no other, whatever the record says.
 //!
+//! A denoise nobody asked for, the next frame's run ahead, is no model's
+//! evidence: a loss in one puts nothing on record, and it is not run
+//! ahead again, in this run or in one started again after any loss
+//! ([`no_run_ahead_after`]). Under `--cpu-ops` greycard starts again
+//! after it as after a model's loss, since the start does without what
+//! was running.
+//!
 //! The start again carries [`AFTER_DEVICE_LOSS`] beside `--cpu-ops`
 //! too, every time, so the run it starts knows its ops are on the CPU
 //! for a loss and not by the user's hand. That run says so in a banner
@@ -86,6 +93,8 @@ struct Loss<'a> {
     cpu_ops: AtomicBool,
     /// The models' runs under way on the card when it was lost.
     runs: Mutex<Vec<OnCard>>,
+    /// A denoise nobody asked for was under way when it was lost.
+    ahead: AtomicBool,
     /// The quit is under way: a device-lost callback now is the
     /// device let go, not a loss.
     leaving: AtomicBool,
@@ -100,14 +109,16 @@ impl<'a> Loss<'a> {
             lost,
             cpu_ops: AtomicBool::new(false),
             runs: Mutex::new(Vec::new()),
+            ahead: AtomicBool::new(false),
             leaving: AtomicBool::new(false),
             gpu_again: AtomicBool::new(false),
         }
     }
 
     /// The device-lost callback's body: once a run, and not while
-    /// leaving. Keeps the models' runs under way on the card
-    /// (`on_card_now`, in memory: the record is the quit's), tells the
+    /// leaving. Keeps what was under way on the card (`under_way`: the
+    /// models' runs, in memory, since the record is the quit's, and
+    /// whether a run ahead was, which it ends), tells the
     /// worker (`again`: whether it develops the picture on screen again
     /// itself, which it need not when the editor may start again), then
     /// asks for the quit. True when it acted.
@@ -116,14 +127,15 @@ impl<'a> Loss<'a> {
         reason: wgpu::DeviceLostReason,
         message: &str,
         cpu_ops: bool,
-        on_card_now: &dyn Fn() -> Vec<OnCard>,
+        under_way: &dyn Fn() -> (Vec<OnCard>, bool),
         tell_worker: &dyn Fn(bool),
         quit: &dyn Fn(),
     ) -> bool {
         if self.leaving.load(Ordering::SeqCst) || self.lost.swap(true, Ordering::SeqCst) {
             return false;
         }
-        let runs = on_card_now();
+        let (runs, ahead) = under_way();
+        self.ahead.store(ahead, Ordering::SeqCst);
         self.cpu_ops.store(cpu_ops, Ordering::SeqCst);
         let message = if message.is_empty() {
             String::new()
@@ -190,7 +202,10 @@ fn callback(
             reason,
             &message,
             cpu_ops,
-            &greycard_ai::runtime::on_card_now,
+            &|| {
+                let runs = greycard_ai::runtime::on_card_now();
+                (runs, greycard_ai::runtime::HELD.lost_in_ahead())
+            },
             &tell_worker,
             &quit,
         );
@@ -218,6 +233,15 @@ pub(crate) fn offer(cpu_ops: bool, after_device_loss: bool, gpu_retried: bool) -
         (true, false) => Offer::Retry,
         (true, true) => Offer::FailedAgain,
     }
+}
+
+/// Whether nothing is to be denoised ahead in this run for a loss in
+/// the one before it: started again after one (`after_device_loss`), or
+/// by the retry that follows (`gpu_retried`). To the user it is one
+/// session, and a card just lost is not run for a frame nobody asked
+/// for.
+pub(crate) fn no_run_ahead_after(after_device_loss: bool, gpu_retried: bool) -> bool {
+    after_device_loss || gpu_retried
 }
 
 /// The window's banner, as `offer` says. Attempt to Re-Enable GPU
@@ -399,7 +423,8 @@ impl Loss<'_> {
     /// lost device before too). A scripted run fails on any loss. A run
     /// started again after a model's loss (`after_model_loss`) starts no
     /// other. Off `--cpu-ops` it starts again, as it always has; under
-    /// it, only when a model was put off the card and its record landed.
+    /// it, only when a model was put off the card and its record landed,
+    /// or a run ahead was under way.
     fn after_quit(
         &self,
         scripted: bool,
@@ -427,8 +452,11 @@ impl Loss<'_> {
             );
             return AfterQuit::Nothing;
         }
-        let after_model = !models.is_empty();
-        if !self.cpu_ops.load(Ordering::SeqCst) || after_model {
+        let cpu_ops = self.cpu_ops.load(Ordering::SeqCst);
+        // Not run ahead in the start again, so it is without what was
+        // running as it is without a model put off.
+        let after_model = !models.is_empty() || (cpu_ops && self.ahead.load(Ordering::SeqCst));
+        if !cpu_ops || after_model {
             AfterQuit::StartAgain { after_model }
         } else {
             tracing::warn!("greycard saves and quits rather than start again");
@@ -703,11 +731,44 @@ mod tests {
     /// A loss with `runs` under way, then the quit's choice with a
     /// record that lands (`landed`) or not.
     fn lost(cpu_ops: bool, runs: Vec<OnCard>) -> &'static Loss<'static> {
+        lost_beside(cpu_ops, runs, false)
+    }
+
+    /// [`lost`], a denoise nobody asked for under way or not (`ahead`).
+    fn lost_beside(cpu_ops: bool, runs: Vec<OnCard>, ahead: bool) -> &'static Loss<'static> {
         let flag: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
         let loss: &'static Loss<'static> = Box::leak(Box::new(Loss::new(flag)));
         let reason = wgpu::DeviceLostReason::Unknown;
-        assert!(loss.on_lost(reason, "", cpu_ops, &move || runs.clone(), &|_| {}, &|| {}));
+        let under_way = move || (runs.clone(), ahead);
+        assert!(loss.on_lost(reason, "", cpu_ops, &under_way, &|_| {}, &|| {}));
         loss
+    }
+
+    /// A device lost under a denoise nobody asked for puts no model off
+    /// the card, and greycard starts again whether or not its ops were on
+    /// the CPU: that start, and the retry's, run none ahead.
+    #[test]
+    fn a_loss_under_a_run_ahead_starts_again_with_no_model_blamed() {
+        let held = greycard_ai::runtime::Held::new();
+        let on = run("greycard-denoise-best-v20");
+        let (named, ahead) = held.ahead(|| {
+            held.run(Some(&on), || {
+                Ok::<_, String>((held.now(), held.lost_in_ahead()))
+            })
+            .unwrap()
+        });
+        assert!(named.is_empty() && ahead && held.ahead_off());
+        for cpu_ops in [false, true] {
+            assert_eq!(
+                lost_beside(cpu_ops, named.clone(), ahead)
+                    .after_quit(false, false, &|runs| held.put_off(runs)),
+                AfterQuit::StartAgain {
+                    after_model: cpu_ops
+                }
+            );
+        }
+        assert!(no_run_ahead_after(true, false) && no_run_ahead_after(false, true));
+        assert!(!no_run_ahead_after(false, false));
     }
 
     #[test]

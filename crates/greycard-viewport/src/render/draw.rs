@@ -26,8 +26,8 @@ struct Params {
     /// (`Through::Nothing`), or stops where the curves take it in
     /// (`Through::Tap`).
     cubic: [f32; 4],
-    /// Its x: which clipping warnings to paint, 1 the shadows, 2 the
-    /// highlights, 3 both (`Warn::bits`).
+    /// x: clipping warning bitmask (`Warn::bits`, 1 = shadows, 2 = highlights, 3 = both).
+    /// y: Alt+drag clipping view (`View::clipping`, 0 = off, 1 = highlights, 2 = shadows).
     clip: [f32; 4],
     zoom: f32,
     exposure: f32,
@@ -194,6 +194,10 @@ struct Params {
     /// The picture pixels the grain past 1:1 was drawn ahead for
     /// ([`grain_field::area`]), or [`grain_field::NOWHERE`].
     grain_box: [f32; 4],
+    /// What is read past the picture's edge ([`edges::Drawn`]).
+    edge_size: [f32; 4],
+    edge_reach: [f32; 4],
+    edge_within: [f32; 4],
 }
 
 impl Params {
@@ -228,6 +232,7 @@ impl Params {
             .with(Features::GAMUT, !(self.curve > 1.5 && self.curve < 2.5))
             .with(Features::OSHARP, self.osharp[3] > 0.5)
             .with(Features::GRAIN, self.grain0[0] > 0.0)
+            .with(Features::EDGE, self.edge_size[3] > 0.5)
     }
 }
 
@@ -274,6 +279,17 @@ enum Through {
     /// The developed picture stopped where the curves take it in: the
     /// encoded working-space values `tap` names, through no table.
     Tap(Tap),
+}
+
+/// The part of `rect` (x, y, width, height) inside a target of `size`;
+/// none where that is empty.
+pub(super) fn cut_to(rect: (u32, u32, u32, u32), size: (u32, u32)) -> Option<(u32, u32, u32, u32)> {
+    let (x, y, w, h) = rect;
+    let (w, h) = (
+        w.min(size.0.saturating_sub(x)),
+        h.min(size.1.saturating_sub(y)),
+    );
+    (w > 0 && h > 0).then_some((x, y, w, h))
 }
 
 impl Renderer {
@@ -470,6 +486,9 @@ impl Renderer {
                 }
             })
             .unwrap_or([1.0, 1.0]);
+        // What is past its edge, of this renderer's own picture alone.
+        let own = source.map(|(s, _)| s) == self.source.as_ref() && !encoded && !self.encoded;
+        let past = self.edges.for_draw(v, own);
         let (ox, oy, tw, th) = rect.unwrap_or((0, 0, target.width(), target.height()));
         let m = self.output;
         let rail = greycard_render::agx::rail_weights_for(&m);
@@ -520,7 +539,11 @@ impl Renderer {
             persp: [
                 v.persp[0],
                 v.persp[1],
-                if v.empty_black { 1.0 } else { 0.0 },
+                if v.empty_black && !past.shown() {
+                    1.0
+                } else {
+                    0.0
+                },
                 if v.weigh_share { 1.0 } else { 0.0 },
             ],
             cubic: [
@@ -535,7 +558,16 @@ impl Renderer {
                     Through::Monitor | Through::Encoded => 0.0,
                 },
             ],
-            clip: [v.warn.bits() as f32, 0.0, 0.0, 0.0],
+            clip: [
+                v.warn.bits() as f32,
+                match v.clipping {
+                    None => 0.0,
+                    Some(ClipEnd::Highlights) => 1.0,
+                    Some(ClipEnd::Shadows) => 2.0,
+                },
+                0.0,
+                0.0,
+            ],
             zoom: v.zoom,
             exposure: v.source.baseline(&v.light) + v.light.exposure,
             // The shape, then 0 the display curve per channel, 1 a
@@ -734,6 +766,9 @@ impl Renderer {
                 wide_mean::NOWHERE
             },
             grain_box: grain_field::NOWHERE,
+            edge_size: past.size,
+            edge_reach: past.reach,
+            edge_within: past.within,
         };
         // The output sharpen on the developed picture drawn whole: not
         // on the camera's JPEG, nor a compare view's tile.
@@ -754,6 +789,7 @@ impl Renderer {
         let taps = taps.filter(|_| {
             layer != Layer::Overlays
                 || v.warn != Warn::default()
+                || v.clipping.is_some()
                 || self.gamut_marks
                 || v.show_output_sharpen
         });
@@ -885,6 +921,7 @@ impl Renderer {
             let across_view = osharp::OutputSharpen::layers_view(across);
             let wide_mean_view = wide_texture.create_view(&Default::default());
             let grain_view = grain_texture.create_view(&Default::default());
+            let edge_view = past.strips.create_view(&Default::default());
             let texture = |binding: u32, view| gpu::BindGroupEntry {
                 binding,
                 resource: gpu::BindingResource::TextureView(view),
@@ -937,6 +974,7 @@ impl Renderer {
                     },
                     texture(18, &wide_mean_view),
                     texture(19, &grain_view),
+                    texture(20, &edge_view),
                 ],
             });
             pass.set_pipeline(pipeline);
@@ -1085,7 +1123,7 @@ impl Renderer {
         // and no analysis taken of the last one is shown.
         self.scopes.pixels = None;
         self.scopes.new_source();
-        self.redraw = true;
+        self.changed();
     }
 
     /// A picture of encoded sRGB bytes, RGBA, on the GPU: the camera's
@@ -1153,6 +1191,7 @@ impl Renderer {
         tiles: &[Tile],
         peaking: Option<[f32; 3]>,
     ) -> gpu::Texture {
+        let (width, height) = self.held(width, height);
         let target = match &self.target {
             Some(t) if t.width() == width && t.height() == height => t.clone(),
             _ => {
@@ -1180,7 +1219,14 @@ impl Renderer {
             Through::Encoded,
             Part::WHOLE,
         );
-        for tile in tiles {
+        // A tile laid out for a view past the target (`held`) is cut to
+        // it, and one wholly past it not drawn: wgpu refuses a viewport
+        // outside its target.
+        let tiles: Vec<_> = tiles
+            .iter()
+            .filter_map(|t| cut_to(t.rect, (width, height)).map(|rect| (t, rect)))
+            .collect();
+        for &(tile, rect) in &tiles {
             self.draw_source(
                 &mut encoder,
                 &target,
@@ -1188,7 +1234,7 @@ impl Renderer {
                 Some((tile.texture, tile.full)),
                 Through::Encoded,
                 Part {
-                    rect: Some(tile.rect),
+                    rect: Some(rect),
                     layer: Layer::Both,
                 },
             );
@@ -1199,10 +1245,10 @@ impl Renderer {
             // texels over its factor times the zoom.
             let planes: Vec<_> = tiles
                 .iter()
-                .filter_map(|t| {
+                .filter_map(|&(t, rect)| {
                     let zoom = t.view.zoom * self.factor_of(t.texture, t.full) as f32;
                     let blocks = magnify::blocked(t.view.zoom, t.view.pixel, t.view.blocks);
-                    shown_rect(&t.view, t.rect).map(|r| (r, zoom, blocks))
+                    shown_rect(&t.view, rect).map(|r| (r, zoom, blocks))
                 })
                 .take(MOST_RECTS)
                 .collect();
@@ -1250,7 +1296,7 @@ impl Renderer {
     /// before is taken down too, since the window's geometry is the new
     /// picture's from here.
     fn put_up(&mut self, image: &Halves, shared: Option<&Arc<Halves>>) -> bool {
-        self.redraw = true;
+        self.changed();
         let full = (image.width, image.height);
         let fits = reduce::factor(full.0, full.1, self.most_side);
         if self.lent.is_some() {
@@ -1534,7 +1580,7 @@ impl Renderer {
         // and no analysis taken of the last one is shown.
         self.scopes.pixels = None;
         self.scopes.new_source();
-        self.redraw = true;
+        self.changed();
     }
 
     /// Make the card refuse an upload of `texels` or more, its texture
@@ -1554,11 +1600,22 @@ impl Renderer {
         }
     }
 
+    /// A view's size held to the device's largest texture: a window
+    /// past it (a runaway size on Windows, issue 839) would have us ask
+    /// for a target the device refuses, which ends the process. The
+    /// view is then drawn short and stretched over its place.
+    fn held(&self, width: u32, height: u32) -> (u32, u32) {
+        (width.min(self.most_target), height.min(self.most_target))
+    }
+
     /// Draw the view: `width` by `height` display pixels, `zoom` display
     /// pixels per image pixel, the image pixel `center` in the middle.
     pub fn render(&mut self, width: u32, height: u32, v: &View) -> (gpu::Texture, bool) {
+        let (width, height) = self.held(width, height);
+        self.sync_edges(v);
         self.sync_sample(v);
         self.sync_wide(v);
+        let v = &*v.as_drawn();
         let same = !self.redraw
             && self
                 .drawn
@@ -1605,6 +1662,7 @@ impl Renderer {
                         grain,
                         output_sharpen,
                         warn,
+                        clipping,
                         peaking,
                         canvas,
                         source,
@@ -1665,6 +1723,7 @@ impl Renderer {
             // the picture run on over its empty part, which this draw
             // then writes black.
             let overlays = v.warn != Warn::default()
+                || v.clipping.is_some()
                 || v.show_mask.is_some()
                 || v.show_sharpen
                 || v.show_output_sharpen
@@ -1774,4 +1833,144 @@ fn texels_at(full: (u32, u32), k: u32) -> u64 {
 fn above_floor(full: (u32, u32), k: u32) -> bool {
     let (w, h) = reduce::reduced_size(full.0, full.1, k);
     w.max(h) >= FLOOR_SIDE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Params;
+    use std::collections::HashMap;
+    use std::mem::offset_of;
+
+    #[test]
+    fn the_params_are_laid_out_as_the_shader_reads_them() {
+        let module = naga::front::wgsl::parse_str(include_str!("../viewport.wgsl"))
+            .expect("viewport.wgsl parses");
+        let (_, ty) = module
+            .types
+            .iter()
+            .find(|(_, t)| t.name.as_deref() == Some("Params"))
+            .expect("viewport.wgsl has Params");
+        let naga::TypeInner::Struct { members, span } = &ty.inner else {
+            panic!("Params is not a struct");
+        };
+        assert_eq!(*span as usize, std::mem::size_of::<Params>());
+
+        let mut expected: HashMap<String, usize> = HashMap::new();
+        for (name, offset) in [
+            ("view", offset_of!(Params, view)),
+            ("image", offset_of!(Params, image)),
+            ("center", offset_of!(Params, center)),
+            ("frame_origin", offset_of!(Params, frame_origin)),
+            ("frame_size", offset_of!(Params, frame_size)),
+            ("plane", offset_of!(Params, plane)),
+            ("turn0", offset_of!(Params, turn0)),
+            ("turn1", offset_of!(Params, turn1)),
+            ("persp", offset_of!(Params, persp)),
+            ("cubic", offset_of!(Params, cubic)),
+            ("clip", offset_of!(Params, clip)),
+            ("zoom", offset_of!(Params, zoom)),
+            ("exposure", offset_of!(Params, exposure)),
+            ("curve", offset_of!(Params, curve)),
+            ("contrast", offset_of!(Params, contrast)),
+            ("highlights", offset_of!(Params, highlights)),
+            ("shadows", offset_of!(Params, shadows)),
+            ("whites", offset_of!(Params, whites)),
+            ("blacks", offset_of!(Params, blacks)),
+            ("mixer", offset_of!(Params, mixer)),
+            ("shaded", offset_of!(Params, shaded)),
+            ("locals", offset_of!(Params, locals)),
+            ("show_mask", offset_of!(Params, show_mask)),
+            ("color", offset_of!(Params, color)),
+            ("saturation", offset_of!(Params, saturation)),
+            ("vibrance", offset_of!(Params, vibrance)),
+            ("source_turn", offset_of!(Params, source_turn)),
+            ("m0", offset_of!(Params, m0)),
+            ("m1", offset_of!(Params, m1)),
+            ("m2", offset_of!(Params, m2)),
+            ("w0", offset_of!(Params, w0)),
+            ("w1", offset_of!(Params, w1)),
+            ("w2", offset_of!(Params, w2)),
+            ("vignette", offset_of!(Params, vignette)),
+            ("grain0", offset_of!(Params, grain0)),
+            ("grain1", offset_of!(Params, grain1)),
+            ("grain2", offset_of!(Params, grain2)),
+            ("grain3", offset_of!(Params, grain3)),
+            ("canvas", offset_of!(Params, canvas)),
+            ("bw", offset_of!(Params, bw)),
+            ("tint", offset_of!(Params, tint)),
+            ("guide", offset_of!(Params, guide)),
+            ("frame_range", offset_of!(Params, frame_range)),
+            ("tile", offset_of!(Params, tile)),
+            ("look", offset_of!(Params, look)),
+            ("look_min", offset_of!(Params, look_min)),
+            ("look_max", offset_of!(Params, look_max)),
+            ("range", offset_of!(Params, range)),
+            ("detail", offset_of!(Params, detail)),
+            ("detail_k", offset_of!(Params, detail_k)),
+            ("detail_clip", offset_of!(Params, detail_clip)),
+            ("white", offset_of!(Params, white)),
+            ("agx", offset_of!(Params, agx)),
+            ("range_sample", offset_of!(Params, range_sample)),
+            ("minify", offset_of!(Params, minify)),
+            ("tone", offset_of!(Params, tone)),
+            ("osharp", offset_of!(Params, osharp)),
+            ("osharp_taps", offset_of!(Params, osharp_taps)),
+            ("osharp_sigma", offset_of!(Params, osharp_sigma)),
+            ("osharp_n", offset_of!(Params, osharp_n)),
+            ("osharp_threshold", offset_of!(Params, osharp_threshold)),
+            ("osharp_reads", offset_of!(Params, osharp_reads)),
+            ("profile", offset_of!(Params, profile)),
+            ("vignette_place", offset_of!(Params, vignette_place)),
+            ("g_rail", offset_of!(Params, g_rail)),
+            ("g_bound", offset_of!(Params, g_bound)),
+            ("g_roll", offset_of!(Params, g_roll)),
+            ("wide_box", offset_of!(Params, wide_box)),
+            ("grain_box", offset_of!(Params, grain_box)),
+            ("edge_size", offset_of!(Params, edge_size)),
+            ("edge_reach", offset_of!(Params, edge_reach)),
+            ("edge_within", offset_of!(Params, edge_within)),
+        ] {
+            assert!(expected.insert(name.into(), offset).is_none(), "{name}");
+        }
+        for (name, offset, count) in [
+            ("ok_in", offset_of!(Params, ok_in), 3),
+            ("ok_out", offset_of!(Params, ok_out), 3),
+            ("mix_hue", offset_of!(Params, mix_hue), 2),
+            ("mix_sat", offset_of!(Params, mix_sat), 2),
+            ("mix_lum", offset_of!(Params, mix_lum), 2),
+            ("bw_w", offset_of!(Params, bw_w), 2),
+            ("look_in", offset_of!(Params, look_in), 3),
+            ("look_out", offset_of!(Params, look_out), 3),
+            ("pro_in", offset_of!(Params, pro_in), 3),
+            ("pro_out", offset_of!(Params, pro_out), 3),
+            ("g_srgb", offset_of!(Params, g_srgb), 3),
+            ("g_unsrgb", offset_of!(Params, g_unsrgb), 3),
+            ("g_from", offset_of!(Params, g_from), 3),
+            ("g_lms", offset_of!(Params, g_lms), 3),
+            ("g_cube", offset_of!(Params, g_cube), 3),
+        ] {
+            for k in 0..count {
+                let member_name = format!("{name}{k}");
+                assert!(
+                    expected
+                        .insert(member_name.clone(), offset + 16 * k)
+                        .is_none(),
+                    "{member_name}"
+                );
+            }
+        }
+
+        for member in members {
+            let name = member.name.as_deref().expect("named Params member");
+            let offset = expected
+                .remove(name)
+                .unwrap_or_else(|| panic!("unexpected shader member Params.{name}"));
+            assert_eq!(member.offset as usize, offset, "Params.{name}");
+        }
+        assert!(
+            expected.is_empty(),
+            "Rust Params fields missing from shader: {:?}",
+            expected.keys().collect::<Vec<_>>()
+        );
+    }
 }

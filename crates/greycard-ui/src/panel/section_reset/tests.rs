@@ -3,6 +3,7 @@ use greycard_edit::{Adjustment, Demosaic, DisplayCurve, LocalWhite, WhiteBalance
 use slint::platform::WindowEvent;
 
 use super::*;
+use crate::AltView;
 use crate::panel::edit::read_edit;
 use crate::testing::{click, folder, header_reset, state_for, window};
 
@@ -69,6 +70,9 @@ fn moved() -> Edit {
     e.film.enabled = true;
     e.film.negative = "kodak_portra_400".into();
     e.film.base = Some(-0.3);
+    e.film.set_halation(0.0);
+    e.film.set_grain(1.5);
+    e.film.format = greycard_edit::FilmFormat::FourFive;
     e.demosaic = Demosaic::Rcd;
     e.highlight_fill = Some("hl-1".into());
     e.geometry.crop = Some(Crop {
@@ -79,11 +83,14 @@ fn moved() -> Edit {
     });
     e.geometry.aspect = Aspect::Original;
     e.geometry.portrait = true;
+    e.geometry.past_edge = true;
+    e.geometry.fill_edge = true;
     e.geometry.turns = 1;
     e.geometry.flip = true;
     e.geometry.angle = 3.0;
     e.geometry.vertical = 5.0;
     e.geometry.horizontal = -2.0;
+    e.geometry.desqueeze = 1.5;
     e
 }
 
@@ -120,6 +127,10 @@ fn every_header_reset_puts_back_what_a_new_edit_has() {
         reset_section(&mut all, &original, None, name);
     }
     assert_eq!(all, original, "every section reset is a new edit");
+    // The fill of its corners alone is the Crop section moved.
+    let mut filled = original.clone();
+    filled.geometry.fill_edge = true;
+    assert!(!section_at_reset(&filled, &original, None, "crop"));
     // Not a section here: no reset, nothing moved.
     for name in ["mask", "retouch", "proof", "monitor", "metadata"] {
         let mut e = moved.clone();
@@ -172,6 +183,40 @@ fn every_header_reset_puts_back_what_a_new_edit_has() {
     assert!(!reset_section(&mut e, &original, Some(0), "noise"));
     assert!(!reset_section(&mut e, &original, Some(5), "light"));
     assert_eq!(e, masked);
+}
+
+/// The film switched on and off again keeps the stocks it named, and
+/// its reset is hidden: off, it renders as one never touched. Switched
+/// back on it is lit, with the same stocks; off where a new edit has
+/// it on, it is lit too.
+#[test]
+fn the_films_reset_is_hidden_once_it_is_off_again() {
+    let (app, state) = open_with(Edit::default());
+    let pack = greycard_engine::film::made_pack();
+    crate::panel::film::offer(&app, pack.clone());
+    assert!(!live(&app, "film"), "never touched");
+    let switch = |on: bool| {
+        app.set_film_enabled(on);
+        app.invoke_develop_changed();
+        save(&app, &state);
+    };
+    switch(true);
+    let on = current(&state).film;
+    assert!(on.enabled && !on.negative.is_empty() && !on.paper.is_empty());
+    assert!(live(&app, "film"), "on");
+    switch(false);
+    let off = current(&state).film;
+    assert!(!off.enabled);
+    assert_eq!((&off.negative, &off.paper), (&on.negative, &on.paper));
+    assert!(!live(&app, "film"), "off again");
+    switch(true);
+    let again = current(&state).film;
+    assert_eq!((again.negative, again.paper), (on.negative, on.paper));
+    assert!(live(&app, "film"), "on once more");
+
+    let mut start = Edit::default();
+    start.film.enabled = true;
+    assert!(!section_at_reset(&Edit::default(), &start, None, "film"));
 }
 
 /// Each header in `app.slint` that draws a reset is wired to its own
@@ -488,6 +533,10 @@ fn color_grading_resets_through_its_header_beside_its_button() {
     edit.grading.balance = 0.5;
     edit.grading.shadows.hue = 200.0;
     edit.grading.shadows.saturation = 0.4;
+    edit.grading.harmonize(
+        Some(greycard_edit::harmony::Rule::Triad),
+        greycard_edit::grading::Range::Shadows,
+    );
     edit.tint.amount = 0.2;
     let (app, state) = open_with(edit.clone());
     let mut expect = edit.clone();
@@ -523,6 +572,7 @@ fn the_crop_resets_through_its_header() {
     edit.geometry.aspect = Aspect::Ratio { w: 1.0, h: 1.0 };
     edit.geometry.angle = 2.0;
     edit.geometry.vertical = 4.0;
+    edit.geometry.desqueeze = 1.33;
     let (app, state) = open_with(edit.clone());
     app.set_panel_tab("Crop".into());
     app.invoke_tab_changed("Crop".into());
@@ -532,6 +582,7 @@ fn the_crop_resets_through_its_header() {
     resets_through_the_window(&app, &state, "CropSection", "crop", &expect);
     let mut expect = edit.clone();
     expect.geometry.vertical = 0.0;
+    expect.geometry.desqueeze = 1.0;
     resets_through_the_window(&app, &state, "PerspectiveSection", "perspective", &expect);
 }
 
@@ -1074,10 +1125,12 @@ fn review_rotate_property() {
                                     stretch,
                                     shear,
                                     strength,
+                                    desqueeze: 1.0,
                                     crop,
                                     aspect,
                                     portrait,
                                     past_edge: false,
+                                    fill_edge: false,
                                     decided: false,
                                 };
                                 for s in &seqs {
@@ -1497,4 +1550,307 @@ fn the_tool_strips_dots_follow_an_undo_and_a_redo() {
     assert_eq!(dots(&app), [false; 6]);
     app.invoke_redo();
     assert_eq!(dots(&app), lit);
+}
+
+/// Dispatch a window-level Alt key press or release.
+fn alt_key(app: &App, down: bool) {
+    window_key(app, slint::platform::Key::Alt, down);
+}
+
+/// Dispatch a window-level press or release of `key`.
+fn window_key(app: &App, key: slint::platform::Key, down: bool) {
+    use slint::platform::WindowEvent;
+    let text: slint::SharedString = key.into();
+    app.window().dispatch_event(if down {
+        WindowEvent::KeyPressed { text }
+    } else {
+        WindowEvent::KeyReleased { text }
+    });
+    slint::platform::update_timers_and_animations();
+}
+
+/// Dispatch a left-button press, release, or move at `at`.
+fn pointer(app: &App, at: (f32, f32), pressed: Option<bool>) {
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let position = slint::LogicalPosition::new(at.0, at.1);
+    let button = PointerEventButton::Left;
+    app.window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    match pressed {
+        Some(true) => app
+            .window()
+            .dispatch_event(WindowEvent::PointerPressed { position, button }),
+        Some(false) => app
+            .window()
+            .dispatch_event(WindowEvent::PointerReleased { position, button }),
+        None => {}
+    }
+    slint::platform::update_timers_and_animations();
+}
+
+/// Holding Alt on a slider shows highlight clipping for Exposure, Highlights,
+/// and Whites, and shadow clipping for Shadows, Blacks, and Dehaze. The two
+/// Threshold sliders show their sharpening masks, and other sliders show
+/// nothing.
+#[test]
+fn alt_with_a_held_slider_shows_what_it_moves() {
+    let (app, _state) = open_with(Edit::default());
+    app.set_collapsed_light(false);
+    app.set_collapsed_detail(false);
+    app.set_collapsed_sharpen(false);
+    app.set_sharpen_auto_threshold(false);
+    app.set_collapsed_output_sharpen(false);
+    // Make the window tall enough to lay out every section without scrolling.
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 4000.0));
+    crate::testing::settle(&app);
+    for (section, slider, shows) in [
+        ("LightSection", "exposure", AltView::Highlights),
+        ("LightSection", "contrast-slider", AltView::None),
+        ("LightSection", "highlights-slider", AltView::Highlights),
+        ("LightSection", "midtones-slider", AltView::None),
+        ("LightSection", "shadows-slider", AltView::Shadows),
+        ("LightSection", "whites-slider", AltView::Highlights),
+        ("LightSection", "blacks-slider", AltView::Shadows),
+        ("DetailSection", "clarity-slider", AltView::None),
+        ("DetailSection", "dehaze-slider", AltView::Shadows),
+        ("SharpenSection", "threshold-slider", AltView::SharpenMask),
+        (
+            "OutputSharpenSection",
+            "threshold-slider",
+            AltView::OutputSharpenMask,
+        ),
+    ] {
+        let (at, size) =
+            crate::testing::section_bounds(&app, section, &format!("{section}::{slider}"));
+        let p = (at.x + size.width * 0.6, at.y + size.height / 2.0);
+        alt_key(&app, true);
+        assert_eq!(app.get_alt_view(), AltView::None, "{slider}: Alt alone");
+        pointer(&app, p, Some(true));
+        assert_eq!(app.get_alt_view(), shows, "{slider}: held");
+        pointer(&app, p, Some(false));
+        assert_eq!(app.get_alt_view(), AltView::None, "{slider}: released");
+        alt_key(&app, false);
+    }
+}
+
+/// Pressing and releasing Alt mid-drag turns the clipping preview on and off
+/// without interrupting the drag.
+#[test]
+fn alt_in_the_middle_of_a_drag_shows_the_clipping_at_once() {
+    let (app, _state) = open_with(Edit::default());
+    app.set_collapsed_light(false);
+    slint::platform::update_timers_and_animations();
+    let (at, size) = crate::testing::section_bounds(&app, "LightSection", "LightSection::exposure");
+    let y = at.y + size.height / 2.0;
+    let x = at.x + size.width * 0.6;
+    pointer(&app, (x, y), Some(true));
+    pointer(&app, (x + 20.0, y), None);
+    assert_eq!(app.get_alt_view(), AltView::None, "plain drag");
+    let moved = app.get_exposure();
+    alt_key(&app, true);
+    assert_eq!(app.get_alt_view(), AltView::Highlights);
+    pointer(&app, (x + 40.0, y), None);
+    assert!(app.get_exposure() > moved, "drag continues with Alt held");
+    alt_key(&app, false);
+    assert_eq!(app.get_alt_view(), AltView::None);
+    pointer(&app, (x + 40.0, y), Some(false));
+}
+
+/// A click on the RGB histogram that slips a few pixels changes nothing and
+/// records no step; past the dead zone the drag starts from its edge, with
+/// no jump, and goes on inside it.
+#[test]
+fn a_click_on_the_histogram_moves_no_tone() {
+    let (app, state) = open_with(Edit::default());
+    app.set_scope("RGB".into());
+    slint::platform::update_timers_and_animations();
+    let (at, size) = crate::testing::by_id(&app, "PanelHead::scope-box");
+    let (x, y) = (at.x + size.width * 0.5, at.y + size.height / 2.0);
+    let before = steps(&state);
+    for off in [3.0, -3.0] {
+        pointer(&app, (x, y), Some(true));
+        pointer(&app, (x + off, y), None);
+        assert_eq!(app.get_exposure(), 0.0, "{off} px");
+        pointer(&app, (x + off, y), Some(false));
+    }
+    save(&app, &state);
+    assert_eq!(steps(&state), before, "no step");
+
+    pointer(&app, (x, y), Some(true));
+    pointer(&app, (x + 5.0, y), None);
+    let first = app.get_exposure();
+    assert!(
+        first > 0.0 && first < 8.0 / size.width,
+        "a pixel past the zone moves it a pixel's worth, not {first}"
+    );
+    pointer(&app, (x + 2.0, y), None);
+    assert!(app.get_exposure() < 0.0, "back past where it started");
+    pointer(&app, (x + 2.0, y), Some(false));
+}
+
+/// Shift moves a tone a tenth as far on the RGB histogram. When Shift
+/// changes mid-drag, the tone carries on from where it is.
+#[test]
+fn shift_makes_a_histogram_drag_fine() {
+    let (app, _state) = open_with(Edit::default());
+    app.set_scope("RGB".into());
+    slint::platform::update_timers_and_animations();
+    let (at, size) = crate::testing::by_id(&app, "PanelHead::scope-box");
+    let (x, y) = (at.x + size.width * 0.5, at.y + size.height / 2.0);
+    // One twentieth of the width is 0.2 EV plain, or 0.02 EV with Shift.
+    let step = size.width * 0.05;
+    let shift = |down| window_key(&app, slint::platform::Key::Shift, down);
+    let mut seen = Vec::new();
+    shift(true);
+    pointer(&app, (x, y), Some(true));
+    pointer(&app, (x + 4.0 + 2.0 * step, y), None);
+    seen.push(app.get_exposure());
+    shift(false);
+    pointer(&app, (x + 4.0 + 2.0 * step, y), None);
+    seen.push(app.get_exposure());
+    pointer(&app, (x + 4.0 + 3.0 * step, y), None);
+    seen.push(app.get_exposure());
+    shift(true);
+    pointer(&app, (x + 4.0 + 4.0 * step, y), None);
+    seen.push(app.get_exposure());
+    // Let go ahead of the assertions: the window's keys must not
+    // outlive a failed test.
+    shift(false);
+    pointer(&app, (x + 4.0 + 4.0 * step, y), Some(false));
+
+    // Past Shadows' +2 EV limit, Shift fine-tunes back from the limit
+    // and not from how far past it the pointer went.
+    let sx = at.x + size.width * 0.2;
+    let far = sx + 4.0 + size.width * 0.8;
+    pointer(&app, (sx, y), Some(true));
+    pointer(&app, (far, y), None);
+    let limit = app.get_shadows();
+    shift(true);
+    pointer(&app, (far - step, y), None);
+    let backed = app.get_shadows();
+    shift(false);
+    pointer(&app, (far - step, y), Some(false));
+
+    // Shift pressed inside the dead zone counts from the zone's edge,
+    // and Blacks takes the same tenth of its own range.
+    let bx = at.x + size.width * 0.05;
+    pointer(&app, (bx, y), Some(true));
+    pointer(&app, (bx + 2.0, y), None);
+    shift(true);
+    pointer(&app, (bx + 4.0 + size.width * 0.5, y), None);
+    let blacks = app.get_blacks();
+    shift(false);
+    pointer(&app, (bx + 4.0 + size.width * 0.5, y), Some(false));
+
+    for (got, want) in seen.iter().zip([0.04, 0.04, 0.24, 0.26]) {
+        assert!((got - want).abs() < 0.005, "{seen:?}");
+    }
+    assert_eq!(limit, 2.0);
+    assert!(
+        (backed - 1.98).abs() < 0.005,
+        "back from the limit: {backed}"
+    );
+    assert!((blacks - 0.03).abs() < 0.002, "blacks: {blacks}");
+}
+
+/// Dragging the RGB histogram moves the tone zone it starts on, keeps
+/// `SliderHold` held for one history step, and supports the Alt clipping
+/// preview even after a panel button had focus. Right-button drags, masked
+/// edits, and drags with LIGHT turned off do nothing.
+#[test]
+fn a_drag_on_the_histogram_moves_the_tone_it_starts_on() {
+    let (app, _state) = open_with(Edit::default());
+    app.set_scope("RGB".into());
+    slint::platform::update_timers_and_animations();
+    let (at, size) = crate::testing::by_id(&app, "PanelHead::scope-box");
+    let y = at.y + size.height / 2.0;
+    let held = || app.global::<crate::SliderHold>().get_held();
+    let read = || {
+        [
+            app.get_blacks(),
+            app.get_shadows(),
+            app.get_exposure(),
+            app.get_highlights(),
+            app.get_whites(),
+        ]
+    };
+    for (tone, from, shows, want) in [
+        (0, 0.05, AltView::Shadows, 0.06),
+        (1, 0.2, AltView::Shadows, 0.4),
+        (2, 0.5, AltView::Highlights, 0.4),
+        (3, 0.8, AltView::Highlights, 0.4),
+        (4, 0.95, AltView::Highlights, -0.4),
+    ] {
+        let before = read();
+        let x = at.x + size.width * from;
+        // Past the dead zone, a tenth of the width.
+        let to = x + (size.width * 0.1 + 4.0) * if want < 0.0 { -1.0 } else { 1.0 };
+        pointer(&app, (x, y), Some(true));
+        assert!(held(), "SliderHold stays active during drag");
+        pointer(&app, (to, y), None);
+        alt_key(&app, true);
+        assert_eq!(app.get_alt_view(), shows, "tone {tone}");
+        alt_key(&app, false);
+        assert_eq!(
+            app.get_alt_view(),
+            AltView::None,
+            "tone {tone}: Alt released"
+        );
+        pointer(&app, (to, y), Some(false));
+        assert!(!held());
+        for (i, (now, was)) in read().into_iter().zip(before).enumerate() {
+            let want = if i == tone { was + want } else { was };
+            assert!(
+                (now - want).abs() < 0.005,
+                "tone {tone}: {i} at {now}, expected {want}"
+            );
+        }
+    }
+    // Releasing Alt during a histogram drag still clears the overlay after a
+    // panel button held keyboard focus, even though buttons have no
+    // key-released handler.
+    let (ub, us) = crate::testing::by_id(&app, "PanelHead::undo-button");
+    click(&app, ub.x + us.width / 2.0, ub.y + us.height / 2.0);
+    let x = at.x + size.width * 0.5;
+    pointer(&app, (x, y), Some(true));
+    alt_key(&app, true);
+    assert_eq!(app.get_alt_view(), AltView::Highlights);
+    alt_key(&app, false);
+    assert_eq!(
+        app.get_alt_view(),
+        AltView::None,
+        "Alt release heard after button focus"
+    );
+    pointer(&app, (x, y), Some(false));
+    // Right-button drag on the histogram does not adjust tones.
+    {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        let before = read();
+        let p0 = slint::LogicalPosition::new(x, y);
+        let p1 = slint::LogicalPosition::new(x + 40.0, y);
+        app.window()
+            .dispatch_event(WindowEvent::PointerMoved { position: p0 });
+        app.window().dispatch_event(WindowEvent::PointerPressed {
+            position: p0,
+            button: PointerEventButton::Right,
+        });
+        app.window()
+            .dispatch_event(WindowEvent::PointerMoved { position: p1 });
+        app.window().dispatch_event(WindowEvent::PointerReleased {
+            position: p1,
+            button: PointerEventButton::Right,
+        });
+        slint::platform::update_timers_and_animations();
+        assert_eq!(read(), before, "right-drag ignored");
+    }
+    // Inactive when a mask is selected or LIGHT is disabled.
+    for (target, light) in [(1, true), (0, false)] {
+        app.set_target(target);
+        app.set_light_enabled(light);
+        slint::platform::update_timers_and_animations();
+        let before = read();
+        crate::testing::drag(&app, &[(x, y), (x + 40.0, y)]);
+        assert_eq!(read(), before, "target {target}, LIGHT {light}");
+    }
 }

@@ -4,10 +4,12 @@ use std::rc::Rc;
 use greycard_core::CameraProfile;
 use greycard_core::color::{Matrix3, resolve_white_balance};
 use greycard_edit::grading::{Grading, Range, Wheel};
+use greycard_edit::harmony::{Harmony, Rule};
 use greycard_edit::mixer::BANDS;
 use greycard_edit::{Edit, LocalWhite, Tint, WhiteBalance, WhiteShift};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
+use crate::panel::by_name;
 use crate::worker::{WhiteBase, Worker};
 use crate::{App, Shared, State, finish, wheel};
 
@@ -101,6 +103,11 @@ pub(crate) fn choose_grade_range(app: &App, i: usize) {
     show_grade_range(app);
     draw_wheels(app);
     app.window().request_redraw();
+}
+
+/// The grading wheel `hand` is, `wheel-hand`'s 0 to 2.
+fn range_of(hand: i32) -> Range {
+    Range::from_index(hand.max(0) as usize).unwrap_or(Range::Highlights)
 }
 
 /// `wheel-hand` for the tint's ring; 0 to 2 are the grading wheels.
@@ -248,13 +255,12 @@ fn drag_to(app: &App, d: &mut WheelDrag, at: (f32, f32)) {
         show_tint(app);
         app.window().request_redraw();
     } else {
-        let i = (d.hand.max(0) as usize).min(2);
-        let mut hues = grade_values(app.get_grade_hues());
-        let mut sats = grade_values(app.get_grade_saturations());
-        (hues[i], sats[i]) = (hue, amount);
-        app.set_grade_hues(grade_model(&hues));
-        app.set_grade_saturations(grade_model(&sats));
-        choose_grade_range(app, i);
+        let range = range_of(d.hand);
+        change_wheels(app, |g| {
+            g.turn(range, hue);
+            g.wheel_mut(range).saturation = amount;
+        });
+        choose_grade_range(app, range.index());
     }
     app.set_wheel_guide(wheel_guide(d.hold(), (hue, amount), hand_size(app, d.hand)));
 }
@@ -413,14 +419,13 @@ pub(crate) fn set_hand_hue(app: &App, hand: i32, hue: f32, chroma: f32) {
         app.set_tint_amount(picked_amount(app.get_tint_amount(), chroma));
         show_tint(app);
     } else {
-        let i = (hand.max(0) as usize).min(2);
-        let mut hues = grade_values(app.get_grade_hues());
-        hues[i] = hue;
-        app.set_grade_hues(grade_model(&hues));
-        let mut sats = grade_values(app.get_grade_saturations());
-        sats[i] = picked_amount(sats[i], chroma);
-        app.set_grade_saturations(grade_model(&sats));
-        choose_grade_range(app, i);
+        let range = range_of(hand);
+        change_wheels(app, |g| {
+            g.turn(range, hue);
+            let w = g.wheel_mut(range);
+            w.saturation = picked_amount(w.saturation, chroma);
+        });
+        choose_grade_range(app, range.index());
     }
     app.invoke_view_changed();
 }
@@ -470,6 +475,7 @@ pub(crate) fn read_grading(app: &App) -> Grading {
     let mut grading = Grading {
         enabled: app.get_grading_enabled(),
         balance: app.get_grade_balance().clamp(-1.0, 1.0),
+        harmony: read_harmony(app),
         ..Grading::default()
     };
     for range in Range::ALL {
@@ -481,9 +487,106 @@ pub(crate) fn read_grading(app: &App) -> Grading {
     grading
 }
 
-/// Update the three wheels' vector markers, and populate or resize
-/// their cached backdrops when the enlarged wheel or display size
-/// changes.
+/// The harmony as the panel holds it.
+fn read_harmony(app: &App) -> Option<Harmony> {
+    let h = app.get_grade_harmony();
+    Some(Harmony {
+        rule: Rule::from_name(&h.rule)?,
+        anchor: range_of(h.anchor),
+        swapped: h.swapped,
+    })
+}
+
+/// The harmony menu's key for no rule.
+const NO_RULE: &str = "off";
+
+/// The wheels and the harmony of `grading` onto the panel, and what
+/// follows from the harmony for its controls.
+fn put_wheels(app: &App, grading: &Grading) {
+    let place = |r: Range| r.index() as i32;
+    app.set_grade_hues(grade_model(&grading.hues()));
+    app.set_grade_saturations(grade_model(
+        &Range::ALL.map(|r| grading.wheel(r).saturation),
+    ));
+    app.set_grade_harmony(match grading.harmony {
+        Some(h) => {
+            let [first, second] = h.others();
+            crate::GradeHarmony {
+                rule: h.rule.name().into(),
+                anchor: place(h.anchor),
+                swapped: h.swapped,
+                swaps: h.rule.swaps(),
+                first: place(first),
+                second: place(second),
+                free: h.free().map_or(-1, place),
+            }
+        }
+        None => crate::GradeHarmony {
+            rule: NO_RULE.into(),
+            free: -1,
+            ..Default::default()
+        },
+    });
+}
+
+/// A change to the wheels by [`Grading`]'s own ways, which keep a
+/// harmony's wheels together: every hue the panel sets goes through
+/// here.
+fn change_wheels(app: &App, change: impl FnOnce(&mut Grading)) {
+    let mut grading = read_grading(app);
+    change(&mut grading);
+    put_wheels(app, &grading);
+}
+
+/// The grading onto the panel, whole: an edit shown, or a reset.
+pub(crate) fn show_grading(app: &App, grading: &Grading) {
+    app.set_grading_enabled(grading.enabled);
+    app.set_grade_balance(grading.balance);
+    put_wheels(app, grading);
+    show_grade_range(app);
+    draw_wheels(app);
+}
+
+/// A linked wheel's offset from the anchor as the panel writes it: a
+/// sign and whole degrees, none on a hue the same as the anchor's.
+fn offset_words(offset: f32) -> String {
+    match offset {
+        o if o > 0.0 => format!("+{o:.0}\u{b0}"),
+        o if o < 0.0 => format!("\u{2212}{:.0}\u{b0}", -o),
+        _ => "0\u{b0}".into(),
+    }
+}
+
+/// How far out a linked wheel's tick runs, of the rim's radius.
+const TICK: [f32; 2] = [0.8, 0.94];
+
+/// Wheel `range` of `grading` as its harmony has it, in a wheel `n`
+/// pixels across: its offset, and the tick at its hue just inside the
+/// rim, on [`wheel_guide`]'s coordinates. Nothing on a free wheel.
+pub(crate) fn wheel_link(grading: &Grading, range: Range, n: usize) -> crate::WheelLink {
+    let Some((h, offset)) = grading
+        .harmony
+        .and_then(|h| h.offset(range).map(|o| (h, o)))
+    else {
+        return crate::WheelLink::default();
+    };
+    let rim = 0.5 - 1.0 / n as f32;
+    let (s, c) = grading.wheel(range).hue.to_radians().sin_cos();
+    let [(x0, y0), (x1, y1)] = TICK.map(|t| (0.5 + t * rim * c, 0.5 - t * rim * s));
+    crate::WheelLink {
+        linked: true,
+        anchor: range == h.anchor,
+        offset: offset_words(offset).into(),
+        x0,
+        y0,
+        x1,
+        y1,
+    }
+}
+
+/// Update the three wheels' vector markers and their harmony's ticks
+/// and offsets, and populate or resize their cached backdrops when the
+/// enlarged wheel or display size changes.
 pub(crate) fn draw_wheels(app: &App) {
     let grading = read_grading(app);
     let big = app.get_grade_big();
@@ -513,6 +616,11 @@ pub(crate) fn draw_wheels(app: &App) {
         })
         .collect();
     app.set_grade_markers(ModelRc::new(VecModel::from(markers)));
+    let links: Vec<crate::WheelLink> = Range::ALL
+        .iter()
+        .map(|&r| wheel_link(&grading, r, sizes[r.index()]))
+        .collect();
+    app.set_grade_links(ModelRc::new(VecModel::from(links)));
 }
 
 /// Fallback backdrop widths before layout or in headless tests.
@@ -619,68 +727,125 @@ fn render_hue_circle(n: usize) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
 /// The panel's white balance: as shot, temperature, tint.
 pub(crate) type WhiteKey = (bool, f32, f32);
 
+/// The camera profile the panel's edit is converted through
+/// ([`through`]): what its temperature and tint are read by, also
+/// while the frame's Original shows.
+pub(crate) fn white_profile(st: &mut State) -> Option<CameraProfile> {
+    kept_profile(st, false)
+}
+
+/// The camera profile the picture on the GPU is drawn through: the
+/// frame's Original's while that shows, else the edit's.
+fn drawn_profile(st: &mut State) -> Option<CameraProfile> {
+    kept_profile(st, true)
+}
+
+/// The edit's profile, or with `drawn` the Original's while it shows.
+/// While the one named is being read off this thread, `None`, or with
+/// `drawn` the last one in hand, which the draw may stand on and no
+/// value may be made from.
+///
+/// Resolved once per choice and kept. The preview matrices were built
+/// through whichever profile was in hand, so a change throws them
+/// away; the picture on the GPU is left alone, since the develop that
+/// follows the change replaces it and brings its own base.
+fn kept_profile(st: &mut State, drawn: bool) -> Option<CameraProfile> {
+    let camera = match crate::panel::original::shown(st).filter(|_| drawn) {
+        Some(original) => &original.camera,
+        None => &st.develop.edit.camera,
+    };
+    let had = st.develop.white_profile.as_ref();
+    if had.is_none_or(|(had, _)| had != camera.profile.name()) {
+        let choice = camera.profile.clone();
+        let original = drawn && crate::panel::original::shown(st).is_some();
+        let read = if original {
+            original_profile(st, &choice)
+        } else {
+            edit_profile(st, &choice)
+        };
+        let Some(read) = read else {
+            let stands = st.develop.white_profile.as_ref().filter(|_| drawn);
+            return stands.map(|(_, p)| p.clone());
+        };
+        let profile = through(st, read);
+        st.develop.white_profile = profile.map(|p| (choice.name().to_string(), p));
+        st.develop.white_cache = None;
+    }
+    st.develop.white_profile.as_ref().map(|(_, p)| p.clone())
+}
+
+type Read = Option<std::sync::Arc<greycard_core::color::Profile>>;
+
+/// The profile the edit's camera section names, or `None` while it is
+/// being read (`by_name::profile`).
+fn edit_profile(st: &mut State, choice: &greycard_edit::camera::ProfileChoice) -> Option<Read> {
+    by_name::profile(st, |st| &mut st.develop.by_name.profile, choice)
+}
+
+/// [`edit_profile`] for the frame's Original.
+pub(crate) fn original_profile(
+    st: &mut State,
+    choice: &greycard_edit::camera::ProfileChoice,
+) -> Option<Read> {
+    by_name::profile(st, |st| &mut st.develop.by_name.original_profile, choice)
+}
+
+/// Whether the profile the panel's values are read by is in hand: not
+/// while it is being read. Of a picture, which has none, always.
+pub(crate) fn profile_in_hand(st: &mut State) -> bool {
+    if open_is_picture(st) {
+        return true;
+    }
+    let choice = st.develop.edit.camera.profile.clone();
+    let had = st.develop.white_profile.as_ref();
+    had.is_some_and(|(had, _)| had == choice.name()) || edit_profile(st, &choice).is_some()
+}
+
+/// The profile the open frame is converted through: the DCP read, else
+/// the file's own.
+pub(crate) fn through(st: &State, read: Read) -> Option<CameraProfile> {
+    read.map(|p| p.camera.clone())
+        .or_else(|| st.develop.frame.as_ref().map(|(_, p)| (**p).clone()))
+}
+
 /// The working-space matrix that takes the image on the GPU from the
 /// white balance it was developed at to the panel's: the panel's camera
 /// to working matrix, the ratio of the gains, and the inverse of the
 /// base's. Exact for the matrix and the gains; the demosaic and the
 /// highlights saw the old gains, which is what the develop that follows
 /// corrects.
-/// The camera profile the develop is converting through: the edit's
-/// DCP when it names one that reads, else the file's own.
-///
-/// Resolved once per choice and kept. The preview matrices were built
-/// through whichever profile was in hand, so a change throws them
-/// away; the picture on the GPU is left alone, since the develop that
-/// follows the change replaces it and brings its own base.
-pub(crate) fn white_profile(st: &mut State) -> Option<CameraProfile> {
-    let want = st.develop.edit.camera.profile.name();
-    if st
-        .develop
-        .white_profile
-        .as_ref()
-        .is_none_or(|(had, _)| had != want)
-    {
-        let want = want.to_string();
-        let chosen = st
-            .develop
-            .edit
-            .camera
-            .profile(&greycard_edit_io::Stores::user())
-            .map(|p| p.camera.clone());
-        let embedded = st.develop.frame.as_ref().map(|(_, p)| (**p).clone());
-        st.develop.white_profile = chosen.or(embedded).map(|p| (want, p));
-        st.develop.white_cache = None;
-    }
-    st.develop.white_profile.as_ref().map(|(_, p)| p.clone())
-}
-
 pub(crate) fn preview_white(st: &mut State, panel: WhiteKey) -> Matrix3 {
     if open_is_picture(st) {
-        return white_from(st, panel, st.develop.base_white);
+        return white_from(st, None, panel, st.develop.base_white);
     }
     // Before the cache: resolving the profile is what notices a change
     // of profile, and that empties the cache.
-    if white_profile(st).is_none() {
+    let Some(profile) = drawn_profile(st) else {
         return IDENTITY;
-    }
+    };
     if let Some((key, m)) = st.develop.white_cache
         && key == panel
     {
         return m;
     }
-    let m = white_from(st, panel, st.develop.base_white);
+    let m = white_from(st, Some(profile), panel, st.develop.base_white);
     st.develop.white_cache = Some((panel, m));
     m
 }
 
 const IDENTITY: Matrix3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-/// The matrix the viewport draws a develop made at the white `base`
-/// through, to show the white the sliders' `panel` names: the edit's
-/// develop's ([`preview_white`]), and the Original's beside it
-/// (`beside`), one arithmetic for both, so where the two are of one
-/// white the two matrices are one to the bit.
-pub(crate) fn white_from(st: &mut State, panel: WhiteKey, base: Option<WhiteBase>) -> Matrix3 {
+/// The matrix the viewport draws a develop through, made at the white
+/// `base` and, a raw's, converted through `profile`, to show the white
+/// `panel` names: the edit's develop's ([`preview_white`]), and the
+/// Original's beside it (`beside`), one arithmetic for both, so where
+/// the two are of one white the two matrices are one to the bit.
+pub(crate) fn white_from(
+    st: &State,
+    profile: Option<CameraProfile>,
+    panel: WhiteKey,
+    base: Option<WhiteBase>,
+) -> Matrix3 {
     // A converting Negative: the scan developed at As shot and the
     // panel's white balance is a stage on the positive, so the
     // preview is that stage's adaptation from the light the
@@ -714,7 +879,7 @@ pub(crate) fn white_from(st: &mut State, panel: WhiteKey, base: Option<WhiteBase
             })
             .unwrap_or(IDENTITY);
     }
-    let Some(profile) = white_profile(st) else {
+    let Some(profile) = profile else {
         return IDENTITY;
     };
     let (Some(base), Some((frame, _))) = (base, st.develop.frame.as_ref()) else {
@@ -767,7 +932,7 @@ pub(crate) fn local_white_shift(st: &mut State, panel: WhiteKey) -> Option<White
     if st.develop.held.is_some() {
         return st.develop.shown_white.clone();
     }
-    let global = global_white(st, panel);
+    let global = global_white(st, panel, drawn_profile);
     // A converting raw Negative's positive stands at a white
     // stage's light, as a picture's does: its masks' white
     // balances are adaptations from the global light, not camera
@@ -787,7 +952,7 @@ pub(crate) fn local_white_shift(st: &mut State, panel: WhiteKey) -> Option<White
         .frame
         .as_ref()
         .is_some_and(|(f, _)| f.layout == greycard_core::raw::SensorLayout::Monochrome);
-    let shift = match (white_profile(st), st.develop.base_white) {
+    let shift = match (drawn_profile(st), st.develop.base_white) {
         (_, Some(base)) if monochrome => base
             .temp_tint
             .map(|own| WhiteShift::neutral(global.unwrap_or(own))),
@@ -804,13 +969,18 @@ pub(crate) fn local_white_shift(st: &mut State, panel: WhiteKey) -> Option<White
 /// resolved to the kelvin and Duv the camera's gains mean: where a
 /// mask's own starts when it is turned on, so nothing jumps.
 pub(crate) fn global_temp_tint(st: &mut State, panel: WhiteKey) -> Option<(f32, f32)> {
-    global_white(st, panel).map(|tt| (tt.cct as f32, tt.duv as f32))
+    global_white(st, panel, white_profile).map(|tt| (tt.cct as f32, tt.duv as f32))
 }
 
 /// [`global_temp_tint`] at full precision: As shot as the develop
 /// resolves it, so a mask's offset at the develop's own white is from
-/// that white to the last bit.
-fn global_white(st: &mut State, panel: WhiteKey) -> Option<greycard_core::TempTint> {
+/// that white to the last bit. A raw's As shot is read by the profile
+/// `through` gives: the panel's, or the drawn picture's.
+fn global_white(
+    st: &mut State,
+    panel: WhiteKey,
+    through: fn(&mut State) -> Option<CameraProfile>,
+) -> Option<greycard_core::TempTint> {
     if open_is_picture(st) {
         let own = picture_own(st)?;
         return greycard_edit::white::picture_light(&panel_white(panel, true), own);
@@ -822,7 +992,7 @@ fn global_white(st: &mut State, panel: WhiteKey) -> Option<greycard_core::TempTi
             duv: tint as f64,
         });
     }
-    let profile = white_profile(st)?;
+    let profile = through(st)?;
     let (frame, _) = st.develop.frame.as_ref()?;
     greycard_core::color::as_shot_temp_tint(frame, &profile).ok()
 }
@@ -859,7 +1029,7 @@ pub(crate) fn panel_local_white(app: &App) -> LocalWhite {
 /// offset is from.
 fn panel_global(st: &mut State, app: &App) -> Option<greycard_core::TempTint> {
     let key = (app.get_as_shot(), app.get_temperature(), app.get_tint());
-    global_white(st, key)
+    global_white(st, key, white_profile)
 }
 
 /// A mask's sliders at the global's white: its temperature and tint
@@ -1154,6 +1324,14 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, _worker: &Rc<Worker>) {
                 return;
             }
             if app.get_local_wb_on() {
+                // Where it starts is read by the profile: not before that
+                // is in.
+                if !app.get_local_wb_kept() && !profile_in_hand(&mut state.borrow_mut()) {
+                    app.set_local_wb_on(false);
+                    let miss = crate::panel::viewport::NeutralMiss::Waiting;
+                    app.set_status(miss.said(false).into());
+                    return;
+                }
                 if !app.get_local_wb_kept() {
                     start_at_global(&mut state.borrow_mut(), &app);
                 }
@@ -1329,8 +1507,12 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, _worker: &Rc<Worker>) {
     // at the press, at a move, or at the key itself (`grade-keys`).
     // One drag at a time, the grading's or the tint's.
     let drag: Rc<std::cell::Cell<Option<WheelDrag>>> = Rc::default();
+    // The hues before each of the last two presses in a wheel, the
+    // older first: a double click's own two, which it undoes.
+    let pressed: Rc<std::cell::Cell<[Option<[f32; 3]>; 2]>> = Rc::default();
     {
         let (state, app_weak, drag) = (state.clone(), app.as_weak(), drag.clone());
+        let pressed = pressed.clone();
         app.on_grade_press(move |i, x, y, shift, control| {
             let Some(app) = app_weak.upgrade() else {
                 return;
@@ -1338,6 +1520,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, _worker: &Rc<Worker>) {
             let w = (i.max(0) as usize).min(2) as i32;
             let mut d = WheelDrag::press(w, Hold::of(shift, control), hand_values(&app, w), (x, y));
             take_wheel(&mut state.borrow_mut(), &app, w);
+            pressed.set([pressed.get()[1], Some(read_grading(&app).hues())]);
             drag_to(&app, &mut d, (x, y));
             drag.set(Some(d));
         });
@@ -1385,31 +1568,38 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, _worker: &Rc<Worker>) {
             let Some(app) = app_weak.upgrade() else {
                 return;
             };
-            let i = (app.get_grade_range().max(0) as usize).min(2);
-            let mut hues = grade_values(app.get_grade_hues());
-            let mut sats = grade_values(app.get_grade_saturations());
-            hues[i] = app.get_grade_hue().rem_euclid(360.0);
-            sats[i] = app.get_grade_saturation().clamp(0.0, 1.0);
-            app.set_grade_hues(grade_model(&hues));
-            app.set_grade_saturations(grade_model(&sats));
+            let range = range_of(app.get_grade_range());
+            change_wheels(&app, |g| {
+                g.turn(range, app.get_grade_hue().rem_euclid(360.0));
+                g.wheel_mut(range).saturation = app.get_grade_saturation().clamp(0.0, 1.0);
+            });
             draw_wheels(&app);
             app.invoke_view_changed();
         });
     }
+    // A wheel put back to nothing. In a harmony that is its strength
+    // alone, and the hues are put back to what they were before the
+    // double click's first press, which turned every linked wheel to
+    // the pointer.
     {
-        let app_weak = app.as_weak();
+        let (app_weak, pressed) = (app.as_weak(), pressed.clone());
         app.on_grade_double(move |i| {
             let Some(app) = app_weak.upgrade() else {
                 return;
             };
-            let i = (i.max(0) as usize).min(2);
-            let mut hues = grade_values(app.get_grade_hues());
-            let mut sats = grade_values(app.get_grade_saturations());
-            hues[i] = 0.0;
-            sats[i] = 0.0;
-            app.set_grade_hues(grade_model(&hues));
-            app.set_grade_saturations(grade_model(&sats));
-            choose_grade_range(&app, i);
+            let range = range_of(i);
+            let before = pressed.take()[0];
+            change_wheels(&app, |g| {
+                if g.harmony.is_some_and(|h| h.links(range))
+                    && let Some(hues) = before
+                {
+                    for r in Range::ALL {
+                        g.wheel_mut(r).hue = hues[r.index()];
+                    }
+                }
+                g.clear(range);
+            });
+            choose_grade_range(&app, range.index());
             app.invoke_view_changed();
         });
     }
@@ -1419,9 +1609,39 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, _worker: &Rc<Worker>) {
             let Some(app) = app_weak.upgrade() else {
                 return;
             };
-            app.set_grade_hues(grade_model(&[0.0; 3]));
-            app.set_grade_saturations(grade_model(&[0.0; 3]));
-            app.set_grade_balance(0.0);
+            // All of it but the section's switch.
+            show_grading(
+                &app,
+                &Grading {
+                    enabled: app.get_grading_enabled(),
+                    ..Grading::default()
+                },
+            );
+            app.invoke_view_changed();
+        });
+    }
+    // The harmony: a rule chosen links the wheels from the one the
+    // sliders act on, the anchor until a rule is chosen again.
+    {
+        let app_weak = app.as_weak();
+        app.on_grade_rule(move |name| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let anchor = range_of(app.get_grade_range());
+            change_wheels(&app, |g| g.harmonize(Rule::from_name(&name), anchor));
+            show_grade_range(&app);
+            draw_wheels(&app);
+            app.invoke_view_changed();
+        });
+    }
+    {
+        let app_weak = app.as_weak();
+        app.on_grade_swap(move || {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            change_wheels(&app, Grading::swap);
             show_grade_range(&app);
             draw_wheels(&app);
             app.invoke_view_changed();

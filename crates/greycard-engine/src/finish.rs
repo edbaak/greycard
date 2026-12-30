@@ -6,6 +6,7 @@ use std::sync::Arc;
 use greycard_core::image::WorkingImage;
 use greycard_edit::{Edit, WhiteShift};
 use greycard_render::detail::DetailPlanes;
+use greycard_render::edges::{Edges, Past};
 use greycard_render::export;
 use greycard_render::finish::{Guide, Source};
 
@@ -33,6 +34,10 @@ pub struct FinishInput {
     pub eight_bit: bool,
     /// The frame's own render's curve (`walk::Meta::own_curve`).
     pub own_curve: Option<Arc<greycard_core::tone_curve::ToneCurve>>,
+    /// The corners filled, where the edit asks for them and they were
+    /// made ([`crate::ai::Ai::edges`]): of a picture `source`'s size.
+    /// None leaves what the picture does not cover black.
+    pub edges: Option<Arc<Edges>>,
 }
 
 impl Walked {
@@ -56,6 +61,7 @@ impl Walked {
             camera: None,
             eight_bit: self.meta.eight_bit,
             own_curve: self.meta.own_curve.clone(),
+            edges: None,
         }
     }
 }
@@ -93,12 +99,16 @@ pub fn render(
     };
     let framed;
     let whole = edit.geometry.is_identity_on(w, h, None);
+    let edges = input.edges.as_deref().filter(|e| {
+        !whole && edit.geometry.fills_edge() && e.size() == (image.width, image.height)
+    });
+    let past = edges.map_or(Past::Held, Past::Made);
     // The frame's own size and the smaller one it was cut at instead.
     let mut reduced = None;
     let picture: &WorkingImage = if whole {
         image
     } else {
-        framed = match greycard_render::geometry::apply(image, &edit.geometry) {
+        framed = match greycard_render::geometry::apply_past(image, &edit.geometry, past) {
             Ok(framed) => framed,
             Err(e) => {
                 let at = export::reduced_frame(e.size, settings.long_edge, e.limit).ok_or(e)?;
@@ -111,11 +121,21 @@ pub fn render(
                     settings.long_edge
                 );
                 reduced = Some((e.size, at));
-                greycard_render::geometry::apply_at(image, &edit.geometry, at)?
+                greycard_render::geometry::apply_at_past(image, &edit.geometry, at, past)?
             }
         };
         &framed
     };
+    // An enlarging is held to the most a frame may have, before any of
+    // it is made.
+    if settings.enlarges()
+        && let Some((w, h)) = settings.resized(picture.width, picture.height)
+    {
+        greycard_render::geometry::holdable(
+            (w as usize, h as usize),
+            greycard_render::geometry::MAX_FRAME_PIXELS,
+        )?;
+    }
     let planes = input
         .planes
         .as_ref()
@@ -133,11 +153,12 @@ pub fn render(
     // The picture stands for the frame at its own width, as one cut
     // whole stands for itself.
     let own = reduced.map_or(picture.width, |(size, _)| size.0) as f32;
+    let filled = edges.map(|_| filled_whole(edit));
     Ok(export::render_framed(
         picture,
         own,
         own,
-        edit,
+        filled.as_ref().unwrap_or(edit),
         &greycard_edit::ForFrame {
             stores: &crate::stages::stores(),
             own_curve: input.own_curve.clone(),
@@ -151,6 +172,17 @@ pub fn render(
         input.white.as_ref(),
         detail.as_ref().zip(planes.map(|p| &p.meta)),
     ))
+}
+
+/// `edit`, whose crop is decided, as the render crate finishes a frame
+/// cut with its corners filled: held on the picture, so that it takes no
+/// share of the frame as empty and writes none of it black. The frame is
+/// the same, a decided crop being taken as it is.
+pub(crate) fn filled_whole(edit: &Edit) -> Edit {
+    debug_assert!(edit.geometry.decided);
+    let mut edit = edit.clone();
+    edit.geometry.past_edge = false;
+    edit
 }
 
 /// [`render`], then the border and the mark: the file's pixels. A mark
@@ -202,6 +234,7 @@ mod tests {
             camera: None,
             eight_bit: false,
             own_curve: None,
+            edges: None,
         }
     }
 
@@ -227,6 +260,114 @@ mod tests {
         a.look.light.exposure = 1.0;
         edit.adjustments.push(a);
         edit
+    }
+
+    /// A desqueezed export's masks stay on the picture: a radial, a
+    /// brush, and a model's raster each lay their light on the same
+    /// source pixels as the squeezed export's, on a frame lying and one
+    /// on end, whole, cropped, and at half the size.
+    #[test]
+    fn a_desqueezed_exports_masks_stay_on_the_picture() {
+        use greycard_edit::brush::{Op, Raster, Stroke};
+        for (w, h) in [(121usize, 80usize), (80, 121)] {
+            let mut image = WorkingImage::new(w, h);
+            image.data.fill(0.1);
+            let aspect = h as f32 / w as f32;
+            let mut stroke = Stroke::new(Op::Add, 0.12, 0.5, 1.0);
+            stroke.points = vec![[0.3, 0.3 * aspect], [0.7, 0.6 * aspect]];
+            let model = Raster::from_data(
+                aspect,
+                w,
+                (0..w * h)
+                    .map(|i| {
+                        let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
+                        let far = ((x - 0.6) * 5.0).hypot((y - 0.35) * 4.0);
+                        ((1.5 - far).clamp(0.0, 1.0) * 255.0) as u8
+                    })
+                    .collect(),
+            );
+            for shape in [
+                Shape::Radial {
+                    center: [0.4, 0.45 * aspect],
+                    radius: [0.25, 0.15],
+                    angle: 20.0,
+                    feather: 0.6,
+                },
+                Shape::Brush {
+                    strokes: vec![stroke],
+                },
+                Shape::Subject {},
+            ] {
+                let mut edit = Edit::default();
+                let mut a = greycard_edit::Adjustment {
+                    id: 1,
+                    ..Default::default()
+                };
+                a.mask.components.push(Component {
+                    shape: shape.clone(),
+                    ..Default::default()
+                });
+                a.look.light.exposure = 1.5;
+                edit.adjustments.push(a);
+                let mut input = input(w, h);
+                input
+                    .rasters
+                    .insert((1, 0), std::sync::Arc::new(model.clone()));
+                let settings = export::Settings {
+                    dither: false,
+                    sharpen: export::Sharpen::Off,
+                    ..Default::default()
+                };
+                let plain = render(&image, &edit, &input, &settings).unwrap();
+                let p = pixels(&plain);
+                assert!(p.iter().max() > p.iter().min(), "the mask shows");
+                for crop in [None, Some([0.2, 0.15, 0.7, 0.8])] {
+                    let mut wide = edit.clone();
+                    wide.geometry.desqueeze = 1.5;
+                    wide.geometry.crop = crop.map(greycard_edit::geometry::Crop::of);
+                    let g = &wide.geometry;
+                    let (sw, sh) = (w as f32, h as f32);
+                    let frame = g.frame(sw, sh, None);
+                    for half in [false, true] {
+                        let long = frame.size.0.max(frame.size.1);
+                        let settings = export::Settings {
+                            long_edge: half.then_some((long / 2.0) as u32),
+                            ..settings.clone()
+                        };
+                        let out = render(&image, &wide, &input, &settings).unwrap();
+                        if !half {
+                            assert_eq!((out.width as f32, out.height as f32), frame.size);
+                        }
+                        let scale = frame.size.0 / out.width as f32;
+                        let o = pixels(&out);
+                        for y in 0..out.height as usize {
+                            for x in 0..out.width as usize {
+                                let at = (
+                                    frame.origin.0 + (x as f32 + 0.5) * scale,
+                                    frame.origin.1 + (y as f32 + 0.5) * scale,
+                                );
+                                let s = g.to_source(at, sw, sh);
+                                // The squeezed export's four pixels about it.
+                                let (gx, gy) = (s.0 - 0.5, s.1 - 0.5);
+                                let near = |i: i64, j: i64| {
+                                    let x = (gx.floor() as i64 + i).clamp(0, w as i64 - 1);
+                                    let y = (gy.floor() as i64 + j).clamp(0, h as i64 - 1);
+                                    p[(y as usize * w + x as usize) * 3]
+                                };
+                                let four = [near(0, 0), near(1, 0), near(0, 1), near(1, 1)];
+                                let (lo, hi) =
+                                    (*four.iter().min().unwrap(), *four.iter().max().unwrap());
+                                let v = o[(y * out.width as usize + x) * 3];
+                                assert!(
+                                    v >= lo.saturating_sub(3) && v <= hi.saturating_add(3),
+                                    "{v} at {x},{y} for {lo} to {hi}, {shape:?} {g:?} {half}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn pixels(r: &export::Rendered) -> &[u8] {
@@ -350,6 +491,30 @@ mod tests {
             format!("{err:#}").contains("megapixels one may hold"),
             "{err:#}"
         );
+    }
+
+    /// A picture whose enlarging would pass the most a frame may have is
+    /// refused with the size it would have had.
+    #[test]
+    fn an_enlarging_too_large_to_hold_fails_the_finish() {
+        let settings = export::Settings {
+            enlarge: export::Enlarge::X200,
+            ..Default::default()
+        };
+        assert!(settings.enlarges());
+        let large = WorkingImage::new(10_000, 5_001);
+        let err = render(&large, &Edit::default(), &input(10_000, 5_001), &settings)
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(err.size, (20_000, 10_002));
+        assert_eq!(err.limit, greycard_render::geometry::MAX_FRAME_PIXELS);
+        // Under a long edge nothing is enlarged, and nothing refused.
+        let small = export::Settings {
+            long_edge: Some(64),
+            ..settings
+        };
+        let out = render(&large, &Edit::default(), &input(10_000, 5_001), &small).unwrap();
+        assert_eq!((out.width, out.height), (64, 32));
     }
 
     /// The frame of [`a_frame_too_large_to_hold_fails_the_finish`]

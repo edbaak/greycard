@@ -13,7 +13,7 @@ on the [roadmap](docs/roadmap.md). I'm not going to stop until it's a
 complete, battle-tested editor.
 
 **[Download](https://github.com/jessolmstead/greycard/releases/latest)** ·
-[User guide](docs/user-guide.md) ·
+[User guide](https://greycard.org/guide.html) ·
 [greycard.org](https://greycard.org)
 
 ## Highlights
@@ -153,17 +153,19 @@ as GitHub issues, so they don't get lost.
 
 greycard is free and stays free. Donations are helpful but never
 expected: [GitHub Sponsors](https://github.com/sponsors/jessolmstead)
-or [ko-fi.com/jessolmstead](https://ko-fi.com/jessolmstead).
+or [ko-fi.com/jessolmstead](https://ko-fi.com/jessolmstead). The
+current goal is a Mac for testing, so Mac builds stop holding up
+releases.
 
 ## More
 
-- [User guide](docs/user-guide.md)
+- [User guide](https://greycard.org/guide.html)
 - [Where greycard fits](docs/where-greycard-fits.md) next to Lightroom,
   Capture One, darktable, RawTherapee, and others
 - [Changelog](docs/changelog.md)
 - [Design notes](docs/notes.md)
 - [Contributing](CONTRIBUTING.md)
-- [Translating](docs/translating.md): French and Dutch, and drafts in nine more
+- [Translating](docs/translating.md): French and Dutch, and drafts in ten more
   languages that want a native speaker's eye
 
 GPL-3.0-or-later. This product includes DNG technology under

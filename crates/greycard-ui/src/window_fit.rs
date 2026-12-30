@@ -17,26 +17,33 @@ use crate::App;
 
 pub(crate) mod full_screen;
 pub(crate) mod kept;
+pub(crate) mod least;
 pub(crate) mod menu_bar;
 pub(crate) mod scale;
+pub(crate) mod title_bar;
 pub(crate) mod work_area;
 
 use scale::Scale;
 
 /// Logical pixels left free across: a Dock or task bar on the side.
 pub(crate) const MARGIN_WIDTH: f32 = 80.0;
-/// Logical pixels left free down: what the window's size leaves out,
-/// its title bar (about 28 on a Mac), and a menu bar (37 under a
-/// notch) with a Dock at its default size (about 70) at the foot, or a
-/// task bar.
+/// Logical pixels left free down: the title bar the window's size
+/// leaves out (none on a Mac, where it is inside), and a menu bar (37
+/// under a notch) with a Dock at its default size (about 70) at the
+/// foot, or a task bar.
 pub(crate) const MARGIN_HEIGHT: f32 = 140.0;
 /// Logical pixels left free across inside a work area the platform
 /// reports: the window's frame, with a little to spare.
 pub(crate) const WORK_MARGIN_WIDTH: f32 = 16.0;
 /// Logical pixels left free down inside a work area: the window's
-/// title bar, which its size leaves out (28 on a Mac, about 31 on
-/// Windows, more under some Linux window managers).
-pub(crate) const WORK_MARGIN_HEIGHT: f32 = 48.0;
+/// title bar, which its size leaves out (about 31 on Windows, more
+/// under some Linux window managers), with a little to spare; that
+/// alone on a Mac, whose title bar is inside the size (`title_bar`).
+pub(crate) const WORK_MARGIN_HEIGHT: f32 = if cfg!(target_os = "macos") {
+    20.0
+} else {
+    48.0
+};
 
 /// Ctrl+Q (issue 300): a close asked as the window's close button asks
 /// it, for a window manager that draws no button. The same request,
@@ -129,6 +136,8 @@ pub(crate) struct Handler {
     slot: Slot,
     done: bool,
     follow: scale::Follow,
+    /// The least winit holds the window to, on Windows.
+    least: Option<std::rc::Rc<least::Least>>,
     memory: kept::Memory,
     /// A maximize asked again once the window is shown (X11).
     maximize_owed: bool,
@@ -146,6 +155,7 @@ pub(crate) fn handler(scale: Scale, memory: kept::Memory) -> (Handler, Slot) {
         slot: slot.clone(),
         done: false,
         follow: scale::Follow::new(scale),
+        least: None,
         memory,
         maximize_owed: false,
         full_owed: None,
@@ -232,7 +242,20 @@ impl slint::winit_030::CustomApplicationHandler for Handler {
         let (Some(w), Some(slint_window)) = (winit_window, slint_window) else {
             return slint::winit_030::EventResult::Propagate;
         };
-        if !(self.memory.on || self.maximize_owed) || !main(slint_window) {
+        let main = main(slint_window);
+        if scale::WINDOWS && main {
+            // By the window's first event it has its least from Slint, in
+            // pixels: ours is watched for from here on.
+            let scale = self.follow.scale();
+            let app = self.slot.borrow().as_ref().and_then(|w| w.upgrade());
+            if let (None, Some(app)) = (&self.least, app) {
+                self.least = Some(least::Least::watch(&app, scale));
+            }
+            if let Some(least) = &self.least {
+                least.event(least::is_normal(w));
+            }
+        }
+        if !(self.memory.on || self.maximize_owed) || !main {
             return slint::winit_030::EventResult::Propagate;
         }
         let step = owed(
@@ -276,11 +299,14 @@ impl slint::winit_030::CustomApplicationHandler for Handler {
 
     fn exiting(
         &mut self,
-        _event_loop: &slint::winit_030::winit::event_loop::ActiveEventLoop,
+        event_loop: &slint::winit_030::winit::event_loop::ActiveEventLoop,
     ) -> slint::winit_030::EventResult {
         // Before the close's write, which reads what was kept.
         kept::exiting();
-        crate::panel::startup::exiting();
+        // A loop asked to exit (the window closed) returns, and the rest
+        // of the close runs after it. One that was not is ended by
+        // AppKit's terminate, the menu's Quit and Cmd+Q.
+        crate::panel::startup::exiting(cfg!(target_os = "macos") && !event_loop.exiting());
         slint::winit_030::EventResult::Propagate
     }
 }
@@ -792,6 +818,9 @@ mod tests {
     use super::*;
 
     const MARGIN: (f32, f32) = (MARGIN_WIDTH, MARGIN_HEIGHT);
+    /// The height a work area gives beyond the numbers below, which
+    /// leave 48 for a title bar outside the size: 28 on a Mac.
+    const MORE: f32 = 48.0 - WORK_MARGIN_HEIGHT;
     /// The layout's least today, which the last test reads.
     /// A least size for the planning tests to work with.
     const LEAST: (f32, f32) = (560.0, 509.0);
@@ -980,7 +1009,10 @@ mod tests {
         // shorter than the guess's 760, which ran under the Dock.
         assert_eq!(
             line(&[at((2880, 1800), 2.0, (2880, 1496))], Scale::System),
-            "window: monitor 1440x900 at 2.00x, work area 1440x748, opening at 1424x700"
+            format!(
+                "window: monitor 1440x900 at 2.00x, work area 1440x748, opening at 1424x{}",
+                700.0 + MORE
+            )
         );
         // A 1080p laptop's 48-pixel task bar: as asked at 100 %; at
         // 150 % a little more than the guess's 1200 x 580.
@@ -992,7 +1024,10 @@ mod tests {
         let laptop = at((1920, 1080), 1.5, (1920, 1032));
         assert_eq!(
             line(&[laptop], Scale::System),
-            "window: monitor 1280x720 at 1.50x, work area 1280x688, opening at 1264x640"
+            format!(
+                "window: monitor 1280x720 at 1.50x, work area 1280x688, opening at 1264x{}",
+                640.0 + MORE
+            )
         );
         // A work area larger than its monitor is the monitor.
         assert_eq!(
@@ -1033,7 +1068,7 @@ mod tests {
         else {
             panic!("no fit");
         };
-        assert_eq!((opened, at), ((1350.0, 672.0), Some((0, 0))));
+        assert_eq!((opened, at), ((1350.0, 672.0 + MORE), Some((0, 0))));
         // The same with the task bar at the top.
         let top = (0, 48, 1366, 720);
         assert_eq!(place(top, opened, 1.0, (16.0, 48.0)), (0, 48));
@@ -1053,7 +1088,7 @@ mod tests {
         else {
             panic!("no fit");
         };
-        assert_eq!((opened, at), ((1264.0, 640.0), Some((0, 0))));
+        assert_eq!((opened, at), ((1264.0, 640.0 + MORE), Some((0, 0))));
         // The least, larger than the area, goes in at its corner.
         assert_eq!(
             place((100, 50, 400, 300), LEAST, 1.0, (16.0, 48.0)),
@@ -1094,17 +1129,17 @@ mod tests {
         // display (1896 x 960 and a 24 x 72 frame in 3840 x 2112).
         assert_eq!(
             placed(&[laptop(false), main(true)]),
-            ((1264.0, 640.0), Some((960, 540)))
+            ((1264.0, 640.0 + MORE), Some((960, 540)))
         );
         // The primary smaller: it is the smallest room too.
         assert_eq!(
             placed(&[laptop(true), main(false)]),
-            ((1264.0, 640.0), Some((-1920, 0)))
+            ((1264.0, 640.0 + MORE), Some((-1920, 0)))
         );
         // No primary named: the smallest room's monitor.
         assert_eq!(
             placed(&[laptop(false), main(false)]),
-            ((1264.0, 640.0), Some((-1920, 0)))
+            ((1264.0, 640.0 + MORE), Some((-1920, 0)))
         );
         // A primary too small for the size fitted elsewhere (a little
         // display that does not hold the least): the fitted monitor.
@@ -1122,7 +1157,10 @@ mod tests {
         };
         assert_eq!(
             placed(&[little, four_k]),
-            ((1500.0, 800.0), Some((800 + 1162, 632)))
+            (
+                (1500.0, 800.0),
+                Some((800 + 1162, 632 + (MORE / 2.0) as i32))
+            )
         );
     }
 
@@ -1144,11 +1182,11 @@ mod tests {
         };
         // At 50 % Slint's pixel is the Mac's: 32 x 96 of them for the
         // 16 x 48 points of frame and title bar.
-        assert_eq!(opened(Scale::Times(0.5)), (2852.0, 1794.0));
+        assert_eq!(opened(Scale::Times(0.5)), (2852.0, 1794.0 + 2.0 * MORE));
         // SLINT_SCALE_FACTOR=1 on the same panel: the same.
-        assert_eq!(opened(Scale::ByHand(1.0)), (2852.0, 1794.0));
+        assert_eq!(opened(Scale::ByHand(1.0)), (2852.0, 1794.0 + 2.0 * MORE));
         // At 150 % the margins stay 16 x 48 of Slint's pixels.
-        assert_eq!(opened(Scale::Times(1.5)), (945.0, 582.0));
+        assert_eq!(opened(Scale::Times(1.5)), (945.0, 582.0 + MORE));
         // The guess's margins likewise: 160 x 280 at 50 %.
         let bare = m((3024, 1964), 2.0);
         assert_eq!(
@@ -1279,6 +1317,7 @@ mod tests {
                 height: 1080,
             }),
             full_screen: false,
+            title_inside: false,
         };
         let r = kept::restore(
             &record,

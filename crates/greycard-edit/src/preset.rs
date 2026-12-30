@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::grading::Range;
 use crate::migration::refused;
 use crate::{Edit, Error, Result, VERSION, migrate};
 
@@ -251,7 +252,12 @@ impl Section {
             Section::Grading => onto.grading = from.grading,
             Section::Tint => onto.tint = from.tint,
             Section::Look => onto.look_lut = from.look_lut.clone(),
-            Section::Lens => onto.lens = from.lens.clone(),
+            // With the lens's squeeze, which the geometry holds since
+            // that is where it acts.
+            Section::Lens => {
+                onto.lens = from.lens.clone();
+                onto.geometry.desqueeze = from.geometry.desqueeze;
+            }
             Section::Vignette => onto.vignette = from.vignette,
             Section::Grain => onto.grain = from.grain,
             Section::Bloom => onto.effects.bloom = from.effects.bloom,
@@ -274,6 +280,7 @@ impl Section {
                 onto.geometry.aspect = from.geometry.aspect;
                 onto.geometry.portrait = from.geometry.portrait;
                 onto.geometry.past_edge = from.geometry.past_edge;
+                onto.geometry.fill_edge = from.geometry.fill_edge;
                 onto.geometry.angle = from.geometry.angle;
             }
             Section::Adjustments => {
@@ -283,9 +290,15 @@ impl Section {
                     .adjustments
                     .iter()
                     .enumerate()
-                    .map(|(i, a)| crate::Adjustment {
-                        id: i as u64 + 1,
-                        ..a.clone()
+                    .map(|(i, a)| {
+                        let mut copy = crate::Adjustment {
+                            id: i as u64 + 1,
+                            ..a.clone()
+                        };
+                        if let Some(brush) = &mut copy.quick_brush {
+                            brush.fresh = false;
+                        }
+                        copy
                     })
                     .collect();
             }
@@ -323,7 +336,7 @@ impl Section {
             Section::Grading => a.grading == b.grading,
             Section::Tint => a.tint == b.tint,
             Section::Look => a.look_lut == b.look_lut,
-            Section::Lens => a.lens == b.lens,
+            Section::Lens => a.lens == b.lens && a.geometry.desqueeze == b.geometry.desqueeze,
             Section::Vignette => a.vignette == b.vignette,
             Section::Grain => a.grain == b.grain,
             Section::Bloom => a.effects.bloom == b.effects.bloom,
@@ -347,9 +360,10 @@ impl Section {
 /// A part of a section: one slider, or the few settings that make one
 /// control in the panel, to carry alone, the rest of its section left
 /// as the picture has it. A section with one control has none and goes
-/// whole. The section's own switch is not a part: it goes only with
-/// the whole section, so a part laid over a picture whose section is
-/// off is there, and shows, once the section is on.
+/// whole. The section's own switch is not a part, nor is the rule that
+/// links the grading's wheels: each goes only with the whole section,
+/// so a part laid over a picture whose section is off is there, and
+/// shows, once the section is on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Part {
     /// The film base and how it was got, alone: what Use this base
@@ -404,6 +418,8 @@ pub enum Part {
     /// The distortion set by hand.
     LensDistortion,
     LensScale,
+    /// An anamorphic lens's squeeze undone (`Geometry::desqueeze`).
+    LensDesqueeze,
     /// The defringe, its switch and its windows.
     LensDefringe,
     DetailTexture,
@@ -479,6 +495,7 @@ impl Part {
         Part::LensManualChromaticAberration,
         Part::LensDistortion,
         Part::LensScale,
+        Part::LensDesqueeze,
         Part::LensDefringe,
         Part::DetailTexture,
         Part::DetailClarity,
@@ -519,6 +536,7 @@ impl Part {
             | LensManualChromaticAberration
             | LensDistortion
             | LensScale
+            | LensDesqueeze
             | LensDefringe => Section::Lens,
             DetailTexture | DetailClarity | DetailStructure | DetailDehaze => Section::Detail,
             VignetteAmount | VignetteMidpoint | VignetteFeather | VignetteRoundness
@@ -572,6 +590,7 @@ impl Part {
             LensManualChromaticAberration => "lens.manual-chromatic-aberration",
             LensDistortion => "lens.distortion",
             LensScale => "lens.scale",
+            LensDesqueeze => "lens.desqueeze",
             LensDefringe => "lens.defringe",
             DetailTexture => "detail.texture",
             DetailClarity => "detail.clarity",
@@ -634,6 +653,7 @@ impl Part {
             LensManualChromaticAberration => "Manual aberration",
             LensDistortion => "Manual distortion",
             LensScale => "Scale",
+            LensDesqueeze => "Desqueeze",
             LensDefringe => "Defringe",
             DetailTexture => "Texture",
             DetailClarity => "Clarity",
@@ -719,9 +739,12 @@ impl Part {
             CurvesBlueYellow => o.curves.blue_yellow = f.curves.blue_yellow.clone(),
             BlackWhiteWeights => o.bw.weights = f.bw.weights,
             BlackWhiteStrength => o.bw.strength = f.bw.strength,
-            GradingShadows => o.grading.shadows = f.grading.shadows,
-            GradingMidtones => o.grading.midtones = f.grading.midtones,
-            GradingHighlights => o.grading.highlights = f.grading.highlights,
+            // A wheel without the harmony it may stand in, which goes
+            // with the whole section; one laid against the target's
+            // ends that (`Grading::lay_wheel`).
+            GradingShadows => o.grading.lay_wheel(Range::Shadows, &f.grading),
+            GradingMidtones => o.grading.lay_wheel(Range::Midtones, &f.grading),
+            GradingHighlights => o.grading.lay_wheel(Range::Highlights, &f.grading),
             GradingBalance => o.grading.balance = f.grading.balance,
             LensProfile => {
                 o.lens.profile = f.lens.profile;
@@ -746,6 +769,7 @@ impl Part {
                 o.lens.auto_scale = f.lens.auto_scale;
                 o.lens.scale = f.lens.scale;
             }
+            LensDesqueeze => o.geometry.desqueeze = f.geometry.desqueeze,
             LensDefringe => {
                 o.lens.defringe = f.lens.defringe;
                 o.lens.defringe_radius = f.lens.defringe_radius;
@@ -963,10 +987,29 @@ fn parts_in_order(parts: &[Part], whole: &[Section]) -> Vec<Part> {
 /// Whether `edit` has a mask that is `mask` in all but its id.
 fn has_mask(edit: &Edit, mask: &crate::Adjustment) -> bool {
     edit.adjustments.iter().any(|a| {
-        crate::Adjustment {
+        let matching = crate::Adjustment {
             id: mask.id,
             ..a.clone()
-        } == *mask
+        };
+        if matching == *mask {
+            return true;
+        }
+        // A joined copy may have lost its association to avoid two
+        // masks for one brush. It is still the same copied mask.
+        let collides = mask.quick_brush.as_ref().is_some_and(|brush| {
+            edit.adjustments.iter().any(|existing| {
+                existing
+                    .quick_brush
+                    .as_ref()
+                    .is_some_and(|other| other.id == brush.id)
+            })
+        });
+        if matching.quick_brush.is_none() && collides {
+            let mut detached = mask.clone();
+            detached.quick_brush = None;
+            return matching == detached;
+        }
+        false
     })
 }
 
@@ -1011,6 +1054,12 @@ pub struct Preset {
     /// written.
     #[serde(skip)]
     pub crop_from: Option<(crate::geometry::Geometry, crate::geometry::Stood)>,
+    /// It is a frame's settings going to other frames
+    /// ([`Preset::between_frames`]), so its Lens takes a desqueeze off
+    /// where that frame has none. A preset's does not
+    /// ([`Preset::sets_desqueeze`]). Never written.
+    #[serde(skip)]
+    pub of_a_frame: bool,
 }
 
 impl Default for Preset {
@@ -1023,6 +1072,7 @@ impl Default for Preset {
             masks: Masks::Replace,
             edit: Edit::default(),
             crop_from: None,
+            of_a_frame: false,
         }
     }
 }
@@ -1080,6 +1130,7 @@ impl Preset {
             masks,
             edit: kept,
             crop_from: None,
+            of_a_frame: false,
         }
     }
 
@@ -1093,6 +1144,7 @@ impl Preset {
     /// made by [`Preset::from_choice`] and carries none.
     pub fn between_frames(edit: &Edit, choice: &Choice) -> Self {
         let mut p = Self::from_choice("", edit, choice);
+        p.of_a_frame = true;
         if p.sections.contains(&Section::Light) || p.parts.contains(&Part::LightExposure) {
             p.edit.light.baseline = edit.light.baseline;
         }
@@ -1115,33 +1167,76 @@ impl Preset {
         )
     }
 
+    /// Whether it sets a frame's desqueeze: that part of the Lens
+    /// section, or the section whole. A preset of the whole section that
+    /// has none says nothing of it, as one saved before there was a
+    /// desqueeze cannot, and leaves the frame its own; one that is to
+    /// take it off carries the part. Between frames the whole section is
+    /// the frame's, none and all.
+    fn sets_desqueeze(&self) -> bool {
+        self.parts.contains(&Part::LensDesqueeze)
+            || (self.sections.contains(&Section::Lens)
+                && (self.of_a_frame || self.edit.geometry.desqueeze != 1.0))
+    }
+
+    /// Whether what a frame of geometry `onto` gets of it depends on how
+    /// the frame stands ([`Preset::crop_onto`]): it carries a crop, or a
+    /// desqueeze that takes a crop held to a ratio off that ratio.
+    pub fn needs_stance(&self, onto: &crate::geometry::Geometry) -> bool {
+        self.sections.contains(&Section::Crop)
+            || (self.sets_desqueeze()
+                && self.edit.geometry.desqueeze != onto.desqueeze
+                && onto.crop.is_some()
+                && match onto.aspect {
+                    crate::geometry::Aspect::Ratio { .. } => true,
+                    // The picture's own shape is the same share of it
+                    // at any squeeze; stood the other way up it is not.
+                    crate::geometry::Aspect::Original => onto.portrait,
+                    crate::geometry::Aspect::Free => false,
+                })
+    }
+
     /// This preset as it reaches a frame whose geometry is `onto`,
     /// standing as `onto_at` says: where it carries the crop, the crop
     /// fitted there ([`crate::geometry::Geometry::crop_laid`]), so
     /// laying it is what that frame should get; without the crop where
     /// either frame's shape is not known, or the frame it came from is
-    /// not said ([`Preset::crop_from`]), the rest as it is. Itself where
-    /// it carries no crop.
+    /// not said ([`Preset::crop_from`]), the rest as it is. Where it
+    /// carries a desqueeze and no crop, a crop of the frame's own held to
+    /// a ratio goes along fitted to that ratio on the picture desqueezed,
+    /// or stays as it was where the shape is not known. Itself otherwise.
     pub fn crop_onto(
         &self,
         onto: &crate::geometry::Geometry,
         onto_at: crate::geometry::Stood,
     ) -> Preset {
         let mut out = self.clone();
-        if !self.sections.contains(&Section::Crop) {
+        if !self.needs_stance(onto) {
             return out;
         }
-        let laid = self
-            .crop_from
-            .as_ref()
-            .and_then(|(from, at)| from.crop_laid(*at, onto, onto_at));
+        // The frame as it will be under the crop.
+        let mut under = onto.clone();
+        if self.sets_desqueeze() {
+            under.desqueeze = self.edit.geometry.desqueeze;
+        }
+        let laid = if self.sections.contains(&Section::Crop) {
+            self.crop_from
+                .as_ref()
+                .and_then(|(from, at)| from.crop_laid(*at, &under, onto_at))
+        } else {
+            onto.crop_laid(onto_at, &under, onto_at)
+        };
         match laid {
             Some(g) => {
                 out.edit.geometry.crop = g.crop;
                 out.edit.geometry.aspect = g.aspect;
                 out.edit.geometry.portrait = g.portrait;
                 out.edit.geometry.past_edge = g.past_edge;
+                out.edit.geometry.fill_edge = g.fill_edge;
                 out.edit.geometry.angle = g.angle;
+                if !out.sections.contains(&Section::Crop) {
+                    out.sections.push(Section::Crop);
+                }
             }
             None => out.sections.retain(|s| *s != Section::Crop),
         }
@@ -1171,11 +1266,29 @@ impl Preset {
                 for a in &self.edit.adjustments {
                     if onto.adjustments.len() < crate::MAX_MASKS && !has_mask(onto, a) {
                         let id = onto.next_id();
-                        onto.adjustments.push(crate::Adjustment { id, ..a.clone() });
+                        let mut copy = crate::Adjustment { id, ..a.clone() };
+                        if let Some(brush) = &mut copy.quick_brush {
+                            brush.fresh = false;
+                        }
+                        if let Some(brush) = &copy.quick_brush
+                            && onto.adjustments.iter().any(|existing| {
+                                existing
+                                    .quick_brush
+                                    .as_ref()
+                                    .is_some_and(|other| other.id == brush.id)
+                            })
+                        {
+                            copy.quick_brush = None;
+                        }
+                        onto.adjustments.push(copy);
                     }
                 }
             } else {
+                let own = onto.geometry.desqueeze;
                 s.copy(&self.edit, onto);
+                if *s == Section::Lens && !self.sets_desqueeze() {
+                    onto.geometry.desqueeze = own;
+                }
             }
         }
         for p in &self.parts {
@@ -1215,6 +1328,8 @@ impl Preset {
         self.sections.iter().all(|s| {
             if *s == Section::Adjustments && self.joins_masks() {
                 self.edit.adjustments.iter().all(|a| has_mask(edit, a))
+            } else if *s == Section::Lens && !self.sets_desqueeze() {
+                self.edit.lens == edit.lens
             } else {
                 s.same(&self.edit, edit)
             }
@@ -1546,6 +1661,21 @@ impl Store {
             return Some(file.to_string());
         }
         Some(format!("{}/{file}", self.group_of(path)?))
+    }
+
+    /// The file `key` names ([`Store::key_of`]), there or not. None for
+    /// a key that is no preset file of the store's own folder or of one
+    /// group's: a settings file edited by hand names nothing outside it.
+    pub fn path_of(&self, key: &str) -> Option<PathBuf> {
+        let (group, file) = match key.split_once('/') {
+            Some((group, file)) => (Some(group), file),
+            None => (None, key),
+        };
+        let path = group.map_or_else(|| self.dir.clone(), |g| self.dir.join(g));
+        let path = path.join(file);
+        let preset = path.extension().is_some_and(|x| x == EXTENSION);
+        // Read back as the key it was, or it climbs out or names a drive.
+        (preset && self.key_of(&path).as_deref() == Some(key)).then_some(path)
     }
 
     /// A group of this name already there, case aside, or the name as
@@ -2493,6 +2623,59 @@ mod tests {
     }
 
     #[test]
+    fn a_quick_brush_copy_detaches_only_on_collision() {
+        let brush = crate::brush::QuickBrush {
+            id: "midtones-minus".into(),
+            radius: 0.2,
+            opacity: 0.4,
+            ..Default::default()
+        };
+        let mut source = Edit::default();
+        source.adjustments.push(crate::Adjustment {
+            id: 1,
+            name: "Darker".into(),
+            quick_brush: Some(brush.clone()),
+            ..Default::default()
+        });
+        let mut duplicate = source.clone();
+        duplicate.duplicate_mask(0).unwrap();
+        assert_eq!(duplicate.adjustments[0].quick_brush, Some(brush.clone()));
+        assert!(duplicate.same_brush_settings(&source));
+        assert_eq!(duplicate.adjustments[1].quick_brush, None);
+
+        let copied = Preset::of_mask(&source, 1);
+        let mut fresh_source = source.clone();
+        fresh_source.adjustments[0]
+            .quick_brush
+            .as_mut()
+            .unwrap()
+            .fresh = true;
+        let fresh_copy = Preset::of_mask(&fresh_source, 1);
+        assert!(
+            !fresh_copy.edit.adjustments[0]
+                .quick_brush
+                .as_ref()
+                .unwrap()
+                .fresh
+        );
+        let mut ordinary = source.clone();
+        ordinary.adjustments[0].quick_brush = None;
+        copied.apply(&mut ordinary);
+        assert_eq!(ordinary.adjustments.len(), 2);
+        assert!(ordinary.adjustments[1].quick_brush.is_some());
+        let mut target = Edit::default();
+        copied.apply(&mut target);
+        assert_eq!(target.adjustments[0].quick_brush, Some(brush));
+        assert!(target.same_brush_settings(&source));
+        target.adjustments[0].name = "Modified".into();
+        copied.apply(&mut target);
+        assert_eq!(target.adjustments.len(), 2);
+        assert_eq!(target.adjustments[1].quick_brush, None);
+        copied.apply(&mut target);
+        assert_eq!(target.adjustments.len(), 2);
+    }
+
+    #[test]
     fn adjustments_come_with_fresh_ids() {
         let mut edit = Edit::default();
         for id in [7, 9] {
@@ -2829,6 +3012,7 @@ mod tests {
         from.lens.manual = -0.02;
         from.lens.scale = 1.1;
         from.lens.auto_scale = !from.lens.auto_scale;
+        from.geometry.desqueeze = 1.5;
         from.lens.defringe = !from.lens.defringe;
         from.vignette.amount = -0.7;
         from.vignette.midpoint = 0.3;
@@ -2910,6 +3094,52 @@ mod tests {
                 Section::Adjustments,
             ]
         );
+    }
+
+    /// The grading whole carries its harmony, through a file too; one
+    /// wheel carries none, and laid against the target's ends it.
+    #[test]
+    fn the_grading_whole_carries_its_harmony_and_a_wheel_none() {
+        use crate::grading::Range;
+        use crate::harmony::Rule;
+        let linked = |hue: f32, rule| {
+            let mut e = Edit::default();
+            e.grading.shadows.hue = hue;
+            e.grading.shadows.saturation = 0.3;
+            e.grading.harmonize(Some(rule), Range::Shadows);
+            e
+        };
+        let (from, onto) = (linked(60.0, Rule::Triad), linked(200.0, Rule::Analogous));
+        let whole = Preset::from_edit("Triad", &from, &[Section::Grading]);
+        let whole = Preset::from_json(&whole.to_json()).unwrap();
+        for onto in [&onto, &Edit::default()] {
+            let laid = whole.applied(onto);
+            assert_eq!(laid.grading, from.grading);
+            assert!(whole.is_applied(&laid));
+        }
+        // A grading with none takes the target's away with its hues.
+        let mut plain = from.clone();
+        plain.grading.harmonize(None, Range::Shadows);
+        let off = Preset::from_edit("Off", &plain, &[Section::Grading]);
+        assert_eq!(off.applied(&onto).grading, plain.grading);
+
+        let part = |part| {
+            let choice = Choice {
+                parts: vec![part],
+                ..Choice::default()
+            };
+            Preset::between_frames(&from, &choice)
+        };
+        let wheel = part(Part::GradingMidtones);
+        assert_eq!(wheel.edit.grading.harmony, None);
+        assert_eq!(wheel.applied(&Edit::default()).grading.harmony, None);
+        let laid = wheel.applied(&onto);
+        assert_eq!(laid.grading.harmony, None, "the rule is broken: ended");
+        assert_eq!(laid.grading.midtones, from.grading.midtones);
+        assert_eq!(laid.grading.shadows, onto.grading.shadows);
+        assert!(wheel.is_applied(&laid));
+        let balance = part(Part::GradingBalance).applied(&onto);
+        assert_eq!(balance.grading.harmony, onto.grading.harmony, "kept");
     }
 
     /// A preset of the effects' sections, each its own, round trips
@@ -3027,6 +3257,35 @@ mod tests {
         laid.film = from.film.clone();
         laid.film.filter = crate::LensFilter::None;
         assert!(!back.is_applied(&laid), "the filter is the preset's");
+        // Its format too: one from before it lays 35 mm.
+        assert!(!whole.to_json().contains("35mm"));
+        from.film.format = crate::FilmFormat::SixNine;
+        let sized = Preset::from_edit("Gold", &from, &[Section::Film]);
+        let sized = Preset::from_json(&sized.to_json()).unwrap();
+        let mut laid = sized.applied(&onto);
+        assert_eq!(laid.film, from.film);
+        assert!(!whole.is_applied(&laid));
+        assert_eq!(
+            whole.applied(&laid).film.format,
+            crate::FilmFormat::default()
+        );
+        laid.film.format = crate::FilmFormat::FourFive;
+        assert!(!sized.is_applied(&laid), "the format is the preset's");
+        // Its amounts too, and over a frame's own: a preset with none,
+        // as one from before them, lays the film's own.
+        from.film.set_halation(0.4);
+        from.film.set_grain(1.75);
+        let amounts = Preset::from_edit("Gold", &from, &[Section::Film]);
+        let back = Preset::from_json(&amounts.to_json()).unwrap();
+        assert_eq!(back, amounts);
+        let mut laid = back.applied(&onto);
+        assert_eq!(laid.film, from.film);
+        laid.film.set_grain(1.5);
+        assert!(!back.is_applied(&laid));
+        let json = whole.to_json();
+        assert!(!json.contains("halation_amount") && !json.contains("grain_amount"));
+        let old = whole.applied(&laid).film;
+        assert_eq!((old.halation_held(), old.grain_held()), (1.0, 0.0));
         assert!(Section::Film.by_default());
     }
 
@@ -3470,6 +3729,23 @@ mod tests {
             store.key_of(&store.find("Zed").unwrap().path).unwrap(),
             "zed.gcp"
         );
+        // And back, for a file there or not; a key out of the store, or
+        // of no preset file, names nothing.
+        assert_eq!(store.path_of(&key), Some(store.find("Tri-X").unwrap().path));
+        let gone = store.path_of("gone.gcp");
+        assert_eq!(gone, Some(store.dir().join("gone.gcp")));
+        let out = store.dir().join("zed.gcp");
+        for bad in [
+            "",
+            "..",
+            "../zed.gcp",
+            "film/../zed.gcp",
+            "film/deeper/zed.gcp",
+            "film/ektar.json",
+            out.to_str().unwrap(),
+        ] {
+            assert_eq!(store.path_of(bad), None, "{bad:?}");
+        }
         // A save of a grouped name is written where it is.
         let path = store.find("Portra").unwrap().path;
         let again = Preset::from_edit("portra", &Edit::default(), &[Section::Grain]);
@@ -3573,6 +3849,142 @@ mod tests {
         };
         e.light.exposure = 0.4;
         e
+    }
+
+    /// The fill of a crop's corners goes with the crop, on and off, as it
+    /// stands and fitted to the frame it lands on.
+    #[test]
+    fn a_crop_carries_whether_its_corners_are_filled() {
+        use crate::geometry::{Aspect, Stood};
+        let at = Stood {
+            shape: Some(1.5),
+            facing: None,
+        };
+        for fill in [true, false] {
+            let mut from = cropped([0.0, 0.0, 1.0, 1.0], Aspect::Free);
+            from.geometry.past_edge = true;
+            from.geometry.fill_edge = fill;
+            let mut onto = Edit::default();
+            onto.geometry.fill_edge = !fill;
+            let mut p = Preset::between_frames(&from, &Choice::whole(&[Section::Crop]));
+            assert!(!p.is_applied(&onto));
+            assert_eq!(p.applied(&onto).geometry.fill_edge, fill);
+            p.crop_from = Some((from.geometry.clone(), at));
+            // As it reaches the frame, whatever it stood at in hand.
+            p.edit.geometry.fill_edge = !fill;
+            let fitted = p.crop_onto(&onto.geometry, at);
+            assert_eq!(fitted.applied(&onto).geometry.fill_edge, fill);
+            let light = Preset::between_frames(&from, &Choice::whole(&[Section::Light]));
+            assert_eq!(light.applied(&onto).geometry.fill_edge, !fill);
+        }
+    }
+
+    /// A desqueeze goes with the lens, to another frame and through a
+    /// preset's file, and never with the crop.
+    #[test]
+    fn a_desqueeze_goes_with_the_lens() {
+        let mut from = Edit::default();
+        from.geometry.desqueeze = 1.33;
+        from.geometry.vertical = 5.0;
+        let onto = Edit::default();
+        let lens = Preset::between_frames(&from, &Choice::whole(&[Section::Lens]));
+        let out = lens.applied(&onto).geometry;
+        assert_eq!((out.desqueeze, out.vertical), (1.33, 0.0));
+        let file = Preset::from_choice("Scope", &from, &Choice::whole(&[Section::Lens])).to_json();
+        let read = Preset::from_json(&file).unwrap();
+        assert_eq!(read.applied(&onto).geometry.desqueeze, 1.33, "{file}");
+        let crop = Preset::between_frames(&from, &Choice::whole(&[Section::Crop]));
+        assert_eq!(crop.applied(&onto).geometry.desqueeze, 1.0);
+        // And taken off by one that has none.
+        let plain = Preset::between_frames(&onto, &Choice::whole(&[Section::Lens]));
+        assert_eq!(plain.applied(&from).geometry.desqueeze, 1.0);
+    }
+
+    /// A preset of the whole Lens with no desqueeze in it, as one saved
+    /// before there was one, leaves a frame's own, and counts as laid
+    /// there; one that carries the part takes it off.
+    #[test]
+    fn a_lens_preset_that_says_no_desqueeze_leaves_the_frames_own() {
+        let mut squeezed = Edit::default();
+        squeezed.geometry.desqueeze = 1.33;
+        let mut from = Edit::default();
+        from.lens.scale = 1.1;
+        let lens = Choice::whole(&[Section::Lens]);
+        let file = Preset::from_choice("Lens", &from, &lens).to_json();
+        assert!(!file.contains("desqueeze"), "{file}");
+        let read = Preset::from_json(&file).unwrap();
+        let out = read.applied(&squeezed);
+        assert_eq!((out.geometry.desqueeze, out.lens.scale), (1.33, 1.1));
+        assert!(read.is_applied(&out));
+        // Its own crop held to a ratio is not moved for it either.
+        let mut square = squeezed.geometry.clone();
+        square.crop = Some(crate::geometry::Crop::of([0.2, 0.0, 0.5, 1.0]));
+        square.aspect = crate::geometry::Aspect::Ratio { w: 1.0, h: 1.0 };
+        assert!(!read.needs_stance(&square));
+        let part = Choice {
+            parts: vec![Part::LensDesqueeze],
+            ..Choice::whole(&[])
+        };
+        let off = Preset::from_choice("Off", &from, &part).to_json();
+        let off = Preset::from_json(&off).unwrap();
+        assert_eq!(off.applied(&squeezed).geometry.desqueeze, 1.0);
+    }
+
+    /// A crop of the picture's own shape stood the other way up is
+    /// fitted again too, and one the way it stands keeps its place.
+    #[test]
+    fn a_desqueeze_carried_refits_an_original_crop_on_end() {
+        use crate::geometry::{Aspect, Stood};
+        let mut from = Edit::default();
+        from.geometry.desqueeze = 2.0;
+        let lens = Preset::between_frames(&from, &Choice::whole(&[Section::Lens]));
+        let at = Stood {
+            shape: Some(1.5),
+            facing: None,
+        };
+        let mut onto = cropped([0.3, 0.0, 4.0 / 9.0, 1.0], Aspect::Original);
+        onto.geometry.angle = 0.0;
+        onto.geometry.portrait = false;
+        assert!(!lens.needs_stance(&onto.geometry));
+        onto.geometry.portrait = true;
+        let out = lens.crop_onto(&onto.geometry, at).applied(&onto).geometry;
+        let c = out.crop.unwrap();
+        assert!((c.w * 3.0 / c.h - 1.0 / 3.0).abs() < 1e-3, "{c:?}");
+    }
+
+    /// A crop of the frame's own held to a ratio is that ratio still on
+    /// the picture desqueezed; a free one, and one on a frame of no
+    /// known shape, keep their place.
+    #[test]
+    fn a_desqueeze_carried_refits_a_crop_held_to_a_ratio() {
+        use crate::geometry::{Aspect, Stood};
+        let mut from = Edit::default();
+        from.geometry.desqueeze = 2.0;
+        let lens = Preset::between_frames(&from, &Choice::whole(&[Section::Lens]));
+        let at = Stood {
+            shape: Some(1.5),
+            facing: None,
+        };
+        let square = Aspect::Ratio { w: 1.0, h: 1.0 };
+        // Square on 3:2: a third of the width off.
+        let mut onto = cropped([0.2, 0.0, 2.0 / 3.0, 1.0], square);
+        onto.geometry.angle = 0.0;
+        assert!(lens.needs_stance(&onto.geometry));
+        let out = lens.crop_onto(&onto.geometry, at).applied(&onto).geometry;
+        let c = out.crop.unwrap();
+        assert_eq!((out.desqueeze, out.aspect), (2.0, square));
+        assert!((c.w * 3.0 - c.h).abs() < 1e-3, "{c:?}");
+        // The same frame again wants nothing more.
+        let mut again = onto.clone();
+        again.geometry = out;
+        assert!(!lens.needs_stance(&again.geometry));
+        // Its shape not known: the desqueeze, the crop as it was.
+        let blind = lens.crop_onto(&onto.geometry, Stood::default());
+        let out = blind.applied(&onto).geometry;
+        assert_eq!((out.desqueeze, out.crop), (2.0, onto.geometry.crop));
+        let mut free = onto.clone();
+        free.geometry.aspect = Aspect::Free;
+        assert!(!lens.needs_stance(&free.geometry));
     }
 
     #[test]

@@ -37,6 +37,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use greycard_core::color::Profile;
+use greycard_core::raw::folded_name;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::Loader;
@@ -292,7 +293,8 @@ impl Entry {
     /// and some decoders leave the make on the front of the model.
     /// Both sides are folded to their letters and digits alone, and
     /// the profile fits when the folded unique model is any of the
-    /// body's names, its own or one it is sold under elsewhere.
+    /// body's names: its own, that as its EXIF spells it, or one it is
+    /// sold under elsewhere.
     /// Equality, not containment: "CANON EOS R6" would otherwise fit
     /// an EOS R6 Mark II. A profile that names no camera fits
     /// everything, since it cannot say otherwise; one whose maker
@@ -300,7 +302,7 @@ impl Entry {
     /// the warning rather than hidden.
     pub fn fits(&self, body: Body) -> bool {
         let unique = self.folded_unique();
-        unique.is_empty() || body.names().iter().any(|n| folded(n) == unique)
+        unique.is_empty() || body.names().iter().any(|n| folded_name(n) == unique)
     }
 
     /// The camera the profile names, folded to its letters and digits
@@ -308,14 +310,14 @@ impl Entry {
     pub fn folded_unique(&self) -> String {
         self.unique_camera_model
             .as_deref()
-            .map(folded)
+            .map(folded_name)
             .unwrap_or_default()
     }
 }
 
 /// A camera as a profile's fit reads it: its make and model, and the
-/// other names the same body is sold under (an EOS 850D is also an
-/// EOS Rebel T8i).
+/// other names the same body goes by (an EOS 850D is also an EOS Rebel
+/// T8i, and a DC-G9 II is a DC-G9M2 in its EXIF).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Body<'a> {
     pub make: &'a str,
@@ -343,13 +345,6 @@ impl<'a> Body<'a> {
         }
         out
     }
-}
-
-fn folded(s: &str) -> String {
-    s.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
-        .collect()
 }
 
 /// The entries the panel lists, one a profile: an entry that is the
@@ -781,6 +776,25 @@ mod tests {
                 "EOS Kiss X10i",
             ]
         );
+    }
+
+    /// A body whose EXIF model is not the name we give it fits a
+    /// profile made under either, and no neighbor's.
+    #[test]
+    fn a_profile_fits_the_body_by_its_exif_name() {
+        let exif = ["CX-7M2".to_string()];
+        let body = Body::new("Maker", "CX-7 II", &exif);
+        for unique in ["Maker CX-7M2", "MAKER CX-7M2", "CX-7M2", "Maker CX-7 II"] {
+            assert!(entry(Some(unique)).fits(body), "{unique}");
+        }
+        for unique in [
+            "Maker CX-7",
+            "Maker CX-7M3",
+            "Maker CX-7M2S",
+            "Other CX-7M2",
+        ] {
+            assert!(!entry(Some(unique)).fits(body), "{unique}");
+        }
     }
 
     /// A short model never fits a longer one's profile.

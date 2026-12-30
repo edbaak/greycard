@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::params;
 
 use crate::{Library, Result, path_bytes, path_from_bytes};
 
@@ -179,6 +179,7 @@ pub(crate) fn read_preview(path: &Path) -> Option<image::RgbImage> {
             .with_guessed_format()
             .ok()?;
         let decoder = greycard_core::picture::picture_decoder(reader).ok()?;
+        decoder.beside_rgb8().ok()?;
         image::DynamicImage::from_decoder(decoder).ok()?.to_rgb8()
     } else {
         // Of a raw with several previews, the smallest at the focus
@@ -422,9 +423,7 @@ impl Library {
     /// the row's mtime is still the one the look was made from: a file
     /// that changed meanwhile keeps none, and is looked at again.
     pub fn keep_looks(&mut self, looks: &[(PathBuf, i64, Look)]) -> Result<()> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = crate::index::begin(&mut self.conn)?;
         {
             let mut stmt = tx.prepare_cached(
                 "INSERT OR REPLACE INTO looks (file, mtime, signature, focus) \

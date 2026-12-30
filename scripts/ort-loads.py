@@ -7,7 +7,7 @@ does not load on the host, or answers no API version 27 (what ort
 2.0.0-rc.13's api-27 feature asks GetApi for), still builds and starts
 and only fails when a model is wanted. This opens it with dlopen, which
 runs its static initializers on this processor, looks up OrtGetApiBase,
-the one symbol it exports, and asks GetApi(27); the version string goes
+the symbol `ort` looks up, and asks GetApi(27); the version string goes
 to the log. For a leg whose package nobody has run yet: it proves the
 library loads here, on the runner's processor, not on every one.
 """

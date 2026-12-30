@@ -70,6 +70,7 @@ pub(crate) fn pressed(st: &mut State, app: &App, mode: &str) -> bool {
     let develop = crate::panel::mask::put_down(st, app);
     st.develop.landscape_offer = None;
     st.develop.landscape_pending = Some(Pending { id, mode });
+    st.develop.landscape_asked = false;
     resume(st, app);
     develop
 }
@@ -92,7 +93,7 @@ pub(crate) fn resume(st: &mut State, app: &App) {
                 app,
                 crate::panel::assets::AfterRuntime::Nothing,
             ) => {}
-        Some(Step::Ask(_)) => ask(app),
+        Some(Step::Ask(_)) => ask(st, app),
         Some(Step::Offer(model, falls_back)) => offer_model(st, app, model, falls_back),
         _ if st.sheets.declined.contains(&greycard_ai::SKY.id) => {
             st.develop.landscape_pending = None;
@@ -115,13 +116,16 @@ fn declined() -> String {
     tr!("without the Sky model no landscape can be found")
 }
 
-fn ask(app: &App) {
+fn ask(st: &mut State, app: &App) {
     WORKER.with(|w| {
         if let Some(w) = &*w.borrow() {
             w.send(Job::Landscape);
         }
     });
-    app.set_status(tr!("finding the landscape").into());
+    // The model is at work from here: the status line's bar runs.
+    st.develop.landscape_asked = true;
+    app.set_status(tr!("finding the landscape...").into());
+    app.window().request_redraw();
 }
 
 /// The sky's model arrived (or its offer was answered): a press
@@ -131,7 +135,7 @@ pub(crate) fn model_answered(st: &mut State, app: &App, have: bool) {
         return;
     }
     if have {
-        ask(app);
+        ask(st, app);
     } else {
         st.develop.landscape_pending = None;
         app.set_status(declined().into());
@@ -172,7 +176,7 @@ pub(crate) fn found(
     app.set_landscape_kinds(ModelRc::new(VecModel::from(kinds)));
     if offers.is_empty() {
         let note = crate::ai::none_found_note("landscape", open.as_deref());
-        app.set_status(note.into());
+        crate::panel::plate::say_not_found(st, app, note);
         return;
     }
     st.develop.landscape_offer = Some(pending);
@@ -190,16 +194,16 @@ pub(crate) fn found(
 }
 
 /// The status while a shape of `kind` is found: a whole sentence a
-/// kind, since "finding the {}" with a noun dropped in does not
+/// kind, since "finding the {}..." with a noun dropped in does not
 /// translate (the noun's article and gender are the sentence's).
 fn finding(kind: &str) -> String {
     match kind {
-        "Sky" => tr!("finding the sky"),
-        "Water" => tr!("finding the water"),
-        "Foliage" => tr!("finding the foliage"),
-        "Mountain" => tr!("finding the mountain"),
-        "Building" => tr!("finding the building"),
-        _ => tr!("finding the landscape"),
+        "Sky" => tr!("finding the sky..."),
+        "Water" => tr!("finding the water..."),
+        "Foliage" => tr!("finding the foliage..."),
+        "Mountain" => tr!("finding the mountain..."),
+        "Building" => tr!("finding the building..."),
+        _ => tr!("finding the landscape..."),
     }
 }
 
@@ -232,8 +236,9 @@ pub(crate) fn chosen(st: &mut State, app: &App, kind: &str) -> bool {
         invert: false,
         enabled: true,
     });
-    name_first_shape(a, kind);
+    let named = name_first_shape(a, kind).then(|| a.name.clone());
     let which = a.mask.components.len() - 1;
+    st.develop.tried.insert((a.id, which), named);
     st.develop.fresh_mask = None;
     st.develop.target = Some(index);
     app.set_component(which as i32);
@@ -315,6 +320,7 @@ mod tests {
                 enabled: true,
                 mask: Mask::default(),
                 look: Default::default(),
+                quick_brush: None,
                 opacity: 1.0,
             });
             st.develop.target = Some(0);
@@ -417,7 +423,7 @@ mod tests {
         assert_eq!(c.shape, Shape::of_kind("Water"));
         assert_eq!(c.mode, Mode::Add);
         assert_eq!(st.develop.edit.adjustments[0].name, "Water 1");
-        assert_eq!(app.get_status(), "finding the water");
+        assert_eq!(app.get_status(), "finding the water...");
         // The menu's offer is spent: a second pick from a stale menu
         // makes nothing.
         assert!(!chosen(&mut st, &app, "Foliage"));
@@ -439,6 +445,7 @@ mod tests {
     fn nothing_found_says_so_and_opens_nothing() {
         let (app, state, _worker) = masks();
         let mut st = state.borrow_mut();
+        app.set_status("finding the landscape...".into());
         st.develop.landscape_pending = Some(Pending {
             id: 1,
             mode: Mode::Add,
@@ -446,11 +453,13 @@ mod tests {
         found(&mut st, &app, None, Ok((Vec::new(), "CPU", 0.3)));
         assert!(!app.get_landscape_menu_shown());
         assert!(st.develop.landscape_offer.is_none());
-        assert!(
-            app.get_status().starts_with("no landscape found in "),
-            "{}",
-            app.get_status()
+        let said = crate::testing::toast(&app);
+        assert!(said.starts_with("no landscape found in "), "{said}");
+        assert_eq!(
+            crate::testing::toast_kind(&app),
+            Some(crate::ToastKind::Warning)
         );
+        assert_eq!(app.get_status(), "", "the finding line goes");
         assert!(shapes(&st).is_empty());
     }
 

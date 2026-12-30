@@ -307,6 +307,7 @@ fn fetch_bytes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use greycard_core::testing::Scratch;
 
     #[test]
     fn the_store_is_under_the_cache_and_a_tarball_unpacks() {
@@ -316,8 +317,7 @@ mod tests {
         assert_eq!(s.candidates().len(), 4);
         // A tarball made here: one XML file, one other, unpacked into
         // the versioned directory with its notes.
-        let dir = std::env::temp_dir().join(format!("greycard-lens-{}", std::process::id()));
-        greycard_core::testing::remove_dir_retry(&dir);
+        let dir = Scratch::new("lens");
         let store = Store::at(&dir);
         assert!(!store.have());
         let mut tar_bytes = Vec::new();
@@ -362,7 +362,6 @@ mod tests {
         let (db, from) = store.load().unwrap();
         assert_eq!(from, store.dir());
         assert_eq!(db.lenses.len(), 6);
-        greycard_core::testing::remove_dir_retry(&dir);
     }
 
     /// A bzip2 tarball of the named regular files.
@@ -387,16 +386,6 @@ mod tests {
         bz
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "greycard-lens-{name}-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        greycard_core::testing::remove_dir_retry(&dir);
-        dir
-    }
-
     /// The real database's file count is far under the cap.
     #[test]
     fn the_file_cap_leaves_room_over_the_real_database() {
@@ -412,7 +401,7 @@ mod tests {
 
     #[test]
     fn an_entry_of_the_most_is_skipped() {
-        let dir = scratch("big");
+        let dir = Scratch::new("lens-big");
         let store = Store::at(&dir);
         let big = vec![b' '; MAX_XML_ENTRY as usize];
         let bz = tarball(&[
@@ -425,12 +414,11 @@ mod tests {
         store.unpack(&bz, "test://tarball").unwrap();
         assert!(!store.dir().join("big.xml").exists());
         assert!(store.dir().join("sample.xml").is_file());
-        greycard_core::testing::remove_dir_retry(&dir);
     }
 
     #[test]
     fn more_files_than_the_cap_are_refused_and_leave_nothing() {
-        let dir = scratch("many");
+        let dir = Scratch::new("lens-many");
         let store = Store::at(&dir);
         let files: Vec<_> = (0..=MAX_XML_FILES)
             .map(|i| (format!("version_2/f{i}.xml"), b"<lensdatabase/>".to_vec()))
@@ -441,13 +429,11 @@ mod tests {
         assert!(matches!(err, Error::Xml(_)), "{err}");
         assert!(!store.have());
         assert!(!dir.join(format!("version_{VERSION}.part")).exists());
-        greycard_core::testing::remove_dir_retry(&dir);
     }
 
     #[test]
     fn a_failed_rename_restores_the_old_database() {
-        let dir = scratch("restore");
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = Scratch::new("lens-restore");
         let (part, live, backup) = (dir.join("p"), dir.join("d"), dir.join("b"));
         std::fs::create_dir_all(&part).unwrap();
         std::fs::create_dir_all(&backup).unwrap();
@@ -467,7 +453,6 @@ mod tests {
             "old"
         );
         assert!(!backup.exists());
-        greycard_core::testing::remove_dir_retry(&dir);
     }
 
     /// A server that accepts and says nothing ends the fetch at the

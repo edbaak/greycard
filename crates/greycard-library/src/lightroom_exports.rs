@@ -147,7 +147,7 @@ pub struct Step {
 /// The long side over the short; none for an empty shape.
 fn long_over_short(w: f64, h: f64) -> Option<f64> {
     let (long, short) = if w >= h { (w, h) } else { (h, w) };
-    (short > 0.0).then(|| long / short)
+    (short > 0.0).then_some(long / short)
 }
 
 pub use greycard_edit_io::lightroom::crop::Crop;
@@ -303,7 +303,10 @@ fn shots(
                 rusqlite::types::ValueRef::Blob(b) if b.starts_with(b"s =") => {
                     Some(String::from_utf8_lossy(b).into_owned())
                 }
-                rusqlite::types::ValueRef::Blob(b) => lightroom_catalog::inflated(b),
+                rusqlite::types::ValueRef::Blob(b) => {
+                    let lost = "the settings of one of its history steps";
+                    lightroom_catalog::inflated(b, image, lost)
+                }
                 rusqlite::types::ValueRef::Text(t) => Some(String::from_utf8_lossy(t).into_owned()),
                 _ => None,
             };
@@ -334,7 +337,7 @@ fn shots(
         .map(|image| {
             let raw = local
                 .get(&image.root)
-                .and_then(|dir| lightroom_catalog::under(dir, &image.relative))
+                .and_then(|dir| lightroom_catalog::under(dir, &image.relative()))
                 .filter(|p| p.is_file());
             let history = steps.remove(&image.id).unwrap_or_default();
             let imported = history.first().and_then(|s| s.settings.clone());
@@ -346,10 +349,10 @@ fn shots(
                 image: image.id,
                 raw,
                 name: image
-                    .relative
+                    .name
                     .rsplit(['/', '\\'])
                     .next()
-                    .unwrap_or(&image.relative)
+                    .unwrap_or(&image.name)
                     .to_string(),
                 copy: image.copy_name.clone().filter(|_| image.master.is_some()),
                 settings: image.develop.clone(),
@@ -474,6 +477,7 @@ fn spread(path: &Path) -> Option<f32> {
         .with_guessed_format()
         .ok()?;
     let decoder = greycard_core::picture::picture_decoder(reader).ok()?;
+    decoder.beside_rgb8().ok()?;
     let rgb = image::DynamicImage::from_decoder(decoder).ok()?.to_rgb8();
     let (w, h) = rgb.dimensions();
     let step = (w.max(h) / 200).max(1) as usize;

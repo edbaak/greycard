@@ -26,7 +26,7 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use super::*;
-use crate::levels::{FILE_LEVELS, KNOWN, POSITION_LEVEL};
+use crate::levels::{CREDIT_LEVEL, FILE_LEVELS, KNOWN, POSITION_LEVEL, START_LEVEL};
 use crate::line::{HeadAt, LineOut, Snapshot, SnapshotOut, Step, StepOut};
 use crate::meta::{Flag, Label, Laid, Set, Times};
 use crate::sync::Revision;
@@ -118,6 +118,7 @@ fn census() -> Vec<(&'static str, &'static str)> {
         snapshots_removed,
         cleared,
         sources,
+        start_id as "start",
     }));
     all.extend(fields!("Step", StepOut<'_> {
         step,
@@ -162,6 +163,7 @@ fn census() -> Vec<(&'static str, &'static str)> {
         line,
         newer,
         baseline,
+        xmp_read,
         modified,
         on_disk,
         as_revised,
@@ -184,6 +186,7 @@ fn census() -> Vec<(&'static str, &'static str)> {
         snapshots_removed,
         cleared,
         sources,
+        start_id as "start",
     } never {
         current_written,
         redo,
@@ -254,6 +257,7 @@ fn census() -> Vec<(&'static str, &'static str)> {
             country,
             time_shift,
             position,
+            credit,
         }
     ));
     all.extend(fields!(
@@ -272,6 +276,7 @@ fn census() -> Vec<(&'static str, &'static str)> {
             turn,
             time_shift,
             position,
+            credit,
         }
     ));
     all.extend(fields!(
@@ -293,6 +298,11 @@ fn census() -> Vec<(&'static str, &'static str)> {
             hash,
             place,
             paths,
+            credit,
+            unturned,
+        } never {
+            said,
+            stood,
         }
     ));
     all.extend(fields!("Culled", Culled { rating, label }));
@@ -441,6 +451,9 @@ const LATER: &[(&str, &str, Since)] = &[
     // position), and in no other file of ours.
     ("Meta", "position", Since::Level(POSITION_LEVEL)),
     ("Times", "position", Since::Level(POSITION_LEVEL)),
+    // Who made the frame and its rights, and when they were set.
+    ("Meta", "credit", Since::Level(CREDIT_LEVEL)),
+    ("Times", "credit", Since::Level(CREDIT_LEVEL)),
     // 0.14.0: the hand-overs to another app (Edit in).
     ("Line", "handed_over", Since::Dropped(RECORD)),
     ("Step", "handed_over", Since::Dropped(RECORD)),
@@ -457,6 +470,9 @@ const LATER: &[(&str, &str, Since)] = &[
              is undone, nothing typed is lost",
         ),
     ),
+    // 0.16.0: the state a default preset started the line at: what the
+    // edited mark and Reset go by, and in no other file.
+    ("Line", "start", Since::Level(START_LEVEL)),
     // 0.14.0: an export's proofs.
     ("Exported", "fingerprint", Since::Dropped(PROOF)),
     ("Exported", "bytes", Since::Dropped(PROOF)),
@@ -475,6 +491,19 @@ const LATER: &[(&str, &str, Since)] = &[
         "Adopted",
         "paths",
         Since::Dropped("the packet's keyword paths are taken once more"),
+    ),
+    // Whether an XMP mark's credit was read, as its location.
+    (
+        "Adopted",
+        "credit",
+        Since::Dropped("the packet's credit is taken once more"),
+    ),
+    // 0.15.1: a turn in the XMP that could not be taken yet. Dropped, it
+    // is not taken, as in every build before.
+    (
+        "Adopted",
+        "unturned",
+        Since::Dropped("the XMP keeps the turn, and any later write of it there is taken"),
     ),
 ];
 
@@ -546,6 +575,7 @@ fn full() -> Value {
         "turn",
         "time_shift",
         "position",
+        "credit",
     ] {
         meta_at.insert(k.into(), set(100));
     }
@@ -570,14 +600,16 @@ fn full() -> Value {
                        "edit": {"version": 10}}],
         "snapshots_removed": {"t": 9},
         "cleared": {"y": 9},
+        "start": "a",
         "sources": {"k": [0.1, 0.2]},
         "meta": {"rating": 3, "flag": "pick", "label": "red", "keywords": ["k"],
                  "title": "T", "caption": "C", "sublocation": "Bryggen", "city": "Bergen",
                  "state": "Vestland", "country": "Norway", "time_shift": 60,
-                 "position": {"lat": 60.397, "lon": 5.324, "alt": 12.5}},
+                 "position": {"lat": 60.397, "lon": 5.324, "alt": 12.5},
+                 "credit": {"creator": ["A. Photographer"], "copyright": "© A. Photographer"}},
         "meta_at": meta_at,
         "turn": 1,
-        "xmp": {"file": "a.xmp", "len": 3, "hash": "h", "place": true, "paths": true},
+        "xmp": {"file": "a.xmp", "len": 3, "hash": "h", "place": true, "paths": true, "credit": true, "unturned": 1},
         "xmp_shared": {"rating": 2, "label": "Red"},
         "turn_owed": 1,
         "lightroom": {"rating": 3, "flag": "pick", "label": "red", "keywords": ["k"],
@@ -615,8 +647,9 @@ fn full_unrecorded() -> Value {
 fn keys_outside_states(v: &Value, out: &mut BTreeSet<String>) {
     const STATES: [&str; 2] = ["current", "edit"];
     const MAPS: [&str; 4] = ["removed", "snapshots_removed", "cleared", "sources"];
-    // A value written as an object of its own: the meta's position.
-    const LEAVES: [&str; 1] = ["position"];
+    // A value written as an object of its own: the meta's position and
+    // its credit.
+    const LEAVES: [&str; 2] = ["position", "credit"];
     let step: BTreeSet<&str> = census()
         .into_iter()
         .filter(|(t, _)| *t == "Step")
@@ -708,8 +741,9 @@ fn the_full_sidecar_is_written_at_its_fields_highest_level() {
 }
 
 /// Where a type with a field at a level sits in the file, for
-/// [`each_later_field_alone_raises_its_level`].
-const PLACES: &[(&str, &str)] = &[("Meta", "meta"), ("Times", "meta_at")];
+/// [`each_later_field_alone_raises_its_level`]; the file's own line is
+/// the top of it, "".
+const PLACES: &[(&str, &str)] = &[("Meta", "meta"), ("Times", "meta_at"), ("Line", "")];
 
 /// Each field [`LATER`] gives a level, set alone on a sidecar that holds
 /// nothing else (a time alone too), with a state and without, is written
@@ -727,17 +761,28 @@ fn each_later_field_alone_raises_its_level() {
             .unwrap_or_else(|| panic!("{t}.{k}: say where {t} sits in PLACES"))
             .1;
         for recorded in [false, true] {
+            // A line with no state holds nothing of its own.
+            if *t == "Line" && !recorded {
+                continue;
+            }
             let mut plain = Sidecar::default();
             if recorded {
                 plain.record(crate::testing::exposed(0.5));
             }
             let mut v: Value = serde_json::from_str(&plain.to_json()).unwrap();
             assert_eq!(v["floors"]["write"], crate::VERSION, "{t}.{k}");
-            v[place] = serde_json::json!({ *k: full[place][*k].clone() });
+            let at = |v: &Value| match place {
+                "" => v[*k].clone(),
+                place => v[place][*k].clone(),
+            };
+            match place {
+                "" => v[*k] = at(&full),
+                place => v[place] = serde_json::json!({ *k: at(&full) }),
+            }
             let s = Sidecar::from_value(v, &Edit::default()).unwrap();
             assert_eq!(s.floors().write, *n, "{t}.{k}, recorded {recorded}");
             let back: Value = serde_json::from_str(&s.to_json()).unwrap();
-            assert_eq!(back[place][*k], full[place][*k], "{t}.{k}");
+            assert_eq!(at(&back), at(&full), "{t}.{k}");
         }
     }
 }

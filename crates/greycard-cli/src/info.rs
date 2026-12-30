@@ -247,8 +247,11 @@ fn print_ifd(i: &greycard_core::decode::IfdFacts) {
 
 /// What a picture that is not a raw says about itself.
 pub(crate) fn info_picture(file: &std::path::Path) -> Result<()> {
-    let p = greycard_core::picture::decode_picture_path(file)
-        .with_context(|| format!("decoding {}", file.display()))?;
+    let p = greycard_core::picture::decode_picture_path_for(
+        file,
+        greycard_core::picture::Opened::ByHand,
+    )
+    .with_context(|| format!("decoding {}", file.display()))?;
     println!("picture       {}-bit, taken as {}", p.bits, p.space);
     println!("camera        {}", camera_name(&p.make, &p.model));
     print_exposure(&p.shot);

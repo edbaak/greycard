@@ -1,7 +1,8 @@
 //! The straighten and crop on the CPU: the leveled plane's frame
-//! resampled from the working image, Catmull-Rom when turned, plain
-//! pixels when not. The reference the shader is held to.
+//! resampled from the working image, Catmull-Rom when turned or
+//! desqueezed, plain pixels when not. The reference the shader is held to.
 
+use crate::edges::Past;
 use greycard_core::image::WorkingImage;
 use greycard_edit::geometry::Geometry;
 use rayon::prelude::*;
@@ -37,20 +38,41 @@ fn sample_cubic_of<const N: usize>(
     x: f32,
     y: f32,
 ) -> [f32; N] {
+    cubic_by(held::<N>(data, width, height), x, y)
+}
+
+/// The pixels of `N` interleaved channels, `width` by `height`, those
+/// off it the nearest on it.
+#[inline]
+fn held<const N: usize>(
+    data: &[f32],
+    width: usize,
+    height: usize,
+) -> impl Fn(i64, i64) -> [f32; N] + '_ {
     let (w, h) = (width as i64, height as i64);
+    move |x, y| {
+        let k = (y.clamp(0, h - 1) as usize * width + x.clamp(0, w - 1) as usize) * N;
+        std::array::from_fn(|c| data[k + c])
+    }
+}
+
+/// The pixels `load` gives at a position, pixel centers at halves,
+/// Catmull-Rom.
+#[inline]
+fn cubic_by<const N: usize>(load: impl Fn(i64, i64) -> [f32; N], x: f32, y: f32) -> [f32; N] {
     let fx = (x - 0.5).floor();
     let fy = (y - 0.5).floor();
     let wx = weights(x - 0.5 - fx);
     let wy = weights(y - 0.5 - fy);
     let mut out = [0f32; N];
     for (j, wyj) in wy.iter().enumerate() {
-        let sy = (fy as i64 + j as i64 - 1).clamp(0, h - 1) as usize;
+        let sy = fy as i64 + j as i64 - 1;
         for (i, wxi) in wx.iter().enumerate() {
-            let sx = (fx as i64 + i as i64 - 1).clamp(0, w - 1) as usize;
-            let k = (sy * width + sx) * N;
+            let sx = fx as i64 + i as i64 - 1;
+            let px = load(sx, sy);
             let wgt = wxi * wyj;
-            for (c, o) in out.iter_mut().enumerate() {
-                *o += wgt * data[k + c];
+            for (o, v) in out.iter_mut().zip(px) {
+                *o += wgt * v;
             }
         }
     }
@@ -58,10 +80,10 @@ fn sample_cubic_of<const N: usize>(
 }
 
 /// The most pixels a frame may have past its source's own: 200 MP,
-/// 2.4 GB of three f32 channels before the finish copies it. Twice a
-/// panorama's canvas cap and above any still camera's single frame
-/// (150 MP the largest), so only a crop dragged far out to a
-/// keystone's bounds, which may reach 64 times the source, meets it.
+/// 2.4 GB of three f32 channels before the finish copies it. Above any
+/// still camera's single frame (150 MP the largest), so only a crop
+/// dragged far out to a keystone's bounds, which may reach 64 times the
+/// source, meets it; a panorama past it is held to its own size.
 /// The finish frames the masks' detail bands at the same size beside
 /// the picture, so the peak is several times one frame. A frame no
 /// larger than its source is never refused: the source is already
@@ -103,6 +125,17 @@ pub fn limit_for(width: usize, height: usize) -> usize {
     MAX_FRAME_PIXELS.max(width.saturating_mul(height))
 }
 
+/// [`limit_for`] a source drawn under `geometry`: a desqueezed picture
+/// is its source at another shape, so its own size is the source's by
+/// the squeeze, and whole it is never refused.
+fn limit_under(geometry: &Geometry, width: usize, height: usize) -> usize {
+    if !geometry.desqueezed() {
+        return limit_for(width, height);
+    }
+    let (w, h) = geometry.plane_size(width as f32, height as f32);
+    limit_for(w.ceil() as usize, h.ceil() as usize)
+}
+
 /// The frame of `geometry` cut from `image`. A geometry drawn at
 /// another size than its source's comes here with its crop decided at
 /// the source's (`Geometry::decided_at`), as does a frame the camera
@@ -110,12 +143,30 @@ pub fn limit_for(width: usize, height: usize) -> usize {
 /// A frame past [`limit_for`] the image is refused before any of it is
 /// allocated.
 pub fn apply(image: &WorkingImage, geometry: &Geometry) -> Result<WorkingImage, TooLarge> {
+    apply_past(image, geometry, Past::Held)
+}
+
+/// [`apply`], with `past` read where a frame let past the picture's
+/// edge (`Geometry::past_edge`) leaves it.
+pub fn apply_past(
+    image: &WorkingImage,
+    geometry: &Geometry,
+    past: Past<'_>,
+) -> Result<WorkingImage, TooLarge> {
     if geometry.is_identity_on(image.width as f32, image.height as f32, None) {
         return Ok(image.clone());
     }
-    let limit = limit_for(image.width, image.height);
-    let (data, width, height) =
-        frame_of::<3>(&image.data, image.width, image.height, geometry, limit)?;
+    let limit = limit_under(geometry, image.width, image.height);
+    let size = (image.width, image.height);
+    let (data, width, height) = match past {
+        Past::Held => frame_of(
+            held::<3>(&image.data, size.0, size.1),
+            size,
+            geometry,
+            limit,
+        )?,
+        past => frame_of(|x, y| past.load(image, x, y), size, geometry, limit)?,
+    };
     Ok(WorkingImage {
         width,
         height,
@@ -134,15 +185,20 @@ pub fn apply_plane(
     if geometry.is_identity_on(width as f32, height as f32, None) {
         return Ok((data.to_vec(), width, height));
     }
-    frame_of::<1>(data, width, height, geometry, limit_for(width, height))
+    frame_of(
+        held::<1>(data, width, height),
+        (width, height),
+        geometry,
+        limit_under(geometry, width, height),
+    )
 }
 
-/// The frame of `geometry` cut from `N` interleaved channels, refused
+/// The frame of `geometry` cut from `N` interleaved channels, `load`
+/// giving the pixels at and past a `width` by `height` source, refused
 /// past `limit` pixels before it is allocated.
 fn frame_of<const N: usize>(
-    data: &[f32],
-    width: usize,
-    height: usize,
+    load: impl Fn(i64, i64) -> [f32; N] + Sync,
+    (width, height): (usize, usize),
     geometry: &Geometry,
     limit: usize,
 ) -> Result<(Vec<f32>, usize, usize), TooLarge> {
@@ -161,14 +217,7 @@ fn frame_of<const N: usize>(
                     frame.origin.0 + ox as f32 + 0.5,
                     frame.origin.1 + oy as f32 + 0.5,
                 );
-                *px = sample_of::<N>(
-                    data,
-                    width,
-                    height,
-                    turned,
-                    past,
-                    geometry.to_source(r, w, h),
-                );
+                *px = sample_of(&load, (w, h), turned, past, geometry.to_source(r, w, h));
             }
         });
     Ok((out, ow, oh))
@@ -204,31 +253,27 @@ pub fn covered(geometry: &Geometry, (w, h): (f32, f32), at: (f32, f32), side: f3
 ///
 /// `past` is a frame whose crop may pass the picture's edge
 /// (`Geometry::past_edge`): off the source the picture then runs on as
-/// its edge, the cubic's taps held at it, where it would be black. The
+/// its edge, the cubic's taps held at it, or as what `load` gives there
+/// (`edges::Past`), where it would be black. Run on as its edge, the
 /// export writes those pixels black itself, last of all
 /// ([`crate::export::render_framed`]); until then they are picture, so
 /// no resize, sharpen or mean on the way draws black in over the edge.
 #[inline]
 fn sample_of<const N: usize>(
-    data: &[f32],
-    width: usize,
-    height: usize,
+    load: &impl Fn(i64, i64) -> [f32; N],
+    (w, h): (f32, f32),
     turned: bool,
     past: bool,
     s: (f32, f32),
 ) -> [f32; N] {
-    let (w, h) = (width as f32, height as f32);
     if turned {
         if !past && (s.0 < 0.0 || s.1 < 0.0 || s.0 >= w || s.1 >= h) {
             [0.0; N]
         } else {
-            sample_cubic_of::<N>(data, width, height, s.0, s.1)
+            cubic_by(load, s.0, s.1)
         }
     } else {
-        let sx = (s.0.floor() as i64).clamp(0, width as i64 - 1) as usize;
-        let sy = (s.1.floor() as i64).clamp(0, height as i64 - 1) as usize;
-        let k = (sy * width + sx) * N;
-        std::array::from_fn(|c| data[k + c])
+        load(s.0.floor() as i64, s.1.floor() as i64)
     }
 }
 
@@ -241,15 +286,28 @@ pub fn apply_at(
     geometry: &Geometry,
     size: (usize, usize),
 ) -> Result<WorkingImage, TooLarge> {
-    let limit = limit_for(image.width, image.height);
-    let (data, width, height) = frame_at_of::<3>(
-        &image.data,
-        image.width,
-        image.height,
-        geometry,
-        size,
-        limit,
-    )?;
+    apply_at_past(image, geometry, size, Past::Held)
+}
+
+/// [`apply_at`], with `past` as [`apply_past`] takes it.
+pub fn apply_at_past(
+    image: &WorkingImage,
+    geometry: &Geometry,
+    size: (usize, usize),
+    past: Past<'_>,
+) -> Result<WorkingImage, TooLarge> {
+    let limit = limit_under(geometry, image.width, image.height);
+    let source = (image.width, image.height);
+    let (data, width, height) = match past {
+        Past::Held => frame_at_of(
+            held::<3>(&image.data, source.0, source.1),
+            source,
+            geometry,
+            size,
+            limit,
+        )?,
+        past => frame_at_of(|x, y| past.load(image, x, y), source, geometry, size, limit)?,
+    };
     Ok(WorkingImage {
         width,
         height,
@@ -265,13 +323,12 @@ pub fn apply_plane_at(
     geometry: &Geometry,
     size: (usize, usize),
 ) -> Result<(Vec<f32>, usize, usize), TooLarge> {
-    frame_at_of::<1>(
-        data,
-        width,
-        height,
+    frame_at_of(
+        held::<1>(data, width, height),
+        (width, height),
         geometry,
         size,
-        limit_for(width, height),
+        limit_under(geometry, width, height),
     )
 }
 
@@ -285,9 +342,8 @@ pub fn apply_plane_at(
 /// alias of the source, and the samples taken stay near the source's
 /// pixels rather than the frame's, which may be 64 times as many.
 fn frame_at_of<const N: usize>(
-    data: &[f32],
-    width: usize,
-    height: usize,
+    load: impl Fn(i64, i64) -> [f32; N] + Sync,
+    (width, height): (usize, usize),
     geometry: &Geometry,
     size: (usize, usize),
     limit: usize,
@@ -318,7 +374,7 @@ fn frame_at_of<const N: usize>(
                     let y = y0 + (j as f32 + 0.5) / ky as f32 * by;
                     for i in 0..kx {
                         let x = x0 + (i as f32 + 0.5) / kx as f32 * bx;
-                        let v = sample_of::<N>(data, width, height, turned, past, at(x, y));
+                        let v = sample_of(&load, (w, h), turned, past, at(x, y));
                         for (s, v) in sum.iter_mut().zip(v) {
                             *s += v;
                         }
@@ -399,11 +455,23 @@ mod tests {
         // Held on the picture, the same crop is the largest that fits,
         // and a sample off the source is black as it always was.
         assert_eq!(
-            sample_of::<3>(&ramp.data, 64, 48, true, false, (-2.0, 5.0)),
+            sample_of(
+                &held::<3>(&ramp.data, 64, 48),
+                (64.0, 48.0),
+                true,
+                false,
+                (-2.0, 5.0)
+            ),
             [0.0; 3]
         );
         assert_ne!(
-            sample_of::<3>(&ramp.data, 64, 48, true, true, (-2.0, 5.0)),
+            sample_of(
+                &held::<3>(&ramp.data, 64, 48),
+                (64.0, 48.0),
+                true,
+                true,
+                (-2.0, 5.0)
+            ),
             [0.0; 3]
         );
         assert!(off > 100 && on > 2000, "{off} {on}");
@@ -591,6 +659,88 @@ mod keystone {
         );
     }
 
+    /// A desqueeze is one resample of one side, on a frame lying and one
+    /// on end: the export is the source's size at the factor, a row or a
+    /// column of a slow picture is the source's read that much finer,
+    /// and nothing moves along the other side.
+    #[test]
+    fn a_desqueeze_resamples_the_long_side_alone() {
+        let f = 1.5f32;
+        let g = Geometry {
+            desqueeze: f,
+            ..Default::default()
+        };
+        for (w, h) in [(96usize, 64usize), (64, 96)] {
+            let mut image = WorkingImage::new(w, h);
+            for y in 0..h {
+                for x in 0..w {
+                    let k = (y * w + x) * 3;
+                    image.data[k] = x as f32;
+                    image.data[k + 1] = y as f32;
+                }
+            }
+            let (fx, fy) = if w > h { (f, 1.0) } else { (1.0, f) };
+            let out = apply(&image, &g).unwrap();
+            assert_eq!(
+                (out.width, out.height),
+                ((w as f32 * fx) as usize, (h as f32 * fy) as usize)
+            );
+            for oy in 6..out.height - 6 {
+                for ox in 6..out.width - 6 {
+                    let k = (oy * out.width + ox) * 3;
+                    let want = ((ox as f32 + 0.5) / fx - 0.5, (oy as f32 + 0.5) / fy - 0.5);
+                    assert!(
+                        (out.data[k] - want.0).abs() < 1e-2
+                            && (out.data[k + 1] - want.1).abs() < 1e-2,
+                        "{ox},{oy}: {:?} vs {want:?}",
+                        &out.data[k..k + 2]
+                    );
+                }
+            }
+        }
+        // The largest sources whole at the strongest squeeze, past the
+        // frame limit by their own size alone.
+        let most = Geometry {
+            desqueeze: 2.0,
+            ..Default::default()
+        };
+        assert!(limit_under(&most, 14_204, 10_652) >= 2 * 14_204 * 10_652);
+        assert_eq!(
+            limit_under(&Geometry::default(), 100, 100),
+            MAX_FRAME_PIXELS
+        );
+    }
+
+    /// A cropped desqueeze reads between pixels along the stretched side
+    /// alone: the other side is the source's rows, to the bit, wherever
+    /// the crop starts, and no edge of an odd-sided picture comes out
+    /// black.
+    #[test]
+    fn a_cropped_desqueeze_leaves_the_short_side_its_own_pixels() {
+        use greycard_edit::geometry::Crop;
+        // Noise from row to row, the same along each.
+        let level = |y: usize| 0.2 + ((y * 7919) % 97) as f32 / 97.0;
+        let (w, h) = (95usize, 63usize);
+        let mut image = WorkingImage::new(w, h);
+        for (i, v) in image.data.iter_mut().enumerate() {
+            *v = level(i / (w * 3));
+        }
+        for crop in [None, Some(Crop::of([0.13, 0.217, 0.87, 0.783]))] {
+            let g = Geometry {
+                desqueeze: 1.5,
+                crop,
+                ..Default::default()
+            };
+            let out = apply(&image, &g).unwrap();
+            let top = g.frame(w as f32, h as f32, None).origin.1;
+            assert_eq!(top.fract(), 0.0);
+            for (i, px) in out.data.iter().enumerate() {
+                let want = level(top as usize + i / (out.width * 3));
+                assert!((px - want).abs() < 1e-5, "{i}: {px} for {want}, {crop:?}");
+            }
+        }
+    }
+
     /// A stretch and a shear resample as the keystone does, each frame
     /// pixel from where `to_source` puts it, and so does a keystone at
     /// less than its full strength; a stretch alone keeps the frame's
@@ -638,6 +788,19 @@ mod keystone {
                 stretch: -30.0,
                 shear: 6.0,
                 strength: 35.0,
+                ..Default::default()
+            },
+            Geometry {
+                desqueeze: 1.33,
+                ..Default::default()
+            },
+            Geometry {
+                turns: 1,
+                flip: true,
+                angle: 4.0,
+                vertical: 12.0,
+                stretch: -30.0,
+                desqueeze: 1.8,
                 ..Default::default()
             },
         ] {
@@ -740,10 +903,10 @@ mod keystone {
         assert!(size.0 * size.1 > 4 * w * h, "{size:?}");
         let limit = size.0 * size.1 - 1;
         assert_eq!(
-            frame_of::<3>(&image.data, w, h, &g, limit),
+            frame_of(held::<3>(&image.data, w, h), (w, h), &g, limit),
             Err(TooLarge { size, limit })
         );
-        let held = frame_of::<3>(&image.data, w, h, &g, limit + 1).unwrap();
+        let held = frame_of(held::<3>(&image.data, w, h), (w, h), &g, limit + 1).unwrap();
         assert_eq!((held.1, held.2), size);
         assert_eq!(apply(&image, &g).map(|i| (i.width, i.height)), Ok(size));
     }
@@ -794,7 +957,8 @@ mod keystone {
             }
         }
         let g = over_the_limit();
-        let (data, fw, fh) = frame_of::<3>(&image.data, w, h, &g, usize::MAX).unwrap();
+        let (data, fw, fh) =
+            frame_of(held::<3>(&image.data, w, h), (w, h), &g, usize::MAX).unwrap();
         let whole = WorkingImage {
             width: fw,
             height: fh,

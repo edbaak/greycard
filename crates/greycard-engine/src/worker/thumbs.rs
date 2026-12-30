@@ -20,7 +20,9 @@ pub const THUMB_RECIPE: u16 = 6;
 ///
 /// 1: the embedded profile read, 2026-11-24. Before it a picture in a
 /// space wider than sRGB was shown as if in sRGB.
-pub const PICTURE_STEP: u16 = 1;
+/// 2: a grey profile's curve read, 2026-12-28. Before it a grey picture
+/// was shown as if under sRGB's.
+pub const PICTURE_STEP: u16 = 2;
 
 const _: () = assert!(THUMB_RECIPE < 0x100 && PICTURE_STEP < 0x80);
 
@@ -35,15 +37,20 @@ pub fn thumb_recipe(path: &std::path::Path) -> u16 {
     }
 }
 
-/// The recipe an entry of the file at `path` may also be read under
-/// when its own misses and the file is out of reach: a picture's
-/// entries kept before [`PICTURE_STEP`] were [`THUMB_RECIPE`]'s, and a
-/// frame on a drive unplugged since shows the picture it had rather
-/// than nothing until the drive is back. None for a raw, and none while
-/// the file can be read, whose entry is made again the new way. A stat
-/// of the file, asked only after the miss.
-pub fn earlier_recipe(path: &std::path::Path) -> Option<u16> {
-    (is_picture_path(path) && file_stat(path).is_none()).then_some(THUMB_RECIPE)
+/// The recipes an entry of the file at `path` may also be read under
+/// when its own misses and the file is out of reach, the latest first:
+/// a picture's entries kept under an earlier [`PICTURE_STEP`], or before
+/// there was one, and a frame on a drive unplugged since shows the
+/// picture it had rather than nothing until the drive is back. None for
+/// a raw, and none while the file can be read, whose entry is made again
+/// the new way. A stat of the file, asked only after the miss.
+pub fn earlier_recipes(path: &std::path::Path) -> impl Iterator<Item = u16> + use<> {
+    let steps = if is_picture_path(path) && file_stat(path).is_none() {
+        PICTURE_STEP
+    } else {
+        0
+    };
+    (0..steps).rev().map(|step| THUMB_RECIPE | step << 8)
 }
 
 /// How much larger than a thumbnail the preview it is made from is
@@ -293,6 +300,9 @@ pub fn thumbnail(path: &std::path::Path, size: u32) -> anyhow::Result<(u32, u32,
             .ok()
             .flatten();
         let to_srgb = greycard_core::picture::ToSrgb::of_profile(icc.as_deref())?;
+        decoder.beside(crate::decode_gate::picture_copies(
+            &decoder, &to_srgb, false,
+        ))?;
         // Decoded whole: in the background, at the memory gate.
         let _room = crate::decode_gate::enter(
             || crate::decode_gate::picture_cost_of(&decoder, &to_srgb),
@@ -322,7 +332,7 @@ pub fn thumbnail(path: &std::path::Path, size: u32) -> anyhow::Result<(u32, u32,
         "a develop for want of a camera picture",
         &|| false,
     )?;
-    let frame = greycard_core::decode::decode_path_unmapped(path)?;
+    let frame = greycard_core::decode::decode_path_in_turn(path)?;
     thumbnail_of_raw(&frame, size as u32)
 }
 
@@ -423,14 +433,14 @@ fn picture_thumbnail(
     orientation: greycard_core::raw::Orientation,
     size: usize,
 ) -> (u32, u32, Vec<u8>) {
-    use greycard_core::picture::{is_float, is_sixteen};
+    use greycard_core::picture::{float_rgb, is_float, is_sixteen};
     let float = is_float(decoded);
     if to_srgb.is_srgb() && !float {
         return thumbnail_of_preview(&decoded.to_rgb8(), orientation, size);
     }
     let (w, h) = (decoded.width() as usize, decoded.height() as usize);
     let mut small = if float {
-        box_down(decoded.to_rgb32f().as_raw(), w, h, size, 1.0)
+        box_down(float_rgb(decoded).as_raw(), w, h, size, 1.0)
     } else if is_sixteen(decoded) {
         box_down(decoded.to_rgb16().as_raw(), w, h, size, 65535.0)
     } else {

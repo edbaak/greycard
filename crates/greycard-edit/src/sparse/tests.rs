@@ -470,12 +470,13 @@ fn ids_made_at_schema_10_are_made_alike_by_every_build() {
         );
         let back: Edit = serde_json::from_str(text).unwrap();
         assert_eq!(back, *edit, "{name}: reads back as written");
+        assert!(back.same_brush_settings(edit), "{name}: its brushes");
     }
 }
 
 /// Writes the golden ids again. Only before schema 10's cut.
 #[test]
-#[ignore]
+#[ignore = "writes the golden ids fixture"]
 fn write_the_golden_ids() {
     if !crate::testing::may_write_golden() {
         return;
@@ -558,7 +559,7 @@ fn every_enum_a_later_build_may_extend_reads_in_a_newer_file() {
     // and the tag of an enum written as a one-key object renamed.
     let full = full_value(&golden_edits()[2].1);
     let unknown = || Value::String("a_value_from_later".into());
-    let cases: [(&str, Value); 4] = [
+    let cases: [(&str, Value); 6] = [
         ("/lens/chosen", unknown()),
         (
             "/lens/chosen",
@@ -566,6 +567,14 @@ fn every_enum_a_later_build_may_extend_reads_in_a_newer_file() {
         ),
         ("/display_curve", unknown()),
         ("/vignette/place", unknown()),
+        (
+            "/grading/harmony",
+            serde_json::json!({"rule": "a_value_from_later", "anchor": "shadows"}),
+        ),
+        (
+            "/adjustments/0/look/grading/harmony",
+            serde_json::json!({"rule": "triad", "anchor": "a_value_from_later"}),
+        ),
     ];
     for (at, value) in cases {
         let mut v = full.clone();
@@ -584,9 +593,16 @@ fn every_enum_a_later_build_may_extend_reads_in_a_newer_file() {
 #[test]
 fn every_rule_names_a_path_a_state_has() {
     let mut all = std::collections::BTreeSet::new();
-    for (_, edit) in golden_edits() {
+    // The census's edits: the golden ones, and what came after them.
+    for (_, edit) in super::census::edits() {
         paths(&full_value(&edit), &mut String::new(), &mut all);
     }
+    let mut edit = Edit::default();
+    edit.adjustments.push(crate::Adjustment {
+        quick_brush: Some(crate::brush::QuickBrush::default()),
+        ..Default::default()
+    });
+    paths(&full_value(&edit), &mut String::new(), &mut all);
     for path in RULED {
         assert!(all.contains(path), "no state has {path}");
     }
@@ -620,6 +636,27 @@ fn a_variant_s_defaults_are_left_out_too() {
             .get("person")
             .is_none()
     );
+}
+
+#[test]
+fn quick_brush_defaults_are_sparse_and_read_back() {
+    let mut edit = Edit::default();
+    edit.adjustments.push(crate::Adjustment {
+        quick_brush: Some(crate::brush::QuickBrush {
+            id: "midtones-minus".into(),
+            radius: 0.1,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let written = written_value(&edit);
+    assert_eq!(
+        written["adjustments"][0]["masking_brush"],
+        serde_json::json!({"id": "midtones-minus", "radius": 0.1})
+    );
+    let back = serde_json::from_value::<Edit>(written).unwrap();
+    assert_eq!(back, edit);
+    assert!(back.same_brush_settings(&edit));
 }
 
 /// A number reads as written: an f32's shortest text reads into the
@@ -682,13 +719,14 @@ curve.rs: pub red: Vec<Point>,
 curve.rs: pub red_green: Vec<Point>,
 curve.rs: pub rgb: Vec<Point>,
 edit.rs: pub adjustments: Vec<Adjustment>,
+edit.rs: pub quick_brush: Option<crate::brush::QuickBrush>,
 geometry.rs: #[serde(tag = \"kind\", rename_all = \"snake_case\")] pub enum Aspect
 geometry.rs: enum Aspect: struct variant Ratio
-geometry.rs: enum Guides: struct variant Four
 geometry.rs: pub crop: Option<Crop>,
 geometry.rs: pub facing: Option<Facing>,
 geometry.rs: pub kept: Vec<GuideStroke>,
 geometry.rs: pub tool: Option<GuideTool>,
+grading.rs: pub harmony: Option<Harmony>,
 lens.rs: pub ca_mode: Option<LensMode>,
 look.rs: enum Row: struct variant Heading
 look.rs: enum Row: struct variant Look
@@ -701,6 +739,7 @@ mask.rs: enum Shape: struct variant Background
 mask.rs: enum Shape: struct variant Brush
 mask.rs: enum Shape: struct variant Color
 mask.rs: enum Shape: struct variant Depth
+mask.rs: enum Shape: struct variant FillFrame
 mask.rs: enum Shape: struct variant Landscape
 mask.rs: enum Shape: struct variant Linear
 mask.rs: enum Shape: struct variant Luminance
@@ -1315,7 +1354,7 @@ fn no_default_changes_within_schema_10() {
 
 /// Writes the golden defaults again. Only before schema 10's cut.
 #[test]
-#[ignore]
+#[ignore = "writes the golden defaults fixture"]
 fn write_the_golden_defaults() {
     if !crate::testing::may_write_golden() {
         return;
@@ -1329,7 +1368,7 @@ fn write_the_golden_defaults() {
 /// 200-state sidecar, and on measure_724's files when `MEASURE_724`
 /// names their folder: printed for step2.md, by hand.
 #[test]
-#[ignore]
+#[ignore = "a measurement, run by hand"]
 fn sparse_against_whole_by_hand() {
     if let Ok(dir) = std::env::var("MEASURE_724") {
         measure_files(std::path::Path::new(&dir));

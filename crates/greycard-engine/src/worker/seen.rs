@@ -569,9 +569,11 @@ mod tests {
             print_stops: 0.0,
             scan: false,
             filter: Default::default(),
-            halation: true,
-            grain: true,
+            format: greycard_edit::FilmFormat::default(),
+            halation: 1.0,
+            grain: 1.0,
             size: None,
+            reduced_by: 1,
         };
         let steps = Steps {
             steps: vec![

@@ -19,7 +19,7 @@ The filmstrip bar's source menu names the open folder and lists the
 folders you opened recently, the open one checked (see
 [The filmstrip bar](#the-filmstrip-bar)). A folder that is no longer
 on the disk stays in the list. Choosing it says so on the status line,
-and if its drive is unplugged, "isn't reachable; is its drive
+and if its drive is unplugged, "is offline; is its drive
 connected?".
 
 greycard runs as one window. A file or folder you open from your file
@@ -60,7 +60,8 @@ to the grid.
 **Alt** (**Option** on a Mac) and a double-click in the grid open the
 frame in Develop instead, and
 [Double-click opens](settings.md#double-click-opens) can make that the
-plain double-click's.
+plain double-click's. A double-click on a frame in the filmstrip opens
+it the same way from any Library view.
 
 **G** switches between the grid and the Loupe. **E** opens the Loupe
 from the grid and from Compare (or the Edit tab in Develop). **D** opens
@@ -90,7 +91,11 @@ In the grid:
   to two frames across. greycard remembers the size. To type one, or to
   stop the wheel resizing, see [Settings](settings.md#cell-size).
 - A color label tints the whole cell, in the grid and in the
-  filmstrip.
+  filmstrip. A selected frame's cell is a stronger grey, the current
+  frame's stronger still, and its label colors the ring round its
+  picture. A filmstrip cell with no lines (see
+  [The filmstrip's layout](#the-filmstrips-layout)) shows the label as
+  a thin colored line under the thumbnail, selected or not.
 - Every row of the grid is the same height. A picture sits in the
   middle of its square, so the rows stay where they are while the
   pictures come in.
@@ -138,8 +143,10 @@ the window's green button does.
 
 ### Thumbnails show the edit
 
-An edited frame shows its edit in the filmstrip, the grid, the Loupe
-and Compare, not the camera's JPEG. Reset a frame's edit and the
+An edited frame shows its edit in the filmstrip and the grid, not the
+camera's JPEG. Library's Loupe and Compare show the camera's JPEG
+until **Picture** is set to **Developed**
+([Culling](culling.md#the-picture)). Reset a frame's edit and the
 camera's picture comes back. To reset several at once, select them,
 right-click one and choose **Reset to original**: each edited frame
 goes back to its Original in one step, which its history can undo.
@@ -157,7 +164,9 @@ left.
 ### What a thumbnail shows
 
 A thumbnail is the same in the grid and the filmstrip, three lines
-deep:
+deep. The filmstrip can hide its two lines of text, or drop the tiles
+for the frames alone (see
+[The filmstrip's layout](#the-filmstrips-layout)).
 
 - **Above the picture,** the file's name without its extension, cut
   short to the cell, and at its right the file's kind from its
@@ -182,7 +191,8 @@ click on a frame in the selection sets the whole selection, and a
 click on another frame sets that frame alone without selecting it.
 
 A frame with a color label has its whole cell tinted toward that
-color. A rejected frame's picture is dimmed.
+color, or once selected, a ring of that color round its picture. A
+rejected frame's picture is dimmed.
 
 ### Status icons on thumbnails
 
@@ -218,8 +228,8 @@ Moving rejects, Move back and deleting take the JPEG with its raw, and
 the delete menu counts the JPEGs. An export writes the raw's develop.
 
 Culling shows the camera's JPEG when it is at least as large as the
-preview inside the raw, and the status line says "the camera's JPEG
-beside the raw". A JPEG with no raw of its name beside it is a frame
+preview inside the raw, and a label on it says "JPEG beside the raw".
+A JPEG with no raw of its name beside it is a frame
 of its own. An Olympus or OM System High Res Shot saves its merge as
 `.ORF` and one single frame as `.ORI`: both are frames, and the
 camera's JPEG goes with the `.ORF`.
@@ -275,7 +285,10 @@ Library.
 
 - Click a folder to open its frames. Click its triangle to fold or
   unfold it without opening it.
-- Right-click a folder for **Make local previews...**, below.
+- Right-click a folder for **Make local previews...**, below, or
+  **New folder...** to make an empty folder inside it. The new folder
+  stays in the tree while it is empty, ready to move frames into.
+  Under an offline root or an archive, **New folder...** is grey.
 - The count beside a folder is its own frames when it is unfolded, and
   everything under it when it is folded.
 - **With subfolders** off (the default) opens a folder's own frames
@@ -324,7 +337,7 @@ away. See [Culling](culling.md).
 A local root is watched, so a frame added or changed there shows up
 right away. A share (NFS, SMB and the like) can't be watched, so
 greycard looks it over every 10 minutes instead. Change that under
-**NETWORK FOLDERS**, **Rescan every**, in **Settings...**, or turn
+**NETWORK FOLDERS**, **Rescan every**, in **Settings**, or turn
 **Rescan network folders** off (0 minutes does the same) for never.
 
 If a share stops answering, greycard sets it aside after about three
@@ -440,8 +453,8 @@ A column's counts are the frames the rest of the filter leaves, so
 they change as you tick values elsewhere.
 
 Click a column's name to show another facet in it: **Camera**,
-**Lens**, **File type** (**Raw**, **JPEG**, **PNG**, or **TIFF**, from
-the file's name), **Style** (the camera's picture style), **ISO**,
+**Lens**, **File type** (**Raw**, **JPEG**, **PNG**, **TIFF**,
+**JPEG XL**, or **HEIF** where greycard can open one, from the file's name), **Style** (the camera's picture style), **ISO**,
 **Focal length**, **Date**, or **Keyword**. The same menu has
 **Remove column**. **+** after the last column adds one, up to six.
 greycard remembers the columns you chose.
@@ -500,6 +513,20 @@ row.
 and its bar together. Click the handle along the bottom edge or press
 **F6** to bring them back.
 
+### The filmstrip's layout
+
+**Right-click** the filmstrip's bar (outside its buttons), empty space in the strip, or a thumbnail (under **Filmstrip**) to choose the filmstrip layout and what each thumbnail displays. **View › Filmstrip** in the menu bar and [Settings › Filmstrip](settings.md#filmstrip) offer the same options.
+
+- **Flexible-width tiles** (default) adapts each tile's width to its frame's aspect ratio, with the file name above and stars and flags below. Narrow frames keep a minimum width so text and controls still fit.
+- **Fixed-width tiles** gives every frame the same tile width so the row aligns evenly. It fits slightly fewer frames.
+- **Edge-to-edge** places frames side by side at their own aspect ratios with no text rows above or below. It fits the most frames in the least height.
+- **File names** shows or hides the top line on tile layouts. Hiding it makes the filmstrip shorter and gives more room to the viewport. Under Edge-to-edge it is off and greyed out, and your previous setting returns when you switch back to tiles.
+- **Ratings and flags** chooses where stars and flags appear: **Below the frame**, **On the frame**, or **Hidden**. Choosing On the frame or Hidden makes a tile filmstrip shorter. Under Edge-to-edge, Below the frame is greyed out because there is no space below the thumbnail, so ratings and flags appear on the frame instead. Your previous setting returns when you switch back to tiles.
+- **Edit badges** shows or hides the status icons in each thumbnail's top-right corner (edits, crops, denoising, and collections) in every layout.
+- **Divider lines** shows or hides the thin 1 px divider between neighboring thumbnails.
+
+When placed on the frame, ratings and flags appear in the bottom-left corner as a compact count and star (**4★**) for display only. Use keyboard shortcuts, the right-click menu, or the filmstrip bar controls to change ratings and flags (including while hidden). Whenever there is no row below the frame, a stack's button moves to the bottom-right corner of the thumbnail so stacks remain clickable.
+
 ### The filmstrip filter
 
 The filter button at the right end of the filmstrip bar opens a menu
@@ -536,7 +563,7 @@ You can also type tests, with no spaces inside them:
 | `date` | A year, month or day: `date:2026-09`, `date<=2026-09-21` |
 | `flag` | `pick`, `reject` or `none` |
 | `label` | `red`, `yellow`, `green`, `blue`, `purple` or `none` |
-| `kind` | `raw`, `jpeg`, `png` or `tiff`: `kind:raw`, `kind!=jpeg` |
+| `kind` | `raw`, `jpeg`, `png`, `tiff`, `jxl`, or, where greycard can open one, `heif`: `kind:raw`, `kind!=jpeg` |
 | `has:versions` | Frames with at least one version |
 
 The tests are:
@@ -549,7 +576,7 @@ A number test with `:`, `=` or `!=` takes several values, with commas
 and no spaces between them: `focal:35,85` finds either focal length,
 `iso!=400,800` neither ISO. Write decimals with a full stop:
 `aperture:2.8`, as `aperture:2,8` asks for f/2 or f/8. The **ISO** and
-**Focal** sliders don't show a typed list.
+**Focal length** columns don't show a typed list.
 
 Put a value with a space in double quotes: `lens:"RF 24-105"`.
 `!=` leaves out frames that don't record the field at all.
@@ -685,6 +712,10 @@ that is offline or not answering, or one in a folder the library has
 not finished reading. The item is not offered while the library is
 being indexed.
 
+That lets them go from the collection alone. To clear every missing
+frame out of the library's records, see
+[Settings](settings.md#missing-frames).
+
 ### Versions in a collection
 
 A [version of a frame](presets-and-history.md#versions-of-a-frame)
@@ -767,10 +798,17 @@ and moves them when you confirm.
 To share ratings, labels, and keywords with Lightroom or darktable,
 turn on **Write XMP sidecars** in Settings. greycard then also writes
 a standard `.xmp` beside each raw. An `.xmp` that is already there is
-read either way. Picks and rejects have no XMP field, so they stay in
-the `.gcd`.
+read either way. A reject with no stars is written as a rating of -1, as
+Bridge and darktable spell it; a pick is written in a field of
+greycard's own that other apps do not read.
 
-A JPEG, TIFF, or DNG that another program saved its title, caption,
+The creator, the copyright and its status, the usage terms and their web
+page, and the creator's e-mail and website in an `.xmp` are kept with the
+frame and written into its [exports](export.md). greycard does not show
+them or let you change them yet. A `.gcd` that holds any of them opens
+read-only in an earlier greycard.
+
+A JPEG, TIFF, JPEG XL, or DNG that another program saved its title, caption,
 keywords, rating, or label inside shows them too. An `.xmp` beside the
 file is read in their place, and what you set in greycard stays.
 

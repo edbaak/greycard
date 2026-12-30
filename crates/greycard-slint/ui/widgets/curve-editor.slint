@@ -11,6 +11,9 @@ export component CurveEditor inherits Rectangle {
     callback moved(float, float);
     callback released();
     callback double-clicked(float, float);
+    /// The pointer over the editor with no button down, in curve
+    /// coordinates, or false once it has left.
+    callback hovered(bool, float, float);
     // Its width in physical pixels as laid out, at its first layout
     // and at every change, the window's scale's among them: the
     // picture is drawn at that size.
@@ -57,12 +60,32 @@ export component CurveEditor inherits Rectangle {
         // Whether the press was this area's: the release of a press
         // that closed a menu comes here without one.
         property <bool> held;
+        // Switched off, it hears no release and no leaving.
+        changed enabled => {
+            if (!self.enabled) {
+                if (self.held) {
+                    self.held = false;
+                    root.released();
+                }
+                root.hovered(false, 0, 0);
+            }
+        }
+        changed has-hover => {
+            // Not in the middle of a drag, which keeps what it holds.
+            if (!self.has-hover && !self.held) { root.hovered(false, 0, 0); }
+        }
         pointer-event(e) => {
             root.modifiers = e.modifiers;
+            if (e.kind == PointerEventKind.move && !self.pressed) {
+                root.hovered(true, self.mouse-x / root.width, 1 - self.mouse-y / root.height);
+            }
             // Cancel carries button `other`: read ahead of the filter,
             // it ends a drag the window took back.
             if (e.kind == PointerEventKind.cancel) {
-                if (self.held) { root.released(); }
+                if (self.held) {
+                    root.released();
+                    root.hovered(false, 0, 0);
+                }
                 self.held = false;
             } else if (e.button == PointerEventButton.left) {
                 if (e.kind == PointerEventKind.down) {
@@ -72,6 +95,8 @@ export component CurveEditor inherits Rectangle {
                 } else if (e.kind == PointerEventKind.up && self.held) {
                     self.held = false;
                     root.released();
+                    // A drag hears no hover, so say where it ended.
+                    root.hovered(self.has-hover, self.mouse-x / root.width, 1 - self.mouse-y / root.height);
                 }
             }
         }

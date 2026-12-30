@@ -33,8 +33,9 @@ use crate::versions::Cell;
 use crate::worker::Worker;
 use crate::{App, FilterState, Shared, State, filter};
 
-/// The frame a Go to folder asked for, chosen when the list it opened
-/// lands; any later list asked for lets it go.
+/// The frame a Go to folder asked for, or a collection opened again
+/// ([`choose`]), chosen when the list it opened lands; any later list
+/// asked for lets it go.
 #[derive(Debug, Clone)]
 pub(crate) struct Asked {
     generation: u64,
@@ -133,6 +134,16 @@ pub(crate) fn go(state: &Rc<Shared>, app: &App, worker: &Rc<Worker>) {
     }
 }
 
+/// The list just asked for is to land on the frame `key`, its version
+/// and not only its file.
+pub(crate) fn choose(st: &mut State, key: crate::versions::Key) {
+    st.views.go_to = Some(Asked {
+        generation: st.views.view_generation,
+        path: key.path,
+        version: key.version,
+    });
+}
+
 /// A list landed whose file `select` is the one to open: when it is the
 /// list a Go to folder asked for and has its frame, that frame's cell,
 /// a closed stack hiding it opened first. Called with the cells made
@@ -152,7 +163,7 @@ pub(crate) fn landing(st: &mut State, select: usize) -> Option<usize> {
         .or_else(|| st.files.iter().position(|f| *f == asked.path));
     let Some(file) = file else {
         tracing::info!(
-            "go to folder: {} is not in the folder's list",
+            "the frame asked for, {}, is not in the list",
             asked.path.display()
         );
         return None;

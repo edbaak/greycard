@@ -1,7 +1,8 @@
 //! Orientation, straighten, perspective and crop: the picture turned
 //! by quarters, mirrored, turned about its center by a fine angle,
-//! its keystone taken out, and a rectangle of that leveled plane
-//! shown. Crop positions are fractions of the plane's width and
+//! its keystone taken out, an anamorphic lens's squeeze undone, and a
+//! rectangle of that leveled plane shown. Crop positions are fractions
+//! of the plane's width and
 //! height so an edit fits any size of the same frame.
 
 use serde::{Deserialize, Serialize};
@@ -197,6 +198,16 @@ pub struct Geometry {
     /// it reads, writes, and is keyed as it was.
     #[serde(skip_serializing_if = "full")]
     pub strength: f32,
+    /// The squeeze of an anamorphic lens undone: the source's longer
+    /// side ([`Geometry::unsqueeze`]) this many times as long, 1 for
+    /// none, up to [`MAX_DESQUEEZE`]. The plane itself is that much
+    /// longer, and the crop, the turn, the keystone, the stretch, and
+    /// the shear act on the picture desqueezed. Left out of a state at
+    /// 1, so a state from before it reads, writes, and is keyed as it
+    /// was.
+    /// Read held to those bounds ([`squeeze_held`]).
+    #[serde(skip_serializing_if = "unsqueezed", deserialize_with = "squeeze_held")]
+    pub desqueeze: f32,
     /// The crop, none for the whole frame (the largest that fits, when
     /// turned). Read leniently: a crop with a null or infinite side,
     /// which a build before §585 wrote from a fit into an unknown
@@ -214,6 +225,13 @@ pub struct Geometry {
     /// it was.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub past_edge: bool,
+    /// What the picture does not cover of a frame let past its edge is
+    /// made up by the learned fill, in place of black. Acts with
+    /// [`Geometry::past_edge`] alone ([`Geometry::fills_edge`]) and
+    /// stays as it was set while that is off. Left out of a state while
+    /// off, as the reach is.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fill_edge: bool,
     /// The crop was decided at the source's own size
     /// ([`Geometry::decided_at`]) and is taken as it is at every size
     /// the picture is drawn at, never checked again: a check made
@@ -233,6 +251,19 @@ fn full(v: &f32) -> bool {
     *v == FULL_STRENGTH
 }
 
+/// Whether a desqueeze is none.
+fn unsqueezed(v: &f32) -> bool {
+    *v == 1.0
+}
+
+/// A desqueeze as a file says it, held from 1 to [`MAX_DESQUEEZE`]:
+/// under it, zero, and negative are none, past it the most. A null is
+/// none, rather than a frame that will not open.
+fn squeeze_held<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+    let by = Option::<f64>::deserialize(d)?.filter(|v| !v.is_nan());
+    Ok((by.unwrap_or(1.0) as f32).clamp(1.0, MAX_DESQUEEZE))
+}
+
 impl Default for Geometry {
     fn default() -> Self {
         Self {
@@ -244,10 +275,12 @@ impl Default for Geometry {
             stretch: 0.0,
             shear: 0.0,
             strength: FULL_STRENGTH,
+            desqueeze: 1.0,
             crop: None,
             aspect: Aspect::Free,
             portrait: false,
             past_edge: false,
+            fill_edge: false,
             decided: false,
         }
     }
@@ -268,10 +301,32 @@ pub const MAX_SHEAR: f32 = 20.0;
 /// The perspective's strength that takes the whole keystone out, and
 /// the most allowed, percent.
 pub const FULL_STRENGTH: f32 = 100.0;
+/// The largest desqueeze allowed: past any lens made for pictures, whose
+/// strongest squeeze by two.
+pub const MAX_DESQUEEZE: f32 = 3.0;
+/// The squeezes the panel offers, as lenses are named by them.
+pub const SQUEEZES: [f32; 4] = [1.33, 1.5, 1.8, 2.0];
+/// How much taller than wide a source stands before its height is the
+/// side a lens squeezed. Not at square: a reduced picture's sides are
+/// whole pixels, so a source a pixel off square could stand one way at
+/// its own size and the other at a smaller one. No sensor's or film's
+/// shape is near this one.
+const STANDS: f32 = 1.05;
 /// The most shear [`Geometry::auto_perspective`] sets, degrees.
 pub const AUTO_SHEAR: f32 = 5.0;
 /// The most turn [`Geometry::auto_perspective`] sets, degrees.
 pub const AUTO_ANGLE: f32 = 10.0;
+/// The angle in degrees some two of four guide lines have between them
+/// at the least. At the limits of the turn, the tilts, and the shear
+/// together, a facade's own edges keep 29.
+const APART: f64 = 20.0;
+/// The angle in degrees past which two lines crossing at the center
+/// are an upright and a level, and not one line drawn twice.
+const CROSSED: f64 = 10.0;
+/// How near the horizon a guide's stroke may come, the center being at
+/// one and the horizon at zero: both tilts at their limit leave a
+/// corner of the picture at a third.
+const NEAR_HORIZON: f64 = 0.1;
 /// Where a plane point is taken as beyond the horizon: the
 /// perspective's divisor is held above this, so the point lands far
 /// outside the source rather than nowhere or, worse, mirrored back
@@ -415,7 +470,8 @@ pub fn framed_by_camera(uncropped: bool, by_ratio: bool, camera: Option<Crop>) -
 
 impl Geometry {
     /// Whether the geometry leaves a source `w` by `h` as it is: no
-    /// turn, mirror, angle, keystone, stretch, shear, or crop, and no
+    /// turn, mirror, angle, keystone, stretch, shear, desqueeze, or
+    /// crop, and no
     /// aspect that fits
     /// a crop of its own ([`Geometry::effective_crop`]) to less than
     /// the whole of it. A ratio over no crop frames the picture as a
@@ -429,6 +485,7 @@ impl Geometry {
             || self.angle != 0.0
             || self.keystoned()
             || self.skewed()
+            || self.desqueezed()
             || self.crop.is_some()
         {
             return false;
@@ -463,14 +520,54 @@ impl Geometry {
     /// fitted over no crop. Elsewhere a crop is checked against the
     /// picture's own sides, the same at every size it is drawn smaller.
     pub fn crop_depends_on_size(&self) -> bool {
-        self.resamples() || self.frames_by_aspect()
+        self.leans() || self.frames_by_aspect()
     }
 
     /// Whether a plane pixel lands between source pixels: the fine
-    /// angle, the keystone, the stretch, and the shear do that;
-    /// quarter turns and the mirror land on them.
+    /// angle, the keystone, the stretch, the shear, and the desqueeze
+    /// do that; quarter turns and the mirror land on them.
     pub fn resamples(&self) -> bool {
+        self.leans() || self.desqueezed()
+    }
+
+    /// Whether the source's edges leave the plane's: the fine angle,
+    /// the keystone, the stretch, and the shear move them, and the
+    /// desqueeze, which the plane grows with, does not.
+    pub fn leans(&self) -> bool {
         self.angle != 0.0 || self.keystoned() || self.skewed()
+    }
+
+    /// Whether the desqueeze does anything.
+    pub fn desqueezed(&self) -> bool {
+        self.desqueeze > 1.0
+    }
+
+    /// How many times as long the desqueeze makes the width and the
+    /// height of a source `w` by `h`, one of the two always 1. The lens
+    /// squeezes along the camera's long side, which is the source's
+    /// height on a frame shot on end, so a frame's axis is read from
+    /// its shape: a paste onto a frame held the other way, and the
+    /// frame's own turn, need nothing said.
+    pub fn unsqueeze(&self, w: f32, h: f32) -> (f32, f32) {
+        if !self.desqueezed() {
+            return (1.0, 1.0);
+        }
+        let f = self.desqueeze.min(MAX_DESQUEEZE);
+        if h > w * STANDS { (1.0, f) } else { (f, 1.0) }
+    }
+
+    /// The size of a source `w` by `h` desqueezed, before anything
+    /// turns it.
+    fn wide(&self, w: f32, h: f32) -> (f32, f32) {
+        let (fx, fy) = self.unsqueeze(w, h);
+        (w * fx, h * fy)
+    }
+
+    /// A guide's stroke on a source `w` by `h`, on the source
+    /// desqueezed.
+    fn stroke_wide(&self, s: GuideStroke, w: f32, h: f32) -> GuideStroke {
+        let (fx, fy) = self.unsqueeze(w, h);
+        s.map(|(x, y)| (x * fx, y * fy))
     }
 
     /// Whether the perspective does anything: a tilt, at a strength
@@ -550,28 +647,41 @@ impl Geometry {
     }
 
     /// The leveled plane's size for a source `w` by `h`: the source's,
-    /// or turned on its side by an odd quarter turn.
+    /// desqueezed, or turned on its side by an odd quarter turn.
     pub fn plane_size(&self, w: f32, h: f32) -> (f32, f32) {
+        let (w, h) = self.wide(w, h);
         if self.turns % 2 == 1 { (h, w) } else { (w, h) }
     }
 
     /// The matrix taking a point of the plane, about its center, to
-    /// the source about its center: the stretch and the shear, the
-    /// fine turn, then the quarter turns (exact), then the mirror.
-    /// Rows.
-    pub fn matrix(&self) -> [[f32; 2]; 2] {
-        let m = self.rigid();
-        if !self.skewed() {
-            return m;
+    /// a source `w` by `h` about its center: the stretch and the
+    /// shear, the fine turn, the quarter turns (exact), the mirror,
+    /// then the desqueeze's axis back to the source's own pixels, last,
+    /// since it is the lens's and everything else acts on the picture
+    /// it leaves. Rows.
+    pub fn matrix(&self, w: f32, h: f32) -> [[f32; 2]; 2] {
+        let mut m = self.rigid();
+        if self.skewed() {
+            m = times(&m, &self.skew());
         }
-        times(&m, &self.skew())
+        if self.desqueezed() {
+            let (fx, fy) = self.unsqueeze(w, h);
+            m[0] = m[0].map(|v| v / fx);
+            m[1] = m[1].map(|v| v / fy);
+        }
+        m
     }
 
     /// What undoes [`Self::matrix`]: the turns' transpose, they being
-    /// orthogonal, after the stretch and the shear undone.
-    fn unmatrix(&self) -> [[f32; 2]; 2] {
+    /// orthogonal, after the stretch and the shear undone, on the
+    /// source desqueezed.
+    fn unmatrix(&self, w: f32, h: f32) -> [[f32; 2]; 2] {
         let m = self.rigid();
-        let back = [[m[0][0], m[1][0]], [m[0][1], m[1][1]]];
+        let mut back = [[m[0][0], m[1][0]], [m[0][1], m[1][1]]];
+        if self.desqueezed() {
+            let (fx, fy) = self.unsqueeze(w, h);
+            back = back.map(|r| [r[0] * fx, r[1] * fy]);
+        }
         if !self.skewed() {
             return back;
         }
@@ -608,7 +718,7 @@ impl Geometry {
     /// beyond the horizon lands far outside the source.
     pub fn to_source(&self, r: (f32, f32), w: f32, h: f32) -> (f32, f32) {
         let (pw, ph) = self.plane_size(w, h);
-        let m = self.matrix();
+        let m = self.matrix(w, h);
         let k = self.perspective(w, h);
         let (dx, dy) = (r.0 - pw / 2.0, r.1 - ph / 2.0);
         let d = (1.0 + k[0] * dx + k[1] * dy).max(HORIZON);
@@ -649,7 +759,7 @@ impl Geometry {
         slack: f32,
     ) -> Option<(f32, f32)> {
         let (pw, ph) = self.plane_size(w, h);
-        let m = self.matrix();
+        let m = self.matrix(w, h);
         let k = self.perspective(w, h);
         let sides = |p: (f32, f32)| -> [f64; 5] {
             let (dx, dy) = (f64::from(p.0 - pw / 2.0), f64::from(p.1 - ph / 2.0));
@@ -690,7 +800,7 @@ impl Geometry {
     /// beyond the plane's horizon lands far out in the plane.
     pub fn to_plane(&self, s: (f32, f32), w: f32, h: f32) -> (f32, f32) {
         let (pw, ph) = self.plane_size(w, h);
-        let m = self.unmatrix();
+        let m = self.unmatrix(w, h);
         let k = self.perspective(w, h);
         let (dx, dy) = (s.0 - w / 2.0, s.1 - h / 2.0);
         let (ux, uy) = (m[0][0] * dx + m[0][1] * dy, m[1][0] * dx + m[1][1] * dy);
@@ -703,7 +813,7 @@ impl Geometry {
     /// direction measured by mapping a second point instead goes wrong
     /// once that point passes the horizon, where the divisor is held.
     pub fn plane_jacobian(&self, s: (f32, f32), w: f32, h: f32) -> [[f32; 2]; 2] {
-        let m = self.unmatrix();
+        let m = self.unmatrix(w, h);
         let k = self.perspective(w, h);
         let (dx, dy) = (s.0 - w / 2.0, s.1 - h / 2.0);
         let u = [m[0][0] * dx + m[0][1] * dy, m[1][0] * dx + m[1][1] * dy];
@@ -841,9 +951,11 @@ impl Geometry {
     }
 
     /// Width over height of the picture as shown, for a source of
-    /// `shape` width over height: turned on its side by an odd quarter
-    /// turn.
+    /// `shape` width over height: desqueezed, and turned on its side by
+    /// an odd quarter turn.
     pub fn shown_shape(&self, shape: f32) -> f32 {
+        let (fx, fy) = self.unsqueeze(shape, 1.0);
+        let shape = shape * fx / fy;
         if self.turns % 2 == 1 {
             1.0 / shape
         } else {
@@ -853,13 +965,20 @@ impl Geometry {
 
     /// Whether the crop reads the same in both: its rectangle, the
     /// aspect it keeps and which way up, whether it may pass the
-    /// picture's edge, and the straighten angle.
+    /// picture's edge and is filled there, and the straighten angle.
     pub fn same_crop(&self, other: &Geometry) -> bool {
         self.crop == other.crop
             && self.aspect == other.aspect
             && self.portrait == other.portrait
             && self.past_edge == other.past_edge
+            && self.fill_edge == other.fill_edge
             && self.angle == other.angle
+    }
+
+    /// Whether what the picture does not cover of the frame is to be
+    /// filled: the frame let past the picture's edge, and the fill on.
+    pub fn fills_edge(&self) -> bool {
+        self.past_edge && self.fill_edge
     }
 
     /// `onto` with this geometry's crop laid over it: the rectangle,
@@ -947,6 +1066,7 @@ impl Geometry {
         // The reach goes with the crop: one that ran past the edge
         // frames the same part only where it still may.
         g.past_edge = self.past_edge;
+        g.fill_edge = self.fill_edge;
         // A keystone acts on the leveled picture, so another angle under
         // it would turn its axis and lean the verticals it stood up:
         // a frame with one keeps its own angle. So does one with a
@@ -992,7 +1112,7 @@ impl Geometry {
         // exact at any size.
         let margin = LAID_MARGIN * pw.min(ph);
         let spared = |c: &Crop| {
-            if !g.resamples() {
+            if !g.leans() {
                 return g.holds(c, w, h);
             }
             let (mx, my) = (margin / pw, margin / ph);
@@ -1019,7 +1139,7 @@ impl Geometry {
                 })
                 .find(|f| f.w * pw >= least && f.h * ph >= least)
                 .unwrap_or_else(|| g.largest_holding((0.5, 0.5), ratio, w, h));
-            if g.resamples() {
+            if g.leans() {
                 // Drawn in about its center, its shape kept.
                 let k = 1.0 - 4.0 * margin / (fitted.w * pw).min(fitted.h * ph).max(1e-6);
                 let k = k.max(0.5);
@@ -1232,7 +1352,7 @@ impl Geometry {
         // still stops its margin short of the edges.
         if handle == Handle::Move
             && !self.past_edge
-            && self.resamples()
+            && self.leans()
             && let Some(moved) = self.moved_on_source(start, dx, dy, w, h)
         {
             return moved;
@@ -1293,7 +1413,7 @@ impl Geometry {
             return None;
         }
         let (pw, ph) = self.plane_size(w, h);
-        let m = self.matrix().map(|r| r.map(f64::from));
+        let m = self.matrix(w, h).map(|r| r.map(f64::from));
         let k = self.perspective(w, h).map(f64::from);
         let (x0, y0) = (
             f64::from(start.x * pw - pw / 2.0),
@@ -1670,7 +1790,7 @@ impl Geometry {
             w: 2.0 * a * scale / pw,
             h: 2.0 * b * scale / ph,
         };
-        let (mut lo, mut hi) = (0.0f32, w.max(h));
+        let (mut lo, mut hi) = (0.0f32, pw.max(ph));
         for _ in 0..48 {
             let mid = (lo + hi) / 2.0;
             if self.fits(&at(mid), w, h) {
@@ -1865,12 +1985,13 @@ impl Geometry {
     }
 
     /// The camera's frame (fractions of the source) on the leveled
-    /// plane, through the quarter turns and the mirror alone, which
-    /// are exact.
+    /// plane, through the quarter turns, the mirror, and the desqueeze
+    /// alone, which are exact.
     fn camera_on_plane(&self, camera: Crop, w: f32, h: f32) -> Crop {
         let plain = Geometry {
             turns: self.turns,
             flip: self.flip,
+            desqueeze: self.desqueeze,
             ..Geometry::default()
         };
         let (pw, ph) = self.plane_size(w, h);
@@ -1927,13 +2048,52 @@ impl Geometry {
 
     /// What the export writes and the viewport shows: the crop in
     /// source pixels of the leveled plane, `camera` as
-    /// [`Geometry::effective_crop`] takes it.
+    /// [`Geometry::effective_crop`] takes it. Each side is rounded to
+    /// the nearest pixel, a half up; a desqueezed frame's half, which
+    /// would put its last pixel's center on the picture's very edge,
+    /// down.
     pub fn frame(&self, w: f32, h: f32, camera: Option<Crop>) -> Frame {
         let (pw, ph) = self.plane_size(w, h);
         let c = self.effective_crop(w, h, camera);
+        if self.desqueezed() {
+            return self.desqueezed_frame(&c, w, h);
+        }
         Frame {
             origin: (c.x * pw, c.y * ph),
             size: ((c.w * pw).round().max(1.0), (c.h * ph).round().max(1.0)),
+        }
+    }
+
+    /// [`Geometry::frame`] of the crop `c` on a picture desqueezed.
+    /// Where the desqueeze is all that resamples, the side it leaves
+    /// alone starts on a whole pixel of the source, as a crop that
+    /// resamples nothing does, so that side is the source's own pixels
+    /// and only the stretched one is read between them.
+    fn desqueezed_frame(&self, c: &Crop, w: f32, h: f32) -> Frame {
+        let (fx, fy) = self.unsqueeze(w, h);
+        let (long_x, long_y) = if self.turns % 2 == 1 {
+            (fy > 1.0, fx > 1.0)
+        } else {
+            (fx > 1.0, fy > 1.0)
+        };
+        let (pw, ph) = self.plane_size(w, h);
+        let side = |at: f32, across: f32, plane: f32, long: bool| {
+            // Past a half by more than the arithmetic's rounding.
+            let size = (across * plane - plane * 4e-6).round().max(1.0);
+            let mut origin = at * plane;
+            if !long && !self.leans() {
+                origin = origin.round();
+                if !self.past_edge {
+                    origin = origin.min(plane - size).max(0.0);
+                }
+            }
+            (origin, size)
+        };
+        let (x, sw) = side(c.x, c.w, pw, long_x);
+        let (y, sh) = side(c.y, c.h, ph, long_y);
+        Frame {
+            origin: (x, y),
+            size: (sw, sh),
         }
     }
 
@@ -1952,7 +2112,7 @@ impl Geometry {
     /// those reaches the corners as it always did.
     pub fn bounds(&self, w: f32, h: f32) -> Frame {
         let (pw, ph) = self.plane_size(w, h);
-        let m = self.unmatrix();
+        let m = self.unmatrix(w, h);
         let k = self.perspective(w, h);
         // The divisor `to_plane` takes for a source point: linear in it.
         let divisor = |s: (f32, f32)| {
@@ -1982,9 +2142,12 @@ impl Geometry {
         }
         let hx = hx.min(BOUNDS_REACH * pw / 2.0);
         let hy = hy.min(BOUNDS_REACH * ph / 2.0);
+        // A desqueezed side is seldom whole pixels to the last bit: a
+        // hair past one is not another.
+        let hair = if self.desqueezed() { 0.01 } else { 0.0 };
         Frame {
             origin: (pw / 2.0 - hx, ph / 2.0 - hy),
-            size: ((2.0 * hx).ceil(), (2.0 * hy).ceil()),
+            size: ((2.0 * hx - hair).ceil(), (2.0 * hy - hair).ceil()),
         }
     }
 
@@ -2105,40 +2268,30 @@ impl Geometry {
         self.vanishing(a, b, w, h).is_some()
     }
 
+    /// Whether two of the four-line guide's strokes follow two lines
+    /// and not one twice. Its strokes come in any order, so two may be
+    /// an upright and a level: those say which way they run wherever
+    /// they cross, the center too, where a pair of one family does not
+    /// ([`Self::guides_read`]).
+    pub fn guides_differ(&self, [a, b]: [GuideStroke; 2], w: f32, h: f32) -> bool {
+        self.meet(a, b, w, h)
+            .is_some_and(|v| self.untwisted(v).is_some() || v[2].abs() > CROSSED.to_radians().sin())
+    }
+
     /// Where two strokes' lines meet, homogeneous about the source's
     /// center, with the matrix's quarter turns and mirror undone: the
     /// fine turn, the stretch, and the shear are what is left between
     /// it and the plane's axis. `None` for strokes that say nothing
     /// ([`Self::guided_by`]).
     fn vanishing(&self, a: GuideStroke, b: GuideStroke, w: f32, h: f32) -> Option<[f64; 3]> {
-        // A stroke as the line through its ends, about the source's
-        // center and with a unit normal, so the cross product below is
-        // the sine of the angle between the two and the arithmetic
-        // stays in scale whatever the pixels.
-        let line = |s: [(f32, f32); 2]| -> Option<[f64; 3]> {
-            let p = |q: (f32, f32)| {
-                (
-                    f64::from(q.0) - f64::from(w) / 2.0,
-                    f64::from(q.1) - f64::from(h) / 2.0,
-                )
-            };
-            let (p0, p1) = (p(s[0]), p(s[1]));
-            let (dx, dy) = (p1.0 - p0.0, p1.1 - p0.1);
-            let n = dx.hypot(dy);
-            if !n.is_finite() || n < 1.0 {
-                return None;
-            }
-            Some([-dy / n, dx / n, (p0.0 * dy - p0.1 * dx) / n])
-        };
-        let (l, m) = (line(a)?, line(b)?);
-        // Where they meet, homogeneous: the third part is the sine of
-        // the angle between them, zero when they are already parallel
-        // and the point is at infinity.
-        self.untwisted([
-            l[1] * m[2] - l[2] * m[1],
-            l[2] * m[0] - l[0] * m[2],
-            l[0] * m[1] - l[1] * m[0],
-        ])
+        self.untwisted(self.meet(a, b, w, h)?)
+    }
+
+    /// Where two strokes' lines meet ([`crossing`]) on the source
+    /// desqueezed, which is what the turns and the tilts act on.
+    fn meet(&self, a: GuideStroke, b: GuideStroke, w: f32, h: f32) -> Option<[f64; 3]> {
+        let (sw, sh) = self.wide(w, h);
+        crossing(self.stroke_wide(a, w, h), self.stroke_wide(b, w, h), sw, sh)
     }
 
     /// A vanishing point homogeneous about the source's center, with
@@ -2163,8 +2316,19 @@ impl Geometry {
     }
 
     /// The turn, both keystones, and the shear that make four lines of
-    /// the source true at once: `upright`'s two stand up and `level`'s
-    /// two lie flat, each a stroke as [`Self::guided_by`] takes it.
+    /// the source true at once, two standing up and two lying flat,
+    /// each a stroke as [`Self::guided_by`] takes it. They come in any
+    /// order: which two stand up is settled here.
+    ///
+    /// Every way to deal them is solved, three pairings with either
+    /// pair upright, and the one that moves the picture least is kept:
+    /// the turn, the shear, and both tilts added up, each tilt as the
+    /// lines ask for it and not as its limit holds it. A side of a
+    /// window dealt with its sill meets it at the window's corner, so
+    /// the wrong pairings put the horizon through the picture, and one
+    /// that has a stroke on it or past it is no answer at all. The
+    /// order drawn is taken as uprights then levels when nothing beats
+    /// it.
     ///
     /// Each pair's vanishing point is two conditions, so the two pairs
     /// are four and settle four numbers. A turn and the two tilts are
@@ -2178,36 +2342,89 @@ impl Geometry {
     /// nothing of it, and the one in force is kept. The turns and the
     /// mirror are read from `self` as well, and nothing else is: the
     /// answer replaces the turn, the tilts, and the shear in force.
-    /// Refused when either pair says nothing, as for `guided_by`, and
-    /// when the lines ask for a turn or a shear past its limit, where
-    /// the nearest one allowed would leave them all crooked. A tilt
-    /// past its limit is held at it, as a pair's is, and the other is
-    /// solved with it held, so its own pair still comes out true.
+    /// Refused when two strokes follow one line, when all four run
+    /// nearly one way, and when every way to deal them asks for a turn
+    /// or a shear past its limit, where the nearest one allowed would
+    /// leave them all crooked. A tilt past its limit is held at it, as
+    /// a pair's is, and the other is solved with it held, so its own
+    /// pair still comes out true.
     pub fn guided_by_four(
         &self,
-        upright: [GuideStroke; 2],
-        level: [GuideStroke; 2],
+        lines: [GuideStroke; 4],
         w: f32,
         h: f32,
     ) -> Result<GuidedFour, FourRefused> {
-        let up = self
-            .vanishing(upright[0], upright[1], w, h)
-            .ok_or(FourRefused::Upright)?;
-        let flat = self
-            .vanishing(level[0], level[1], w, h)
-            .ok_or(FourRefused::Level)?;
-        self.four_at(up, flat, w, h)
+        let differ = |i: usize, j: usize| self.guides_differ([lines[i], lines[j]], w, h);
+        if !differ(0, 1) {
+            return Err(FourRefused::First);
+        }
+        if ![(2, 3), (0, 2), (0, 3), (1, 2), (1, 3)]
+            .into_iter()
+            .all(|(i, j)| differ(i, j))
+        {
+            return Err(FourRefused::Later);
+        }
+        // On the source desqueezed from here, as the crossings are.
+        let (sw, sh) = self.wide(w, h);
+        let lines = lines.map(|s| self.stroke_wide(s, w, h));
+        // Two families stand apart, whatever the tilts: four lines
+        // that run nearly one way are one.
+        let widest = (0..4)
+            .flat_map(|i| (0..i).map(move |j| (i, j)))
+            .map(|(i, j)| between(lines[i], lines[j]))
+            .fold(0.0, f64::max);
+        if widest < APART {
+            return Err(FourRefused::PastLimits);
+        }
+        // Uprights then levels, the order drawn first.
+        let deals = [
+            ([0, 1], [2, 3]),
+            ([2, 3], [0, 1]),
+            ([0, 2], [1, 3]),
+            ([1, 3], [0, 2]),
+            ([0, 3], [1, 2]),
+            ([1, 2], [0, 3]),
+        ];
+        let mut best: Option<(GuidedFour, f64)> = None;
+        for (n, (upright, level)) in deals.into_iter().enumerate() {
+            // The order drawn, when it answers, is not dealt the other
+            // way up: with a stretch and a turn near its limit both can
+            // answer, and the uprights are the two drawn as such.
+            if n == 1 && best.is_some() {
+                continue;
+            }
+            let meet = |[i, j]: [usize; 2]| crossing(lines[i], lines[j], sw, sh);
+            let (Some(up), Some(flat)) = (meet(upright), meet(level)) else {
+                continue;
+            };
+            if !before_horizon(up, flat, &lines, sw, sh) {
+                continue;
+            }
+            let (Some(up), Some(flat)) = (self.untwisted(up), self.untwisted(flat)) else {
+                continue;
+            };
+            let Ok((got, moved)) = self.four_at(up, flat, w, h) else {
+                continue;
+            };
+            // A tie, a turn at its limit either way, is the order drawn.
+            if best.is_none_or(|(_, least)| moved < least - 0.1) {
+                best = Some((got, moved));
+            }
+        }
+        best.map(|(got, _)| got).ok_or(FourRefused::PastLimits)
     }
 
     /// [`Self::guided_by_four`] from the two pairs' vanishing points,
-    /// as [`Self::vanishing`] gives them.
+    /// as [`Self::vanishing`] gives them, and how far it moves the
+    /// picture: the turn, the shear, and the two tilts asked for, in
+    /// degrees, added up.
     fn four_at(
         &self,
         up: [f64; 3],
         flat: [f64; 3],
         w: f32,
         h: f32,
-    ) -> Result<GuidedFour, FourRefused> {
+    ) -> Result<(GuidedFour, f64), FourRefused> {
         use std::f64::consts::{FRAC_PI_2, PI};
         let (pw, ph) = self.plane_size(w, h);
         let unsheared = Geometry {
@@ -2250,6 +2467,11 @@ impl Geometry {
         let (dh, dv) = (dot((ax, c), flat), dot((c, ay), up));
         let det = ax * ay - c * c;
         let mut row = [(ay * dh - c * dv) / det, (ax * dv - c * dh) / det];
+        let asked = |half: f32, k: f64| (f64::from(half) / 2.0 * k).abs().atan().to_degrees();
+        let moved = turn.to_degrees().abs()
+            + c.atan().to_degrees().abs()
+            + asked(pw, row[0])
+            + asked(ph, row[1]);
         // The shear ties each pair to both tilts: one held at its
         // limit moves what the other pair asks of the other tilt.
         let steepest = f64::from(MAX_TILT).to_radians().tan();
@@ -2265,12 +2487,13 @@ impl Geometry {
             row[1] = (dv - c * row[0]) / ay;
         }
         let tilt = |tan: f64| (tan.atan().to_degrees() as f32).clamp(-MAX_TILT, MAX_TILT);
-        Ok(GuidedFour {
+        let got = GuidedFour {
             angle: angle.clamp(-MAX_ANGLE, MAX_ANGLE),
             vertical: tilt(-f64::from(ph) / 2.0 * row[1]),
             horizontal: tilt(f64::from(pw) / 2.0 * row[0]),
             shear: shear.clamp(-MAX_SHEAR, MAX_SHEAR),
-        })
+        };
+        Ok((got, moved))
     }
 
     /// The turn, both keystones, and the shear that the source's own
@@ -2308,9 +2531,11 @@ impl Geometry {
             ..self.clone()
         };
         let (cx, cy) = (f64::from(w) / 2.0, f64::from(h) / 2.0);
+        let (fx, fy) = self.unsqueeze(w, h);
+        let (fx, fy) = (f64::from(fx), f64::from(fy));
         let centered = |v: Option<[f64; 3]>| {
             v.filter(|v| v.iter().all(|x| x.is_finite()))
-                .and_then(|[x, y, z]| base.untwisted([x - cx * z, y - cy * z, z]))
+                .and_then(|[x, y, z]| base.untwisted([(x - cx * z) * fx, (y - cy * z) * fy, z]))
         };
         let (upright, level) = if self.turns % 2 == 1 {
             (centered(along_x), centered(along_y))
@@ -2337,6 +2562,7 @@ impl Geometry {
             (Some(up), Some(flat)) => base
                 .four_at(up, flat, w, h)
                 .ok()
+                .map(|(got, _)| got)
                 .filter(|got| got.shear.abs() <= AUTO_SHEAR && level_enough(got))
                 .or_else(|| Some(pair(up, Guide::Vertical)).filter(level_enough)),
             (Some(up), None) => Some(pair(up, Guide::Vertical)).filter(level_enough),
@@ -2344,6 +2570,66 @@ impl Geometry {
             (None, None) => None,
         }
     }
+}
+
+/// Where two strokes' lines meet, homogeneous about the center of a
+/// source `w` by `h`. `None` for a stroke shorter than a pixel.
+fn crossing(a: GuideStroke, b: GuideStroke, w: f32, h: f32) -> Option<[f64; 3]> {
+    // A stroke as the line through its ends, about the source's
+    // center and with a unit normal, so the cross product below is
+    // the sine of the angle between the two and the arithmetic
+    // stays in scale whatever the pixels.
+    let line = |s: [(f32, f32); 2]| -> Option<[f64; 3]> {
+        let p = |q: (f32, f32)| {
+            (
+                f64::from(q.0) - f64::from(w) / 2.0,
+                f64::from(q.1) - f64::from(h) / 2.0,
+            )
+        };
+        let (p0, p1) = (p(s[0]), p(s[1]));
+        let (dx, dy) = (p1.0 - p0.0, p1.1 - p0.1);
+        let n = dx.hypot(dy);
+        if !n.is_finite() || n < 1.0 {
+            return None;
+        }
+        Some([-dy / n, dx / n, (p0.0 * dy - p0.1 * dx) / n])
+    };
+    let (l, m) = (line(a)?, line(b)?);
+    // Where they meet, homogeneous: the third part is the sine of
+    // the angle between them, zero when they are already parallel
+    // and the point is at infinity.
+    Some([
+        l[1] * m[2] - l[2] * m[1],
+        l[2] * m[0] - l[0] * m[2],
+        l[0] * m[1] - l[1] * m[0],
+    ])
+}
+
+/// Whether every stroke lies on the center's side of the line through
+/// two families' vanishing points, both from [`crossing`]: the horizon,
+/// with nothing of the picture on it or past it.
+fn before_horizon(up: [f64; 3], flat: [f64; 3], lines: &[GuideStroke; 4], w: f32, h: f32) -> bool {
+    let line = [
+        up[1] * flat[2] - up[2] * flat[1],
+        up[2] * flat[0] - up[0] * flat[2],
+        up[0] * flat[1] - up[1] * flat[0],
+    ];
+    // Over its value at the center, so one there and zero on the line.
+    lines.iter().flatten().all(|&(x, y)| {
+        let (x, y) = (
+            f64::from(x) - f64::from(w) / 2.0,
+            f64::from(y) - f64::from(h) / 2.0,
+        );
+        let near = (line[0] * x + line[1] * y) / line[2] + 1.0;
+        near.is_finite() && near > NEAR_HORIZON
+    })
+}
+
+/// The angle between two strokes' lines, in degrees up to 90.
+fn between(a: GuideStroke, b: GuideStroke) -> f64 {
+    let way = |[p, q]: GuideStroke| (f64::from(q.1 - p.1)).atan2(f64::from(q.0 - p.0));
+    let off = (way(a) - way(b)).to_degrees().rem_euclid(180.0);
+    off.min(180.0 - off)
 }
 
 /// Which way the lines a guided pair of strokes follows should run in
@@ -2361,8 +2647,8 @@ pub enum Guide {
 pub enum GuideTool {
     /// Two lines that should run one way.
     Pair(Guide),
-    /// Four lines: two that should stand upright, then two that should
-    /// lie flat.
+    /// Four lines: two that should stand upright and two that should
+    /// lie flat, in any order.
     Four,
 }
 
@@ -2386,10 +2672,7 @@ pub type GuideStroke = [(f32, f32); 2];
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Guides {
     Pair(Guide, [GuideStroke; 2]),
-    Four {
-        upright: [GuideStroke; 2],
-        level: [GuideStroke; 2],
-    },
+    Four([GuideStroke; 4]),
 }
 
 impl Guiding {
@@ -2404,21 +2687,18 @@ impl Guiding {
         self.kept.push(s);
         let done = match (tool, self.kept.as_slice()) {
             (GuideTool::Pair(axis), &[a, b]) => Guides::Pair(axis, [a, b]),
-            (GuideTool::Four, &[a, b, c, d]) => Guides::Four {
-                upright: [a, b],
-                level: [c, d],
-            },
+            (GuideTool::Four, &[a, b, c, d]) => Guides::Four([a, b, c, d]),
             _ => return None,
         };
         self.kept.clear();
         Some(done)
     }
 
-    /// The upright pair of four kept again, the level pair refused
-    /// ([`FourRefused::Level`]): only those two are drawn again.
-    pub fn keep_upright(&mut self, upright: [GuideStroke; 2]) {
+    /// The first two of four kept again, the later two refused
+    /// ([`FourRefused::Later`]): only those are drawn again.
+    pub fn keep_first(&mut self, first: [GuideStroke; 2]) {
         self.tool = Some(GuideTool::Four);
-        self.kept = upright.to_vec();
+        self.kept = first.to_vec();
     }
 
     /// Nothing in hand: the tool put down, or the picture changed.
@@ -2462,12 +2742,13 @@ pub struct GuidedFour {
 /// Why four strokes give no answer ([`Geometry::guided_by_four`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FourRefused {
-    /// The upright pair says nothing: one line twice, say.
-    Upright,
-    /// The level pair says nothing.
-    Level,
-    /// They ask for a turn or a shear past its limit, as the pairs
-    /// drawn in the wrong order do.
+    /// The first two drawn follow one line.
+    First,
+    /// The first two are good, and a later one follows a line already
+    /// drawn.
+    Later,
+    /// Dealt any way, they ask for a turn or a shear past its limit,
+    /// or put the horizon through themselves.
     PastLimits,
 }
 
@@ -2684,7 +2965,7 @@ mod tests {
             Some(Guides::Pair(Guide::Horizontal, [b, a]))
         );
 
-        // Four lines are the uprights, then the levels, and a pair's
+        // Four lines are handed back in the order drawn, and a pair's
         // own first is not taken for one of them.
         let (c, d) = ([(0.0, 10.0), (900.0, 20.0)], [(0.0, 800.0), (900.0, 790.0)]);
         let mut g = Guiding::default();
@@ -2695,10 +2976,7 @@ mod tests {
         }
         assert_eq!(
             g.stroke(GuideTool::Four, d),
-            Some(Guides::Four {
-                upright: [a, b],
-                level: [c, d]
-            })
+            Some(Guides::Four([a, b, c, d]))
         );
         assert!(g.kept.is_empty());
 
@@ -2837,6 +3115,176 @@ mod tests {
             (back.0 - p.0).abs() < 1e-3 && (back.1 - p.1).abs() < 1e-3,
             "{back:?}"
         );
+    }
+
+    /// The desqueeze makes the plane the source at its factor along the
+    /// long side, to the pixel, and nothing else: each point of the
+    /// source lands that much farther along, and the crop's shares, a
+    /// quarter turn, and a frame on end want nothing said.
+    #[test]
+    fn a_desqueeze_scales_the_long_side_exactly() {
+        for f in SQUEEZES {
+            let g = Geometry {
+                desqueeze: f,
+                ..Geometry::default()
+            };
+            assert!(g.resamples() && !g.leans());
+            assert!(!g.is_identity_on(6000.0, 4000.0, None));
+            for (w, h, (fx, fy)) in [
+                (6000.0, 4000.0, (f, 1.0)),
+                (4000.0, 6000.0, (1.0, f)),
+                (4000.0, 4000.0, (f, 1.0)),
+            ] {
+                assert_eq!(g.unsqueeze(w, h), (fx, fy));
+                assert_eq!(g.plane_size(w, h), (w * fx, h * fy));
+                let whole = g.frame(w, h, None);
+                assert_eq!(whole.size, ((w * fx).round(), (h * fy).round()));
+                assert_eq!(whole.size, g.bounds(w, h).size);
+                for (x, y) in [(0.0, 0.0), (w, h), (w * 0.25, h * 0.7)] {
+                    let p = g.to_plane((x, y), w, h);
+                    assert!((p.0 - x * fx).abs() < 0.01 && (p.1 - y * fy).abs() < 0.01);
+                    let s = g.to_source(p, w, h);
+                    assert!((s.0 - x).abs() < 0.01 && (s.1 - y).abs() < 0.01);
+                }
+                // On its side, the same picture turned.
+                let q = g.turned(1);
+                assert_eq!(q.plane_size(w, h), (h * fy, w * fx));
+                let c = q.to_plane((0.0, 0.0), w, h);
+                assert!(c.0.abs() < 0.01 && (c.1 - w * fx).abs() < 0.01, "{c:?}");
+            }
+        }
+        let wide = Geometry {
+            desqueeze: 1.33,
+            ..Geometry::default()
+        };
+        assert_eq!(wide.frame(6000.0, 4000.0, None).size, (7980.0, 4000.0));
+        // Past the most, the most; under one, none.
+        let past = |f| Geometry {
+            desqueeze: f,
+            ..Geometry::default()
+        };
+        assert_eq!(past(9.0).unsqueeze(3.0, 2.0), (MAX_DESQUEEZE, 1.0));
+        assert_eq!(past(0.5).unsqueeze(3.0, 2.0), (1.0, 1.0));
+    }
+
+    /// Everything else acts on the picture desqueezed: under every turn,
+    /// mirror, angle, and keystone the map is the one of a source
+    /// already at the desqueezed size, its pixels then found back along
+    /// the one axis.
+    #[test]
+    fn a_desqueeze_comes_before_everything_else() {
+        for (w, h) in [(6000.0f32, 4000.0f32), (4000.0, 6000.0)] {
+            for turns in 0..4 {
+                for flip in [false, true] {
+                    let plain = Geometry {
+                        turns,
+                        flip,
+                        angle: 4.0,
+                        vertical: 12.0,
+                        horizontal: -7.0,
+                        stretch: 20.0,
+                        shear: 3.0,
+                        ..Geometry::default()
+                    };
+                    let g = Geometry {
+                        desqueeze: 1.5,
+                        ..plain.clone()
+                    };
+                    let (fx, fy) = g.unsqueeze(w, h);
+                    let (ww, wh) = (w * fx, h * fy);
+                    assert_eq!(g.plane_size(w, h), plain.plane_size(ww, wh));
+                    let (pw, ph) = g.plane_size(w, h);
+                    for (u, v) in [(0.5, 0.5), (0.2, 0.3), (0.8, 0.6), (0.4, 0.9)] {
+                        let p = (u * pw, v * ph);
+                        let s = g.to_source(p, w, h);
+                        let long = plain.to_source(p, ww, wh);
+                        assert!(
+                            (s.0 * fx - long.0).abs() < 0.05 && (s.1 * fy - long.1).abs() < 0.05,
+                            "{s:?} {long:?}"
+                        );
+                        let back = g.to_plane(s, w, h);
+                        assert!((back.0 - p.0).abs() < 0.1 && (back.1 - p.1).abs() < 0.1);
+                    }
+                }
+            }
+        }
+    }
+
+    /// No desqueezed frame puts a pixel's center on the picture's edge or
+    /// past it, where the export would write it black: whole, and cropped
+    /// flush to the far corner, whatever the sides come to.
+    #[test]
+    fn a_desqueezed_frame_stays_on_the_picture() {
+        for f in [1.25f32, 1.33, 1.5, 1.8, 2.0, 2.37] {
+            for side in (5990..6010).chain(1001..1020).chain(14_190..14_210) {
+                for (w, h) in [(side as f32, 1000.0f32), (900.0, side as f32)] {
+                    for turns in 0..2 {
+                        for crop in [None, Some(Crop::of([0.1, 0.13, 0.9, 0.87]))] {
+                            let g = Geometry {
+                                desqueeze: f,
+                                turns,
+                                crop,
+                                ..Geometry::default()
+                            };
+                            let r = g.frame(w, h, None);
+                            for at in [(0.5, 0.5), (r.size.0 - 0.5, r.size.1 - 0.5)] {
+                                let at = (r.origin.0 + at.0, r.origin.1 + at.1);
+                                let s = g.to_source(at, w, h);
+                                assert!(
+                                    s.0 >= 0.0 && s.1 >= 0.0 && s.0 < w && s.1 < h,
+                                    "{s:?} on {w} by {h}: {g:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// What a file says of a desqueeze is held to what one can be, and
+    /// nonsense in it never keeps a frame from opening.
+    #[test]
+    fn a_desqueeze_is_read_held_to_its_bounds() {
+        for (said, want) in [
+            ("1.33", 1.33),
+            ("3", MAX_DESQUEEZE),
+            ("9", MAX_DESQUEEZE),
+            ("1e30", MAX_DESQUEEZE),
+            ("1e300", MAX_DESQUEEZE),
+            ("0", 1.0),
+            ("0.5", 1.0),
+            ("-2", 1.0),
+            ("null", 1.0),
+        ] {
+            let g: Geometry = serde_json::from_str(&format!(r#"{{"desqueeze":{said}}}"#)).unwrap();
+            assert_eq!(g.desqueeze, want, "{said}");
+        }
+    }
+
+    /// A level line drawn on the picture desqueezed is what the guides
+    /// read: two strokes level there ask for no turn, though they are
+    /// not at the angle they seem on the source.
+    #[test]
+    fn the_guides_read_the_picture_desqueezed() {
+        let (w, h) = (6000.0f32, 4000.0f32);
+        let g = Geometry {
+            desqueeze: 2.0,
+            ..Geometry::default()
+        };
+        // Leaning by ten degrees on the picture shown.
+        let t = 10f32.to_radians().tan();
+        let across = |y: f32| -> GuideStroke {
+            [(1000.0, y), (11000.0, y + 10000.0 * t)].map(|p| g.to_source(p, w, h))
+        };
+        let set = g
+            .guided_by(across(500.0), across(1800.0), Guide::Horizontal, w, h)
+            .unwrap();
+        let mut leveled = g.clone();
+        leveled.angle = set.angle;
+        let [a, b] = across(500.0).map(|s| leveled.to_plane(s, w, h));
+        assert!((a.1 - b.1).abs() < 1.0, "{a:?} {b:?} at {}", set.angle);
+        assert!((set.angle.abs() - 10.0).abs() < 0.05, "{}", set.angle);
     }
 
     #[test]
@@ -3600,7 +4048,7 @@ mod tests {
         every_keystone(|g, w, h| {
             let before = bounds_before(&g, w, h);
             let (pw, ph) = g.plane_size(w, h);
-            let m = g.matrix();
+            let m = g.matrix(w, h);
             let k = g.perspective(w, h);
             let front = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].iter().all(|c| {
                 let (dx, dy) = (c.0 - w / 2.0, c.1 - h / 2.0);
@@ -3795,7 +4243,7 @@ mod tests {
                 let (a, b) = strokes(&g, Guide::Vertical, W, H);
                 let (c, d) = strokes(&g, Guide::Horizontal, W, H);
                 let got = drawn_on
-                    .guided_by_four([a, b], [c, d], W, H)
+                    .guided_by_four([a, b, c, d], W, H)
                     .expect("a solution");
                 let got = [got.angle, got.vertical, got.horizontal, got.shear];
                 for (got, want) in got.iter().zip(want) {
@@ -3930,6 +4378,234 @@ mod tests {
         );
     }
 
+    /// Two uprights and two levels, in that order.
+    fn four([a, b]: [Stroke; 2], [c, d]: [Stroke; 2]) -> [Stroke; 4] {
+        [a, b, c, d]
+    }
+
+    /// Every order of four things.
+    fn orders() -> Vec<[usize; 4]> {
+        let mut all = Vec::new();
+        for n in 0..256 {
+            let o = [n / 64, n / 16 % 4, n / 4 % 4, n % 4];
+            if (0..4).all(|i| o.contains(&i)) {
+                all.push(o);
+            }
+        }
+        assert_eq!(all.len(), 24);
+        all
+    }
+
+    /// A window's sides, its head, and its sill, drawn in every order,
+    /// set what made them lean: windows about the picture, the strokes
+    /// from corner to corner and short of them, over turns, tilts, and
+    /// shears, under quarter turns, a mirror, and a stretch.
+    #[test]
+    fn four_strokes_in_any_order_give_one_answer() {
+        let based = |turns, flip, stretch| Geometry {
+            turns,
+            flip,
+            stretch,
+            ..Default::default()
+        };
+        let orders = orders();
+        let mut drawn = 0;
+        for base in [
+            based(0, false, 0.0),
+            based(1, false, 0.0),
+            based(0, true, 0.0),
+            based(3, true, 0.0),
+            based(0, false, 60.0),
+            based(1, true, -90.0),
+        ] {
+            for angle in [-30.0f32, -6.5, 0.0, 10.0] {
+                for vertical in [-30.0f32, 0.0, 18.0] {
+                    for horizontal in [-18.0f32, 0.0, 30.0] {
+                        for shear in [-15.0f32, 0.0, 6.0] {
+                            let g = Geometry {
+                                angle,
+                                vertical,
+                                horizontal,
+                                shear,
+                                ..base.clone()
+                            };
+                            let (pw, ph) = g.plane_size(W, H);
+                            // The middle, a corner's, a side's, and one
+                            // with the center on its frame.
+                            for [x0, y0, x1, y1] in [
+                                [0.3f32, 0.3, 0.7, 0.7],
+                                [0.55, 0.1, 0.9, 0.45],
+                                [0.1, 0.25, 0.4, 0.8],
+                                [0.5, 0.5, 0.8, 0.85],
+                            ] {
+                                for short in [0.0f32, 0.15] {
+                                    let (dx, dy) = ((x1 - x0) * short, (y1 - y0) * short);
+                                    let at = |x: f32, y: f32| g.to_source((x * pw, y * ph), W, H);
+                                    let lines = [
+                                        [at(x0, y0 + dy), at(x0, y1 - dy)],
+                                        [at(x1, y1 - dy), at(x1, y0 + dy)],
+                                        [at(x0 + dx, y0), at(x1 - dx, y0)],
+                                        [at(x0 + dx, y1), at(x1 - dx, y1)],
+                                    ];
+                                    for o in &orders {
+                                        let got = base
+                                            .guided_by_four(o.map(|i| lines[i]), W, H)
+                                            .unwrap_or_else(|why| panic!("{why:?} {o:?} {g:?}"));
+                                        for (got, want) in [
+                                            (got.angle, angle),
+                                            (got.vertical, vertical),
+                                            (got.horizontal, horizontal),
+                                            (got.shear, shear),
+                                        ] {
+                                            assert!(
+                                                (got - want).abs() < 0.05,
+                                                "{got}, not {want}: {o:?} {g:?}"
+                                            );
+                                        }
+                                        drawn += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(drawn, 6 * 108 * 4 * 2 * 24);
+    }
+
+    /// Uprights then levels answer to the bit as that pairing alone
+    /// does, the way the guide solved them when it knew no other.
+    #[test]
+    fn uprights_then_levels_answer_as_they_did() {
+        for angle in [-44.0f32, -30.0, 0.0, 12.5, 44.0] {
+            for vertical in [-39.0f32, 0.0, 21.0] {
+                for horizontal in [-27.0f32, 0.0, 39.0] {
+                    for shear in [-18.0f32, 0.0, 7.0] {
+                        let g = Geometry {
+                            angle,
+                            vertical,
+                            horizontal,
+                            shear,
+                            ..Default::default()
+                        };
+                        let (a, b) = strokes(&g, Guide::Vertical, W, H);
+                        let (c, d) = strokes(&g, Guide::Horizontal, W, H);
+                        let (up, flat) = (g.vanishing(a, b, W, H), g.vanishing(c, d, W, H));
+                        let (alone, _) = g.four_at(up.unwrap(), flat.unwrap(), W, H).unwrap();
+                        let got = g.guided_by_four([a, b, c, d], W, H).expect("a solution");
+                        let bits = |g: GuidedFour| {
+                            [g.angle, g.vertical, g.horizontal, g.shear].map(f32::to_bits)
+                        };
+                        assert_eq!(bits(got), bits(alone), "{g:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Near the turn's limit a stretch lets the same two pairs answer
+    /// either way up, the other with less to move: the two drawn first
+    /// stand up, as they did before the order was free.
+    #[test]
+    fn a_stretch_near_the_turns_limit_keeps_the_first_two_upright() {
+        let g = Geometry {
+            turns: 1,
+            stretch: -81.0,
+            angle: 37.8,
+            vertical: -27.9,
+            horizontal: -15.4,
+            shear: -17.7,
+            ..Default::default()
+        };
+        let (a, b) = strokes(&g, Guide::Vertical, W, H);
+        let (c, d) = strokes(&g, Guide::Horizontal, W, H);
+        let meet = |a, b| g.vanishing(a, b, W, H).unwrap();
+        // The other way up answers too, and moves less.
+        let (alone, moved) = g.four_at(meet(a, b), meet(c, d), W, H).unwrap();
+        let (_, less) = g.four_at(meet(c, d), meet(a, b), W, H).unwrap();
+        assert!(less < moved - 0.1, "{less} {moved}");
+        let got = g.guided_by_four([a, b, c, d], W, H).expect("a solution");
+        assert_eq!(got, alone);
+        for (got, want) in [
+            (got.angle, g.angle),
+            (got.vertical, g.vertical),
+            (got.horizontal, g.horizontal),
+            (got.shear, g.shear),
+        ] {
+            assert!((got - want).abs() < 0.05, "{got}, not {want}");
+        }
+    }
+
+    /// Lines with no two families in them are refused in every order,
+    /// and never set a turn.
+    #[test]
+    fn four_strokes_of_one_family_are_refused_in_any_order() {
+        let g = Geometry::default();
+        // Fences: parallel, fanned, and crossing at a slant of a few
+        // degrees, upright and level.
+        let fans: [[f32; 4]; 3] = [
+            [0.0, 0.0, 0.0, 0.0],
+            [-6.0, -2.0, 2.0, 6.0],
+            [6.0, -5.0, 4.0, -7.0],
+        ];
+        for fan in fans {
+            for flat in [false, true] {
+                let mut n = 0.0f32;
+                let lines = fan.map(|lean| {
+                    n += 1.0;
+                    let (s, c) = lean.to_radians().sin_cos();
+                    [-1000.0f32, 1000.0].map(|t| {
+                        let (along, across) = (t * c, (n - 2.4) * 700.0 + t * s);
+                        if flat {
+                            (W / 2.0 + along, H / 2.0 + across)
+                        } else {
+                            (W / 2.0 + across, H / 2.0 + along)
+                        }
+                    })
+                });
+                for o in orders() {
+                    assert_eq!(
+                        g.guided_by_four(o.map(|i| lines[i]), W, H),
+                        Err(FourRefused::PastLimits),
+                        "{o:?} {fan:?}"
+                    );
+                }
+            }
+        }
+        // Four near uprights, none 6 degrees off plumb, that some way
+        // of dealing them would square up with a turn near 40: only
+        // their running nearly one way refuses them.
+        let near = [
+            [(5213.0, 1547.0), (5257.0, 2160.0)],
+            [(4641.0, 1570.0), (4542.0, 2895.0)],
+            [(1899.0, 1014.0), (1935.0, 2707.0)],
+            [(1856.0, 1837.0), (1816.0, 3171.0)],
+        ];
+        for o in orders() {
+            assert_eq!(
+                g.guided_by_four(o.map(|i| near[i]), W, H),
+                Err(FourRefused::PastLimits),
+                "{o:?}"
+            );
+        }
+        // A side traced twice and never its opposite: one line, said
+        // whichever strokes they are.
+        let side = [(1000.0, 500.0), (1000.0, 3500.0)];
+        let again = [(1000.0, 3000.0), (1000.0, 900.0)];
+        let head = [(1100.0, 600.0), (5000.0, 700.0)];
+        let sill = [(1100.0, 3400.0), (5000.0, 3300.0)];
+        for o in orders() {
+            let want = if o[0] < 2 && o[1] < 2 {
+                FourRefused::First
+            } else {
+                FourRefused::Later
+            };
+            let lines = o.map(|i| [side, again, head, sill][i]);
+            assert_eq!(g.guided_by_four(lines, W, H), Err(want), "{o:?}");
+        }
+    }
+
     #[test]
     fn four_strokes_out_of_reach_are_refused() {
         let g = Geometry::default();
@@ -3942,20 +4618,26 @@ mod tests {
             [(500.0, 3000.0), (5500.0, 3000.0)],
         ];
         // True already: nothing to do.
-        let got = g.guided_by_four(upright, level, W, H).expect("a solution");
+        let got = g
+            .guided_by_four(four(upright, level), W, H)
+            .expect("a solution");
         for v in [got.angle, got.vertical, got.horizontal, got.shear] {
             assert!(v.abs() < 1e-4, "{got:?}");
         }
-        // One line twice, in either pair.
-        let refused = |a, b| g.guided_by_four(a, b, W, H).unwrap_err();
+        // One line twice, in either pair or across them.
+        let refused = |a, b| g.guided_by_four(four(a, b), W, H).unwrap_err();
         assert!(g.guides_read(upright, W, H) && !g.guides_read([upright[0]; 2], W, H));
-        assert_eq!(refused([upright[0]; 2], level), FourRefused::Upright);
-        assert_eq!(refused(upright, [level[0]; 2]), FourRefused::Level);
-        // The pairs the wrong way round: a quarter turn.
-        assert_eq!(refused(level, upright), FourRefused::PastLimits);
-        // All four one way, and two ways 45 degrees apart: a shear
-        // past its limit.
-        assert_eq!(refused(upright, upright), FourRefused::PastLimits);
+        assert_eq!(refused([upright[0]; 2], level), FourRefused::First);
+        assert_eq!(refused(upright, [level[0]; 2]), FourRefused::Later);
+        assert_eq!(refused(upright, upright), FourRefused::Later);
+        // An upright and a level crossing at the center are two lines.
+        let cross = [
+            [(W / 2.0, 500.0), (W / 2.0, 3500.0)],
+            [(500.0, H / 2.0), (5500.0, H / 2.0)],
+        ];
+        assert!(g.guides_differ(cross, W, H) && !g.guides_read(cross, W, H));
+        assert!(!g.guides_differ([cross[0]; 2], W, H));
+        // Two ways 45 degrees apart: a shear past its limit.
         let slanted = [
             [(1000.0, 1000.0), (3000.0, 3000.0)],
             [(3000.0, 1000.0), (5000.0, 3000.0)],
@@ -3985,7 +4667,7 @@ mod tests {
         ] {
             let (upright, level) = (toward(up, feet), toward(flat, sides));
             let got = Geometry::default()
-                .guided_by_four(upright, level, W, H)
+                .guided_by_four(four(upright, level), W, H)
                 .expect("a solution");
             let held = if vertical_held {
                 (got.vertical, got.horizontal)
@@ -6233,11 +6915,12 @@ mod tests {
         let whole = Crop::of([0.0, 0.0, 1.0, 1.0]);
         let from = Geometry {
             crop: Some(whole),
+            fill_edge: true,
             ..turned_by(10.0, true)
         };
         for onto in [Geometry::default(), turned_by(10.0, true)] {
             let laid = from.crop_laid(at, &onto, at).unwrap();
-            assert!(laid.past_edge);
+            assert!(laid.past_edge && laid.fill_edge);
             assert_eq!(laid.angle, 10.0);
             assert_eq!(laid.crop, Some(whole), "the frame as it was");
             assert!(!laid.fits(&whole, 1500.0, 1000.0));
@@ -6248,8 +6931,12 @@ mod tests {
             crop: Some(whole),
             ..turned_by(10.0, false)
         };
-        let laid = held.crop_laid(at, &turned_by(10.0, true), at).unwrap();
-        assert!(!laid.past_edge);
+        let filled = Geometry {
+            fill_edge: true,
+            ..turned_by(10.0, true)
+        };
+        let laid = held.crop_laid(at, &filled, at).unwrap();
+        assert!(!laid.past_edge && !laid.fill_edge);
         let c = laid.crop.expect("a crop is laid");
         assert!(laid.fits(&c, 1500.0, 1000.0), "{c:?}");
     }
@@ -6350,6 +7037,11 @@ mod tests {
         };
         assert!(a.same_crop(&a.clone()));
         assert!(!a.same_crop(&b));
+        let filled = Geometry {
+            fill_edge: true,
+            ..b.clone()
+        };
+        assert!(!b.same_crop(&filled));
     }
 
     /// A crop let past the edge that has left the bounds keeps a held

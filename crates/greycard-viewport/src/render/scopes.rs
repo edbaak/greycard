@@ -47,6 +47,8 @@ pub(super) struct EditKey {
     matrix: [[f32; 2]; 2],
     persp: [f32; 2],
     empty_black: bool,
+    past: super::edges::PastEdge,
+    past_within: Option<[f32; 4]>,
     plane: (f32, f32),
     frame_origin: (f32, f32),
     frame_size: (f32, f32),
@@ -76,6 +78,8 @@ impl EditKey {
             matrix: v.matrix,
             persp: v.persp,
             empty_black: v.empty_black,
+            past: v.past,
+            past_within: v.past_within,
             plane: v.plane,
             frame_origin: v.frame_origin,
             frame_size: v.frame_size,
@@ -458,6 +462,7 @@ impl Renderer {
         weigh_by: Option<usize>,
         vector_zoom: u32,
     ) -> (Option<FreshBins<'_>>, bool) {
+        self.sync_edges(v);
         self.sync_sample(v);
         let weigh_by = weigh_by.filter(|&k| k < v.locals.len().min(MAX_LOCALS));
         // Collect a finished read back, or let a lost one go and
@@ -504,6 +509,7 @@ impl Renderer {
                 staging.unmap();
             }
         }
+        let v = &*v.as_drawn();
         let taken = Taken {
             key: EditKey::of(v),
             scope,
@@ -641,6 +647,7 @@ impl Renderer {
         weigh_by: Option<usize>,
         slot: Slot,
     ) -> (Option<&[u32]>, bool) {
+        self.sync_edges(v);
         self.sync_sample(v);
         let weigh_by = weigh_by.filter(|&k| k < v.locals.len().min(MAX_LOCALS));
         let _ = crate::lost::poll(&self.device, gpu::PollType::Poll);
@@ -651,7 +658,7 @@ impl Renderer {
         let mut before = View {
             grain: Grain::default(),
             output_sharpen: OutputSharpen::default(),
-            ..v.clone()
+            ..v.as_drawn().into_owned()
         };
         let level = greycard_edit::Curves::default().bake();
         let colorless = |lut: &mut CurveLut| {
@@ -882,6 +889,7 @@ fn whole_frame(v: &View, weigh_by: Option<usize>, most: u32) -> View {
         weigh_by,
         weigh_share: v.empty_black,
         warn: Warn::default(),
+        clipping: None,
         ..v.clone()
     }
 }

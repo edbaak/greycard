@@ -15,6 +15,7 @@
 
 use std::path::{Path, PathBuf};
 
+use greycard_engine::settings::MOST_FILE;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use greycard_engine::settings::Shared;
@@ -87,6 +88,10 @@ pub struct Settings {
     /// stands, with no sheet, and before it opens the sheet. Written
     /// as the first export starts.
     pub exported: bool,
+    /// Whether an export that ran to its end shows what it wrote in the
+    /// file manager by itself. The Export menu's switch, and not part of
+    /// the sheet or a preset: it is about this desktop, not the files.
+    pub export_reveal_done: bool,
     /// Recently used export preset names, most recent first. Displayed at the
     /// top of the Export menu's Presets section and pruned of deleted names on read.
     #[serde(deserialize_with = "strings_leniently")]
@@ -189,6 +194,10 @@ pub struct Settings {
     /// Whether the photo info card is expanded (persisted on click).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) info_expanded: bool,
+    /// Which fields METADATA shows, by its Fields menu's key: empty for
+    /// the default. Written as it is picked.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) metadata_fields: String,
     /// How many tiles go across the lightbox, as it was left. Held to
     /// the lightbox's own range when read.
     pub lightbox_across: i32,
@@ -258,6 +267,13 @@ pub struct Settings {
         skip_serializing_if = "Option::is_none"
     )]
     pub mask_rows: Option<u32>,
+    /// Filmstrip layout and thumbnail display preferences. Written on change
+    /// and omitted when equal to the default.
+    #[serde(
+        deserialize_with = "strip_look_leniently",
+        skip_serializing_if = "StripLook::is_default"
+    )]
+    pub strip_look: StripLook,
     /// Whether a rating, flag or label key in culling moves the
     /// selection on to the next frame. Off by default: the key and
     /// the arrow are two presses until a culler asks for one.
@@ -369,6 +385,19 @@ pub struct Settings {
     /// Off by default: a folder's own frames are the cheap way into a
     /// large archive. Written as the switch is flipped.
     pub folder_tree_subfolders: bool,
+    /// The folder open, a root's own when its whole view is; empty for a
+    /// list that is no one folder's (every root, a collection). A launch
+    /// with `folder_tree_subfolders` on opens it again with those under
+    /// it, where the last file may be in one of them. A file without it,
+    /// an earlier build's, is the last file's own folder. Written as a
+    /// list opens.
+    #[serde(deserialize_with = "string_leniently")]
+    pub open_folder: String,
+    /// The folders made from a row's menu in FOLDERS that the index has
+    /// no frame in yet: kept in their root's tree, which is the index's
+    /// and would not show them, until a frame is found in them or they
+    /// are gone from the disk.
+    pub made_folders: Vec<PathBuf>,
     /// Whether the CAMERA PROFILE list shows every camera's profiles,
     /// grouped by camera, or only the open frame's camera's. Off by
     /// default. A view of the list, not part of any edit. Written as
@@ -427,6 +456,12 @@ pub struct Settings {
     /// `panel::crop::aspect_key` spells it ("3:2", "Custom 7:3"):
     /// what "Last used" opens under. Written as it is picked.
     pub crop_last: String,
+    /// The Portrait switch "Last used" opens with, where it was last
+    /// turned against the frame's way up: true for a tall crop even
+    /// on a wide frame, false for a wide one even on a tall frame.
+    /// None (and a file from before it) follows each frame. Written
+    /// as the switch is turned or a ratio picked.
+    pub crop_last_portrait: Option<bool>,
     /// The ratios typed in the crop's custom box and kept in its aspect
     /// list, as the box reads them ("7:3", "2.7:1"), the latest first, a
     /// few at most. Written as one is accepted.
@@ -511,9 +546,10 @@ pub struct Settings {
 
 /// The Settings sheet's categories, top to bottom, by the names the
 /// sheet shows.
-pub const CATEGORIES: [&str; 7] = [
+pub const CATEGORIES: [&str; 8] = [
     "Interface",
     "Library",
+    "Filmstrip",
     "Editing",
     "Export",
     "Models",
@@ -532,7 +568,14 @@ pub fn category_named(name: &str) -> &'static str {
 
 /// The interface's palettes, by the names the Settings sheet shows;
 /// the first is the default.
-pub const THEMES: [&str; 4] = ["Charcoal", "Grey", "Light", "Lambda"];
+pub const THEMES: [&str; 6] = [
+    "Charcoal",
+    "Grey",
+    "Light",
+    "Lambda",
+    "Studio",
+    "Studio Light",
+];
 
 /// The theme `name` names, or the first for a name that is none.
 pub fn theme_named(name: &str) -> &'static str {
@@ -769,6 +812,88 @@ where
             Ok(true)
         }
     }
+}
+
+/// Persisted filmstrip layout and thumbnail display options.
+///
+/// Edge-to-edge mode (`Tiling::Fitted`) hides the name and bottom rating rows
+/// without overwriting `names` or `ratings`, so those choices return if the
+/// user switches back to tiles. Defaults to flexible-width tiles with all elements
+/// shown and ratings below the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct StripLook {
+    pub(crate) layout: crate::strip::Tiling,
+    pub(crate) names: bool,
+    pub(crate) ratings: crate::strip::Ratings,
+    pub(crate) marks: bool,
+    pub(crate) dividers: bool,
+}
+
+impl Default for StripLook {
+    fn default() -> Self {
+        StripLook {
+            layout: crate::strip::Tiling::default(),
+            names: true,
+            ratings: crate::strip::Ratings::Below,
+            marks: true,
+            dividers: true,
+        }
+    }
+}
+
+impl StripLook {
+    fn is_default(&self) -> bool {
+        *self == StripLook::default()
+    }
+}
+
+/// Lenient deserializer for `strip_look`: unknown layout/ratings values or
+/// wrongly typed switches fall back field-by-field to defaults, and any
+/// non-object value falls back to `StripLook::default()`.
+fn strip_look_leniently<'de, D>(d: D) -> Result<StripLook, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let default = StripLook::default();
+    let serde_json::Value::Object(map) = serde_json::Value::deserialize(d)? else {
+        tracing::warn!("settings: strip_look is not an object, using default");
+        return Ok(default);
+    };
+    let switch = |key: &str, default: bool| match map.get(key) {
+        Some(serde_json::Value::Bool(b)) => *b,
+        None => default,
+        Some(other) => {
+            tracing::warn!("settings: strip_look.{key}: {other} is not a switch");
+            default
+        }
+    };
+    let layout = match map.get("layout") {
+        None => default.layout,
+        Some(value) => value
+            .as_str()
+            .and_then(crate::strip::Tiling::named)
+            .unwrap_or_else(|| {
+                tracing::warn!("settings: strip_look.layout: {value} is no layout");
+                default.layout
+            }),
+    };
+    let ratings = match map.get("ratings") {
+        None => default.ratings,
+        Some(value) => value
+            .as_str()
+            .and_then(crate::strip::Ratings::named)
+            .unwrap_or_else(|| {
+                tracing::warn!("settings: strip_look.ratings: {value} is no place");
+                default.ratings
+            }),
+    };
+    Ok(StripLook {
+        layout,
+        names: switch("names", default.names),
+        ratings,
+        marks: switch("marks", default.marks),
+        dividers: switch("dividers", default.dividers),
+    })
 }
 
 /// A pane's size: a positive number, else none, so a hand edit never
@@ -1081,6 +1206,7 @@ impl Default for Settings {
             export_last_folder: String::new(),
             export_profiles: Vec::new(),
             exported: false,
+            export_reveal_done: false,
             export_recent_presets: Vec::new(),
             edit_in: Vec::new(),
             scope: crate::scope::Scope::default().name().into(),
@@ -1109,6 +1235,7 @@ impl Default for Settings {
             grid_cell: crate::grid::CELL,
             grid_wheel: true,
             info_expanded: false,
+            metadata_fields: String::new(),
             lightbox_across: crate::lightbox::ACROSS,
             range_sample: crate::panel::viewport::SAMPLE_SIZES[0],
             hide_left: false,
@@ -1124,6 +1251,7 @@ impl Default for Settings {
             right_width: None,
             strip_photo: None,
             mask_rows: None,
+            strip_look: StripLook::default(),
             cull_move_on: false,
             loupe_cull: false,
             cull_developed: false,
@@ -1143,6 +1271,8 @@ impl Default for Settings {
             filter_tabs: Vec::new(),
             filter_tabs_loupe: Vec::new(),
             folder_tree_subfolders: false,
+            open_folder: String::new(),
+            made_folders: Vec::new(),
             profiles_all_cameras: false,
             thumb_cache_mb: greycard_library::thumbs::DEFAULT_CAP / (1024 * 1024),
             preview_cache_mb: greycard_library::thumbs::DEFAULT_PREVIEW_CAP / (1024 * 1024),
@@ -1157,6 +1287,7 @@ impl Default for Settings {
             sync_shift: SyncShift::default(),
             crop_start: "Original".into(),
             crop_last: "Free".into(),
+            crop_last_portrait: None,
             crop_saved_aspects: Vec::new(),
             crop_overlay: "Thirds".into(),
             crop_overlay_turn: 0,
@@ -1230,7 +1361,8 @@ pub fn install_id() -> Option<String> {
 /// waits a moment for the other's write before taking it.
 fn install_id_at(file: &Path) -> Option<String> {
     let read = || {
-        let text = std::fs::read_to_string(file).ok()?;
+        let bytes = greycard_core::fs::read_regular(file, MOST_FILE).ok()?;
+        let text = String::from_utf8(bytes).ok()?;
         let id = text.trim();
         (id.len() == 16 && id.chars().all(|c| c.is_ascii_hexdigit())).then(|| id.to_string())
     };
@@ -1412,7 +1544,7 @@ impl Settings {
     /// parse is moved aside as `.json.bad` (`aside`), over an older
     /// one, so no write of this run's can put a typo out of reach.
     fn read(path: &std::path::Path, aside: bool) -> (Self, Found) {
-        let bytes = match std::fs::read(path) {
+        let bytes = match greycard_core::fs::read_regular(path, MOST_FILE) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Default::default(),
             Err(e) => {
@@ -1573,6 +1705,19 @@ mod tests {
         mine.save_to(&link);
         assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
         assert_eq!(Settings::load_from(&real), mine);
+        crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// A pipe in the settings' place is the defaults at once, and stays:
+    /// nothing is written over a file that was not read.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_the_settings_place_is_refused() {
+        let dir = crate::testing::scratch_dir("settings-pipe");
+        let (file, path) = (dir.join("settings.json"), dir.join("settings.json"));
+        let read = move || Settings::load_from(&path) == Settings::default();
+        assert!(greycard_core::testing::read_of_a_pipe(&file, read));
+        assert!(file.symlink_metadata().is_ok());
         crate::testing::remove_dir_retry(&dir);
     }
 
@@ -1876,11 +2021,13 @@ mod tests {
             quality: 60.0,
             size: "2048".into(),
             custom: "3000".into(),
+            enlarge: "1.5x".into(),
             space: "Display P3".into(),
             embed: false,
             sharpen: "High".into(),
             on_exists: "Skip".into(),
             subfolder: "export".into(),
+            place: crate::sheet::IN_FOLDER.into(),
             name: "{date}_{seq:101}".into(),
             metadata: "None".into(),
             mark: "Image".into(),
@@ -1916,6 +2063,7 @@ mod tests {
                 sidecars_in_folder: true,
                 jpegs_apart: true,
                 lens_on_new: false,
+                default_preset: "Portraits/soft-agx.gcp".into(),
                 last_file: "/home/x/Pictures/IMG_0001.CR3".into(),
                 author: "Zoë Ångström".into(),
                 copyright: "© 2026 Zoë Ångström".into(),
@@ -1947,6 +2095,7 @@ mod tests {
             grid_cell: 256.0,
             grid_wheel: false,
             info_expanded: true,
+            metadata_fields: "exif-iptc".into(),
             lightbox_across: 5,
             range_sample: 21,
             hide_left: true,
@@ -1962,6 +2111,13 @@ mod tests {
             right_width: Some(420.0),
             strip_photo: Some(150.0),
             mask_rows: Some(4),
+            strip_look: StripLook {
+                layout: crate::strip::Tiling::Fitted,
+                names: false,
+                ratings: crate::strip::Ratings::Hidden,
+                marks: false,
+                dividers: false,
+            },
             cull_move_on: true,
             loupe_cull: true,
             cull_developed: true,
@@ -1974,6 +2130,7 @@ mod tests {
             export_last_folder: "/home/x/Pictures/out".into(),
             export_profiles: vec!["/home/x/profiles/paper.icc".into()],
             exported: true,
+            export_reveal_done: true,
             export_recent_presets: vec!["Web".into(), "Print".into()],
             edit_in: vec![
                 crate::edit_in::EditInApp::tiff("/Applications/Photoshop.app"),
@@ -1994,6 +2151,8 @@ mod tests {
             filter_tabs: vec!["attribute".into(), "metadata".into()],
             filter_tabs_loupe: vec!["text".into()],
             folder_tree_subfolders: true,
+            open_folder: "/home/x/Pictures".into(),
+            made_folders: vec!["/home/x/Pictures/b/new".into()],
             profiles_all_cameras: true,
             thumb_cache_mb: 1024,
             preview_cache_mb: 20000,
@@ -2048,6 +2207,7 @@ mod tests {
             },
             crop_start: "Last used".into(),
             crop_last: "Custom 7:3".into(),
+            crop_last_portrait: Some(true),
             crop_saved_aspects: vec!["7:3".into(), "2.7:1".into()],
             crop_overlay: "Golden spiral".into(),
             crop_overlay_turn: 3,
@@ -2080,6 +2240,7 @@ mod tests {
                         height: 2160,
                     }),
                     full_screen: true,
+                    title_inside: true,
                 },
             )]
             .into(),
@@ -2115,6 +2276,8 @@ mod tests {
         assert!(read.preset_folds.is_empty());
         // And from before the folder tree, a folder's own frames.
         assert!(!read.folder_tree_subfolders);
+        assert_eq!(read.open_folder, "");
+        assert!(read.made_folders.is_empty());
         // And from before every camera's profiles, this camera's.
         assert!(!read.profiles_all_cameras);
         // And from before the previews' own cap, 8 GB of them.
@@ -2295,6 +2458,10 @@ mod tests {
             assert_eq!(read.start_folder, "", "{text}");
             assert!(read.filter_bar, "{text}");
         }
+        // The folder open is read the same way.
+        let read: Settings =
+            serde_json::from_str(r#"{"ui_scale": 150, "open_folder": 3}"#).unwrap();
+        assert_eq!((read.ui_scale, read.open_folder.as_str()), (150, ""));
     }
 
     /// The Export menu's recent presets: a list's names kept, anything
@@ -2574,6 +2741,89 @@ mod tests {
             let read: Settings = serde_json::from_str(text).expect(text);
             assert_eq!(read.ui_scale, 150, "{text}");
             assert!(read.grid_wheel, "{text}");
+        }
+    }
+
+    /// The strip's look: not written at its default, and a switch of
+    /// the wrong kind reads as its default and costs the file nothing.
+    #[test]
+    fn the_strips_look_is_read_leniently() {
+        let read: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(read.strip_look, StripLook::default());
+        let written = serde_json::to_string(&read).unwrap();
+        assert!(!written.contains("strip_look"), "{written}");
+        let fitted = StripLook {
+            layout: crate::strip::Tiling::Fitted,
+            ..StripLook::default()
+        };
+        let read: Settings =
+            serde_json::from_str(r#"{"strip_look": {"layout": "fitted"}}"#).unwrap();
+        assert_eq!(read.strip_look, fitted);
+        let read: Settings = serde_json::from_str(r#"{"strip_look": {"layout": "even"}}"#).unwrap();
+        assert_eq!(read.strip_look.layout, crate::strip::Tiling::Even);
+        let read: Settings =
+            serde_json::from_str(r#"{"strip_look": {"layout": "fitted"}}"#).unwrap();
+        let again: Settings = serde_json::from_str(&serde_json::to_string(&read).unwrap()).unwrap();
+        assert_eq!(again.strip_look, fitted);
+        let read: Settings = serde_json::from_str(
+            r#"{"ui_scale": 150, "strip_look": {"layout": "wide", "names": false, "marks": 0, "dividers": false}}"#,
+        )
+        .unwrap();
+        assert_eq!(read.ui_scale, 150);
+        assert_eq!(
+            read.strip_look,
+            StripLook {
+                names: false,
+                dividers: false,
+                ..StripLook::default()
+            }
+        );
+        // Where a rating shows, by name. Any other word is the default.
+        for (text, ratings) in [
+            (
+                r#"{"strip_look": {"ratings": "photo"}}"#,
+                crate::strip::Ratings::Photo,
+            ),
+            (
+                r#"{"strip_look": {"ratings": "hidden"}}"#,
+                crate::strip::Ratings::Hidden,
+            ),
+            (
+                r#"{"strip_look": {"ratings": true}}"#,
+                crate::strip::Ratings::Below,
+            ),
+            (
+                r#"{"strip_look": {"ratings": "above"}}"#,
+                crate::strip::Ratings::Below,
+            ),
+            (
+                r#"{"strip_look": {"ratings": 2}}"#,
+                crate::strip::Ratings::Below,
+            ),
+        ] {
+            let read: Settings = serde_json::from_str(text).expect(text);
+            assert_eq!(read.strip_look.ratings, ratings, "{text}");
+        }
+        let hidden = StripLook {
+            ratings: crate::strip::Ratings::Hidden,
+            ..StripLook::default()
+        };
+        let written = serde_json::to_string(&Settings {
+            strip_look: hidden,
+            ..Settings::default()
+        })
+        .unwrap();
+        assert!(written.contains(r#""ratings":"hidden""#), "{written}");
+        let again: Settings = serde_json::from_str(&written).unwrap();
+        assert_eq!(again.strip_look, hidden);
+        for text in [
+            r#"{"ui_scale": 150, "strip_look": "fitted"}"#,
+            r#"{"ui_scale": 150, "strip_look": null}"#,
+            r#"{"ui_scale": 150, "strip_look": [true]}"#,
+        ] {
+            let read: Settings = serde_json::from_str(text).expect(text);
+            assert_eq!(read.ui_scale, 150, "{text}");
+            assert_eq!(read.strip_look, StripLook::default(), "{text}");
         }
     }
 

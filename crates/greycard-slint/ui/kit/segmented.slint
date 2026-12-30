@@ -9,6 +9,11 @@ import { TipArea } from "tip.slint";
 export component Segmented inherits Rectangle {
     in property <[string]> options;
     in property <[string]> labels;
+    /// Which options show a dot after their words, by index: for an
+    /// option whose own settings are changed (the two curves and the
+    /// point curve's channels). A screen reader hears such an option
+    /// described as Edited.
+    in property <[bool]> dots;
     /// How many options a row holds, for a list too long or too large
     /// for one: the options fill rows of that many, top to bottom, the
     /// last row sharing the width among what is left. None for one row.
@@ -158,9 +163,14 @@ export component Segmented inherits Rectangle {
     VerticalLayout {
         padding: root.padded ? 3px : 0px;
         spacing: 2px;
-        for r in root.rows: HorizontalLayout {
+        for r in root.rows: row := HorizontalLayout {
             spacing: 2px;
-            for k in min(root.per, root.options.length - r * root.per): seg := Rectangle {
+            // The room each option of a row sized by its words gets on
+            // each side beyond its own margin: the row shares what is
+            // left over equally, so it is one figure for the row.
+            property <int> count: min(root.per, root.options.length - r * root.per);
+            property <length> spare: (self.width - self.preferred-width) / max(1, self.count) / 2;
+            for k in row.count: seg := Rectangle {
                 property <int> i: r * root.per + k;
                 property <string> option: root.options[i];
                 property <bool> on: option == root.current;
@@ -182,14 +192,27 @@ export component Segmented inherits Rectangle {
                 // One that cannot be picked is off to a screen reader
                 // too, which hears why as its description.
                 accessible-enabled: root.enabled && usable;
-                accessible-description: usable ? "" : root.why-not[i];
+                accessible-description: !usable ? root.why-not[i] : seg.dotted ? @tr("Edited") : "";
                 accessible-action-default => {
                     if (root.enabled && usable) { root.pick(i); }
                 }
                 property <bool> chip: i < root.swatches.length && root.swatches[i].alpha > 0;
                 // As wide as its words at their heavier weight, chosen or
                 // not: choosing an option moves none of the others.
-                property <length> words-width: max(label.preferred-width, heavy.preferred-width) + root.icon-room;
+                // A dot coming or going moves nothing. In a row of equal
+                // widths the words give up room for one on each side. A
+                // row sized by its words adds none, or a long one would
+                // no longer fit a narrow panel: the dots go beside the
+                // words while every option of the row has room for one
+                // with clear space after it, and all of the row's dots
+                // go under the words when not. Under the words they
+                // keep clear of the option's border, and need the
+                // option's usual height to keep clear of the words.
+                property <bool> dotted: i < root.dots.length && root.dots[i];
+                property <length> dot-room: root.equal-width && root.dots.length > 0 ? 9px : 0px;
+                property <length> words-shown: min(label.preferred-width, label.width);
+                property <bool> dot-under: !root.equal-width && row.spare + root.label-margin < 12px;
+                property <length> words-width: max(label.preferred-width, heavy.preferred-width) + root.icon-room + 2 * self.dot-room;
                 min-width: root.equal-width ? 0px : chip ? 32px : words-width + 2 * root.label-margin;
                 preferred-width: root.equal-width ? 0px : chip ? 32px : words-width + 2 * root.label-margin;
                 heavy := Text {
@@ -214,13 +237,13 @@ export component Segmented inherits Rectangle {
                     colorize: label.color;
                     width: 12px;
                     height: 12px;
-                    x: max(0px, (parent.width - root.icon-room - min(label.preferred-width, parent.width - root.icon-room)) / 2);
+                    x: max(0px, seg.dot-room + (label.width - min(label.preferred-width, label.width)) / 2);
                     y: (parent.height - self.height) / 2;
                 }
                 label := Text {
                     visible: !chip;
-                    x: root.icon-room;
-                    width: parent.width - root.icon-room;
+                    x: root.icon-room + seg.dot-room;
+                    width: parent.width - root.icon-room - 2 * seg.dot-room;
                     // Said once, by its radio button.
                     accessible-role: none;
                     text: i < root.labels.length ? root.labels[i] : option;
@@ -242,6 +265,14 @@ export component Segmented inherits Rectangle {
                     width: self.long;
                     height: 1px;
                     background: Theme.text-muted;
+                }
+                if seg.dotted && !chip: dot := Rectangle {
+                    x: seg.dot-under ? label.x + (label.width - self.width) / 2 : label.x + (label.width + seg.words-shown) / 2 + 4px;
+                    y: seg.dot-under ? parent.height - self.height - max(1px, parent.border-width) : (parent.height - self.height) / 2;
+                    width: seg.dot-under ? 4px : 5px;
+                    height: self.width;
+                    border-radius: self.width / 2;
+                    background: usable ? Theme.accent-text : Theme.text-muted;
                 }
                 t := TipArea {
                     enabled: root.enabled;

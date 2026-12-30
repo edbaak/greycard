@@ -1143,6 +1143,45 @@ fn the_shaders_refined_masks_are_the_cpus() {
     assert!(mean <= 0.5 / 255.0, "mean {mean}");
 }
 
+/// The whole frame on the GPU is the CPU's: alone, inverted, with a
+/// gradient taken from it, and refined.
+#[test]
+fn a_fill_frame_is_the_cpus() {
+    let image = field();
+    let aspect = image.height as f32 / image.width as f32;
+    let frame = || Shape::of_kind("Fill frame");
+    let ramp = Shape::Linear {
+        from: [0.2, 0.0],
+        to: [0.8, 0.0],
+        curvature: 0.0,
+    };
+    let whole = local_of(vec![(frame(), Mode::Add)]);
+    let mut inverted = whole.clone();
+    inverted.mask.components[0].invert = true;
+    let cut = local_of(vec![(frame(), Mode::Add), (ramp, Mode::Subtract)]);
+    let mut refined = whole.clone();
+    refined.mask.refine = 0.5;
+    let picture = greycard_render::refine::mask_picture(&image);
+    refined.refine(&picture, aspect, 0.0, 0.0);
+    assert!(refined.refined.is_some());
+    let locals = [whole, inverted, cut, refined];
+    for (u, v) in [(0.0, 0.0), (0.0, aspect)] {
+        let weights = locals.each_ref().map(|l| l.weight_sampled(u, v, None));
+        assert_eq!(weights, [1.0, 0.0, 0.0, 1.0], "at {u}, {v}");
+    }
+    for (u, v) in [(1.0, 0.0), (1.0, aspect)] {
+        let weights = locals.each_ref().map(|l| l.weight_sampled(u, v, None));
+        assert_eq!(weights, [1.0, 0.0, 1.0, 1.0], "at {u}, {v}");
+    }
+    let Some((device, queue)) = device("the fill frame's GPU check") else {
+        return;
+    };
+    let (worst, mean) = gpu_against_cpu(&device, &queue, &image, &locals, 0.0, false);
+    eprintln!("fill frame, GPU against CPU: max {worst:.4}, mean {mean:.5}");
+    assert!(worst <= 3.0 / 255.0, "max {worst}");
+    assert!(mean <= 0.5 / 255.0, "mean {mean}");
+}
+
 /// Two Skies' wide rasters beside a brush's and a learned mask's
 /// narrow ones: the narrow ones in their array at their own size, the
 /// wide ones in an array of their own, each read inside its own size
@@ -1465,8 +1504,11 @@ fn a_texture_read_through_a_turn_is_the_turned_texture() {
             height: h / scale,
             scale,
             range: greycard_render::finish::plane_range(&data),
+            cells: data.iter().map(|v| 1.3 * v).collect(),
+            hold: data.iter().map(|v| 0.1 + 0.5 * v.abs()).collect(),
             data,
             picture: None,
+            before_film: None,
         }
     };
     let plain = |x: usize, y: usize| ((x * 7 + y * 3) % 11) as f32 * 0.3 - 1.5;
@@ -1854,7 +1896,12 @@ fn midtones_parity(source: Source) {
             .collect(),
     };
     let mut guide = guide_plane(&seen);
-    for v in &mut guide.data {
+    for v in guide
+        .data
+        .iter_mut()
+        .chain(&mut guide.cells)
+        .chain(&mut guide.hold)
+    {
         *v = half::f16::from_f32(*v).to_f32();
     }
     let mut renderer = Renderer::new(&device, &queue);
@@ -4102,7 +4149,12 @@ fn a_merges_pull_on_the_gpu_is_the_cpus() {
             .collect(),
     };
     let mut guide = guide_plane(&seen);
-    for v in &mut guide.data {
+    for v in guide
+        .data
+        .iter_mut()
+        .chain(&mut guide.cells)
+        .chain(&mut guide.hold)
+    {
         *v = half::f16::from_f32(*v).to_f32();
     }
     let source = Source::Scene(Baseline::DEFAULT.with_headroom(2.5));
@@ -6644,6 +6696,7 @@ fn random_look(rng: &mut Rng, p: f32, skip: u32) -> Look {
         midtones: wheel(rng),
         highlights: wheel(rng),
         balance: rng.slider(p, -1.0, 1.0, 0.0),
+        harmony: None,
     };
     if has("grading") {
         look.grading = grading;
@@ -8263,7 +8316,8 @@ fn stacked_flattenings_agree_on_both_sides() {
 /// (`View::white`), the geometry (zoom, turns, crop, perspective,
 /// the cubic reader), the export's mask sample from before its
 /// output sharpen (`sampled`), the Background, Sky and Object
-/// shapes (rasters as Subject's is, not drawn), the mask and
+/// shapes (rasters as Subject's is, not drawn), Fill frame
+/// (`a_fill_frame_is_the_cpus`), the mask and
 /// clipping overlays, the display table and the soft proof, and
 /// the encoded picture's path.
 ///
@@ -8357,24 +8411,31 @@ fn parity_sweep(seed: u64, ks: &[u64], skip: u32, replay: bool) {
     let coarse = {
         let s = 4;
         let (gw, gh) = (w / s, h / s);
-        let data: Vec<f32> = (0..gh)
-            .flat_map(|y| (0..gw).map(move |x| (x, y)))
-            .map(|(x, y)| {
-                let block = (0..s * s).map(|k| native.data[(y * s + k / s) * w + x * s + k % s]);
-                block.sum::<f32>() / (s * s) as f32
-            })
-            .collect();
+        let over = |plane: &[f32]| -> Vec<f32> {
+            (0..gh)
+                .flat_map(|y| (0..gw).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let block = (0..s * s).map(|k| plane[(y * s + k / s) * w + x * s + k % s]);
+                    block.sum::<f32>() / (s * s) as f32
+                })
+                .collect()
+        };
+        let (data, cells) = (over(&native.data), over(&native.cells));
+        let hold = over(&native.hold);
         greycard_render::finish::Guide {
             width: gw,
             height: gh,
             scale: s,
             range: greycard_render::finish::plane_range(&data),
             data,
+            cells,
+            hold,
             picture: None,
+            before_film: None,
         }
     };
     let guides = [native, coarse].map(|mut g| {
-        for v in &mut g.data {
+        for v in g.data.iter_mut().chain(&mut g.cells).chain(&mut g.hold) {
             *v = half::f16::from_f32(*v).to_f32();
         }
         g
@@ -8466,7 +8527,7 @@ fn parity_sweep(seed: u64, ks: &[u64], skip: u32, replay: bool) {
     let mut run = |case: &Case| -> Outcome {
         let edit = &case.edit;
         let global = Baked::global(edit, case.source).with_profile_tone(case.profile_tone.clone());
-        let stops = case.source.baseline(&edit.light) + edit.light.exposure;
+        let stops = case.source.baseline(&global.light) + global.light.exposure;
         let locals: Vec<Local> = edit
             .adjustments
             .iter()
@@ -9085,9 +9146,10 @@ fn case_fields(case: &Case, seen: &mut Moved) {
     seen.mark("adjustments", !adjustments.is_empty());
     for a in adjustments {
         let Adjustment {
-            // Neither reaches a pixel (`develop_key_by`).
+            // None reaches a pixel (`develop_key_by`).
             id: _,
             name: _,
+            quick_brush: _,
             enabled,
             mask,
             look,
@@ -9125,6 +9187,8 @@ fn case_fields(case: &Case, seen: &mut Moved) {
                 Shape::Luminance { .. } => "luminance",
                 Shape::Color { .. } => "color",
                 Shape::Depth { .. } => "depth",
+                // Not drawn: `a_fill_frame_is_the_cpus` holds it.
+                Shape::FillFrame {} => "fill frame",
                 // Rasters read as Subject's is, not drawn.
                 Shape::Background {}
                 | Shape::Sky { .. }
@@ -9317,6 +9381,9 @@ fn case_fields(case: &Case, seen: &mut Moved) {
             midtones,
             highlights,
             balance,
+            // Links the wheels while they are edited; the draw never
+            // reads it.
+            harmony: _,
         } = grading;
         mark_off!(
             seen,
@@ -9540,7 +9607,7 @@ fn a_frame_past_the_edge_is_drawn_as_the_export_writes_it() {
     let frame = g.frame(sw, sh, None);
     let mut view = View::blank();
     view.center = (sw / 2.0, sh / 2.0);
-    view.matrix = g.matrix();
+    view.matrix = g.matrix(sw, sh);
     view.persp = g.perspective(sw, sh);
     view.plane = g.plane_size(sw, sh);
     view.cubic = g.resamples();
@@ -9561,6 +9628,164 @@ fn a_frame_past_the_edge_is_drawn_as_the_export_writes_it() {
         lit += usize::from(file > 100);
     }
     assert!(black > 20 && lit > 500, "{black} black, {lit} lit");
+}
+
+/// A desqueezed frame is in the window what the export writes, pixel for
+/// pixel at 1:1, lying and on end, odd sides among them, alone, cropped,
+/// and under an angle, a tilt, and a quarter turn, with a gradient, a
+/// radial, and a brushed mask on it: the shader reads the CPU's map.
+#[test]
+fn a_desqueezed_frame_is_drawn_as_the_export_writes_it() {
+    use greycard_edit::geometry::Geometry;
+    use greycard_render::export::{self, Format, Pixels, Settings};
+    let Some((device, queue)) = device("the window against the export, desqueezed") else {
+        return;
+    };
+    for (w, h) in [(61usize, 40usize), (40, 61)] {
+        let mut data = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                let (x, y) = (x as f32, y as f32);
+                data.extend_from_slice(&[
+                    0.2 + 0.12 * (x * 0.35).sin(),
+                    0.2 + 0.12 * (y * 0.3).cos(),
+                    0.2 + 0.1 * ((x + y) * 0.2).sin(),
+                ]);
+            }
+        }
+        let image = WorkingImage {
+            width: w,
+            height: h,
+            data,
+        };
+        for geometry in [
+            Geometry {
+                desqueeze: 1.33,
+                ..Geometry::default()
+            },
+            Geometry {
+                desqueeze: 2.0,
+                ..Geometry::default()
+            },
+            Geometry {
+                desqueeze: 1.5,
+                ..Geometry::default()
+            },
+            Geometry {
+                desqueeze: 1.5,
+                turns: 3,
+                crop: Some(greycard_edit::geometry::Crop::of([0.13, 0.217, 0.87, 0.7])),
+                ..Geometry::default()
+            },
+            Geometry {
+                desqueeze: 1.5,
+                turns: 1,
+                flip: true,
+                angle: 5.0,
+                vertical: 8.0,
+                horizontal: -4.0,
+                ..Geometry::default()
+            },
+        ] {
+            let mut edit = greycard_edit::Edit {
+                geometry,
+                ..greycard_edit::Edit::default()
+            };
+            let aspect = h as f32 / w as f32;
+            let mut stroke =
+                greycard_edit::brush::Stroke::new(greycard_edit::brush::Op::Add, 0.1, 0.5, 1.0);
+            stroke.points = vec![[0.3, 0.7 * aspect], [0.8, 0.5 * aspect]];
+            for (i, shape) in [
+                Shape::Linear {
+                    from: [0.1, 0.0],
+                    to: [0.6, 0.3 * aspect],
+                    curvature: 0.0,
+                },
+                Shape::Radial {
+                    center: [0.6, 0.4 * aspect],
+                    radius: [0.3, 0.15],
+                    angle: 25.0,
+                    feather: 0.7,
+                },
+                Shape::Brush {
+                    strokes: vec![stroke],
+                },
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut look = Look::default();
+                look.light.exposure = [0.5, -0.8, 0.7][i];
+                edit.adjustments.push(greycard_edit::Adjustment {
+                    id: i as u64 + 1,
+                    mask: Mask {
+                        components: vec![Component {
+                            shape,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                    look,
+                    ..Default::default()
+                });
+            }
+            let g = &edit.geometry;
+            let framed = greycard_render::geometry::apply(&image, g).unwrap();
+            let written = export::render(
+                &framed,
+                &edit,
+                &greycard_edit::NoStores,
+                (w as u32, h as u32),
+                &Settings {
+                    format: Format::Png,
+                    ..Settings::default()
+                },
+                &Default::default(),
+                1.0,
+                None,
+                greycard_render::finish::Source::SCENE,
+                None,
+                None,
+            );
+            let Pixels::Eight(bytes) = &written.pixels else {
+                panic!("eight bits asked for");
+            };
+            let mut renderer = Renderer::new(&device, &queue);
+            renderer.upload(&Halves::from_image(&image, None));
+            let (sw, sh) = (w as f32, h as f32);
+            let frame = g.frame(sw, sh, None);
+            assert_eq!(
+                (written.width as f32, written.height as f32),
+                frame.size,
+                "{g:?}"
+            );
+            let mut view = View::blank();
+            view.locals = edit
+                .adjustments
+                .iter()
+                .map(|a| {
+                    let rasters = greycard_render::finish::rasterize(&a.mask, aspect, |_| None);
+                    Local::of(a, aspect, rasters, None)
+                })
+                .collect();
+            view.center = (frame.size.0 / 2.0, frame.size.1 / 2.0);
+            view.matrix = g.matrix(sw, sh);
+            view.persp = g.perspective(sw, sh);
+            view.plane = g.plane_size(sw, sh);
+            view.cubic = g.resamples();
+            view.frame_origin = frame.origin;
+            view.frame_size = frame.size;
+            let drawn = analysis_shot(&mut renderer, written.width, written.height, &view);
+            let mut far = 0;
+            for (i, p) in drawn.pixels().enumerate() {
+                for c in 0..3 {
+                    far = far.max(p[c].abs_diff(bytes[i * 3 + c]));
+                }
+            }
+            // A rounding and the dither.
+            assert!(far <= 3, "{far} off at most, {w}x{h} {g:?}");
+        }
+    }
 }
 
 /// The scopes of a frame let past the picture's edge count the picture
@@ -9591,7 +9816,7 @@ fn the_scopes_of_a_frame_past_the_edge_count_the_picture_only() {
     let frame = g.frame(sw, sh, None);
     let mut view = View::blank();
     view.center = (sw / 2.0, sh / 2.0);
-    view.matrix = g.matrix();
+    view.matrix = g.matrix(sw, sh);
     view.persp = g.perspective(sw, sh);
     view.plane = g.plane_size(sw, sh);
     view.cubic = g.resamples();
@@ -9648,7 +9873,7 @@ fn peaking_does_not_take_the_edge_of_the_picture_for_focus() {
     let frame = g.frame(sw, sh, None);
     let mut view = View::blank();
     view.center = (sw / 2.0, sh / 2.0);
-    view.matrix = g.matrix();
+    view.matrix = g.matrix(sw, sh);
     view.persp = g.perspective(sw, sh);
     view.plane = g.plane_size(sw, sh);
     view.cubic = g.resamples();
@@ -9801,6 +10026,74 @@ fn the_shadows_paint_is_for_black_and_not_a_color_out_of_gamut() {
             black && nearly && past && bright,
             "{curve:?}: black {black}, nearly {nearly}, just past {past}, bright {bright}"
         );
+    }
+}
+
+/// Verify that `View::clipping` matches the CPU reference (`Clipping::view`)
+/// across all 27 channel combinations, overrides warnings and focus peaking,
+/// and treats out-of-bounds frame pixels as unclipped.
+#[test]
+fn an_ends_clipping_shows_in_the_pictures_place() {
+    let Some((device, queue)) = device("an_ends_clipping_shows_in_the_pictures_place") else {
+        return;
+    };
+    // 27 patches of 16 px covering every combination of {0, mid, clipped} per channel.
+    let (w, h) = (27 * 16usize, 32usize);
+    let step = |n: usize| [0.0, 0.2, 40.0][n % 3];
+    let mut data = Vec::with_capacity(w * h * 3);
+    for _ in 0..h {
+        for x in 0..w {
+            let i = x / 16;
+            data.extend_from_slice(&[step(i), step(i / 3), step(i / 9)]);
+        }
+    }
+    let mut renderer = Renderer::new(&device, &queue);
+    renderer.upload(&Halves::from_image(
+        &WorkingImage::from_data(w, h, data).unwrap(),
+        None,
+    ));
+    let mut shot = |v: &View| {
+        let t = renderer.render(w as u32, h as u32, v).0;
+        renderer.read_back(&t).unwrap()
+    };
+    let mut view = View::blank();
+    view.center = (w as f32 / 2.0, h as f32 / 2.0);
+    view.plane = (w as f32, h as f32);
+    view.frame_size = (w as f32, h as f32);
+    let bare = shot(&view);
+    for end in [ClipEnd::Highlights, ClipEnd::Shadows] {
+        let mut seen = std::collections::HashSet::new();
+        view.clipping = Some(end);
+        for busy in [false, true] {
+            view.warn = Warn {
+                shadows: busy,
+                highlights: busy,
+            };
+            view.peaking = busy.then_some([1.0, 0.0, 1.0]);
+            let shown = shot(&view);
+            for (at, (p, b)) in shown.pixels().zip(bare.pixels()).enumerate() {
+                let c = [b[0], b[1], b[2]].map(|v| f32::from(v) / 255.0);
+                let want = scope::Clipping::view(c, end);
+                assert_eq!([p[0], p[1], p[2]], want, "{end:?} at {at} of {:?}", b.0);
+                seen.insert(want);
+            }
+        }
+        assert!(
+            seen.contains(&[0; 3]) && seen.contains(&[0xff; 3]),
+            "{end:?}"
+        );
+        assert!(
+            seen.len() > 2,
+            "{end:?}: expected single-channel colors too, got {seen:?}"
+        );
+        // Out-of-bounds pixels past the picture's left edge must read as unclipped.
+        let mut past = view.clone();
+        past.empty_black = true;
+        past.frame_origin = (-64.0, 0.0);
+        let shown = shot(&past);
+        let nothing = scope::Clipping::view([0.5; 3], end);
+        let p = shown.get_pixel(8, 8);
+        assert_eq!([p[0], p[1], p[2]], nothing, "{end:?} past the edge");
     }
 }
 
@@ -12031,4 +12324,55 @@ fn the_shaders_depth_masks_are_the_cpus() {
     eprintln!("depth masks, GPU against CPU: max {worst:.4}, mean {mean:.5}");
     assert!(worst <= 1.5 / 255.0, "max {worst}");
     assert!(mean <= 0.5 / 255.0, "mean {mean}");
+}
+
+/// A view larger than the device's textures, as a window past them has
+/// (issue 839), is drawn on a target held to them, both ways a view is
+/// drawn, and one within them at its own size.
+#[test]
+fn a_view_past_the_devices_textures_is_held_to_them() {
+    let Some((device, queue)) = device("the view's size check") else {
+        return;
+    };
+    let mut renderer = Renderer::new(&device, &queue);
+    let most = renderer.most_target;
+    let v = View::blank();
+    let (t, _) = renderer.render(most + 1, 8, &v);
+    assert_eq!((t.width(), t.height()), (most, 8));
+    // Culling: a tile the size of the view, one half past the target,
+    // and one wholly past it, with peaking over them.
+    let picture = renderer.encoded_texture(4, 4, &[128; 64]);
+    let over = most + 100;
+    for (view, rects) in [
+        (
+            (8, over),
+            [(0, 0, 8, over), (0, most - 8, 8, 50), (0, most + 4, 8, 50)],
+        ),
+        (
+            (over, 8),
+            [(0, 0, over, 8), (most - 8, 0, 50, 8), (most + 4, 0, 50, 8)],
+        ),
+    ] {
+        let tiles = rects.map(|rect| Tile {
+            texture: &picture,
+            full: (4, 4),
+            view: View {
+                frame_size: (4.0, 4.0),
+                ..View::blank()
+            },
+            rect,
+        });
+        let peaking = Some([1.0, 0.0, 0.0]);
+        let t = renderer.render_encoded(view.0, view.1, [0.0; 3], &tiles, peaking);
+        assert_eq!(
+            (t.width(), t.height()),
+            (view.0.min(most), view.1.min(most))
+        );
+    }
+    let cut = super::draw::cut_to;
+    assert_eq!(cut((2, 3, 10, 10), (100, 100)), Some((2, 3, 10, 10)));
+    assert_eq!(cut((95, 3, 10, 10), (100, 100)), Some((95, 3, 5, 10)));
+    assert_eq!(cut((100, 3, 10, 10), (100, 100)), None);
+    let (t, _) = renderer.render(120, 80, &v);
+    assert_eq!((t.width(), t.height()), (120, 80));
 }

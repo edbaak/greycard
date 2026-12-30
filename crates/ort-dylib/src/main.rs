@@ -25,8 +25,8 @@
 //    `target/ort-dylib/<hash>/src`. The archive is a tar inside a raw
 //    LZMA2 stream, no .xz container, which `lzma-rust2` reads as
 //    `ort-sys` does.
-// 2. Links one shared library out of it that exports `OrtGetApiBase`
-//    alone, the one symbol `ort` looks up, and needs Dawn beside it:
+// 2. Links one shared library out of it that exports `OrtGetApiBase`,
+//    the one symbol `ort` looks up, and needs Dawn beside it:
 //
 //    Linux    `c++ -shared` (or `$CXX`), the archive pulled in from
 //             `-u OrtGetApiBase` and a version script that hides
@@ -36,7 +36,11 @@
 //             none are libc++'s `__1`), so it links `-lstdc++`, as
 //             `ort-sys` itself did; it also wants glibc 2.38 or newer
 //             (`__isoc23_strtol`), the floor the static build already
-//             had, and libm, libgcc_s and libc beside.
+//             had, and libm, libgcc_s and libc beside. On x86-64 one
+//             object of our own goes in, `withhold.rs` compiled by
+//             `rustc`, with `--wrap` of the function ONNX Runtime
+//             asks where a model's weights go: the one other export,
+//             `greycard_weights_on_card`, has it put them on the card.
 //    macOS    `c++ -dynamiclib` (Apple's clang), the same root on
 //             `-u _OrtGetApiBase`, `-exported_symbol` for the export,
 //             install name `@rpath/libonnxruntime.dylib` and a runpath
@@ -94,6 +98,10 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
+
+/// Compiled into the library, not into this program (`WITHHOLD`).
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+mod withhold;
 
 /// One prebuilt ONNX Runtime from pyke: where it is, its hash, and the
 /// files in it that matter.
@@ -461,6 +469,9 @@ struct Recipe {
     /// `$CXX` or `c++`; or MSVC's `link.exe`, found when it is run.
     program: Option<OsString>,
     args: Vec<OsString>,
+    /// Our own object among `args`, compiled from [`WITHHOLD`] before
+    /// the link; only where the link wraps Dawn.
+    object: Option<PathBuf>,
     /// The exports file the link reads, and its text.
     exports: (PathBuf, &'static str),
     library: PathBuf,
@@ -471,16 +482,22 @@ fn recipe(dist: &Dist, src: &Path, out: &Path, work: &Path) -> Result<Recipe> {
     let archive = src.join(dist.archive);
     Ok(if cfg!(target_os = "linux") {
         let script = work.join("exports.map");
+        let object = dist
+            .beside
+            .contains(&"libwebgpu_dawn.so")
+            .then(|| work.join("withhold.o"));
         Recipe {
             program: Some(cxx()),
-            args: linux_args(
-                &archive,
-                src,
-                &library,
-                &script,
-                dist.beside.contains(&"libwebgpu_dawn.so"),
+            args: linux_args(&archive, src, &library, &script, object.as_deref()),
+            exports: (
+                script,
+                if object.is_some() {
+                    LINUX_WEBGPU_EXPORTS
+                } else {
+                    LINUX_EXPORTS
+                },
             ),
-            exports: (script, LINUX_EXPORTS),
+            object,
             library,
         }
     } else if cfg!(target_os = "macos") {
@@ -491,6 +508,7 @@ fn recipe(dist: &Dist, src: &Path, out: &Path, work: &Path) -> Result<Recipe> {
         Recipe {
             program: Some(cxx()),
             args: macos_args(&archive, src, &library, &floor),
+            object: None,
             // Read by nothing; the export is on the command line.
             exports: (work.join("exports.txt"), "_OrtGetApiBase\n"),
             library,
@@ -500,6 +518,7 @@ fn recipe(dist: &Dist, src: &Path, out: &Path, work: &Path) -> Result<Recipe> {
         Recipe {
             program: None,
             args: windows_args(&archive, src, &library, &def, work),
+            object: None,
             exports: (def, WINDOWS_EXPORTS),
             library,
         }
@@ -510,8 +529,9 @@ fn recipe(dist: &Dist, src: &Path, out: &Path, work: &Path) -> Result<Recipe> {
 
 impl Recipe {
     /// What the stamp keeps of the recipe: a hash of the program, the
-    /// arguments (the floor and every flag among them) and the
-    /// exports, so an edit to any of them links again.
+    /// arguments (the floor and every flag among them), the exports,
+    /// and our own object's source and flags where there is one, so an
+    /// edit to any of them links again.
     fn fingerprint(&self) -> String {
         let mut hasher = Sha256::new();
         let program = self.program.clone().unwrap_or_else(|| "link.exe".into());
@@ -520,11 +540,20 @@ impl Recipe {
             hasher.update([0]);
         }
         hasher.update(self.exports.1.as_bytes());
+        if self.object.is_some() {
+            for part in SHIM_FLAGS.iter().chain([&WITHHOLD]) {
+                hasher.update(part.as_bytes());
+                hasher.update([0]);
+            }
+        }
         hex(&hasher.finalize())[..16].to_string()
     }
 
     fn run(&self) -> Result<()> {
         std::fs::write(&self.exports.0, self.exports.1)?;
+        if let Some(object) = &self.object {
+            compile(object)?;
+        }
         let mut command = match &self.program {
             Some(program) => Command::new(program),
             None => find_msvc_tools::find("x86_64-pc-windows-msvc", "link.exe").context(
@@ -547,6 +576,46 @@ impl Recipe {
     }
 }
 
+/// What answers ONNX Runtime where a model's weights go, compiled into
+/// the library: see the file.
+const WITHHOLD: &str = include_str!("withhold.rs");
+
+/// How [`WITHHOLD`] is compiled: an object the C++ compiler can link,
+/// of `core` alone, so nothing of Rust's runtime comes with it.
+const SHIM_FLAGS: &[&str] = &[
+    "--edition=2024",
+    "--crate-name=withhold",
+    "--crate-type=lib",
+    "--emit=obj",
+    "-Copt-level=2",
+    "-Cpanic=abort",
+    "-Cembed-bitcode=no",
+    "-Crelocation-model=pic",
+];
+
+/// [`WITHHOLD`] compiled to `object` by `$RUSTC`, or the `rustc` on the
+/// path, which is the one `cargo run` was started with.
+fn compile(object: &Path) -> Result<()> {
+    let source = object.with_extension("rs");
+    std::fs::write(&source, format!("#![no_std]\n{WITHHOLD}"))?;
+    let rustc = std::env::var_os("RUSTC")
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| "rustc".into());
+    let status = Command::new(&rustc)
+        .args(SHIM_FLAGS)
+        .arg("-o")
+        .arg(object)
+        .arg(&source)
+        .status()
+        .with_context(|| format!("running {rustc:?}"))?;
+    ensure!(
+        status.success(),
+        "compiling {} failed ({status})",
+        source.display()
+    );
+    Ok(())
+}
+
 /// `$CXX`, or the platform's own `c++`.
 fn cxx() -> OsString {
     std::env::var_os("CXX")
@@ -556,21 +625,26 @@ fn cxx() -> OsString {
 
 const LINUX_EXPORTS: &str = "{\n  global: OrtGetApiBase;\n  local: *;\n};\n";
 
+/// With [`WITHHOLD`] in the library: its own export beside the runtime's.
+const LINUX_WEBGPU_EXPORTS: &str =
+    "{\n  global: OrtGetApiBase; greycard_weights_on_card;\n  local: *;\n};\n";
+
 const WINDOWS_EXPORTS: &str = "LIBRARY onnxruntime\nEXPORTS\n    OrtGetApiBase\n";
 
 fn os(parts: &[&str]) -> Vec<OsString> {
     parts.iter().map(OsString::from).collect()
 }
 
-/// `dawn`: the archive is a WebGPU build, whose library needs Dawn,
-/// found beside it through `$ORIGIN`; pyke's ARM64 build is the CPU's
-/// alone and has neither.
+/// `withhold`: the archive is a WebGPU build, whose library needs Dawn,
+/// found beside it through `$ORIGIN`, and our object at that path
+/// between the two; pyke's ARM64 build is the CPU's alone and has
+/// neither.
 fn linux_args(
     archive: &Path,
     src: &Path,
     library: &Path,
     exports: &Path,
-    dawn: bool,
+    withhold: Option<&Path>,
 ) -> Vec<OsString> {
     let mut a = os(&["-shared", "-o"]);
     a.push(library.into());
@@ -585,8 +659,13 @@ fn linux_args(
     let mut version = OsString::from("-Wl,--version-script=");
     version.push(exports);
     a.push(version);
-    if dawn {
-        a.extend(os(&["-lwebgpu_dawn", "-Wl,-rpath,$ORIGIN"]));
+    if let Some(object) = withhold {
+        a.push(object.into());
+        a.extend(os(&[
+            "-Wl,--wrap=_ZNK11onnxruntime6webgpu13BufferManager11SupportsUMAEv",
+            "-lwebgpu_dawn",
+            "-Wl,-rpath,$ORIGIN",
+        ]));
     }
     a.extend(os(&[
         "-Wl,-z,defs",
@@ -807,7 +886,7 @@ mod tests {
             Path::new("/o/l"),
             Path::new("/w/x"),
         );
-        let linux: Vec<String> = linux_args(a, s, l, x, true)
+        let linux: Vec<String> = linux_args(a, s, l, x, Some(Path::new("/w/o")))
             .into_iter()
             .map(|a| a.into_string().unwrap())
             .collect();
@@ -818,6 +897,11 @@ mod tests {
         assert!(linux.contains(&"-lstdc++".into()));
         assert!(
             LINUX_EXPORTS.contains("global: OrtGetApiBase;") && LINUX_EXPORTS.contains("local: *;")
+        );
+        // And our own, where our object is in the library.
+        assert_eq!(
+            LINUX_WEBGPU_EXPORTS.replace(" greycard_weights_on_card;", ""),
+            LINUX_EXPORTS
         );
 
         let mac: Vec<String> = macos_args(a, s, l, "13.4")
@@ -849,9 +933,9 @@ mod tests {
     }
 
     /// The CPU-only archive (ARM64 Linux) links no Dawn and wants no
-    /// runtime path to find it; the WebGPU one's arguments are those
-    /// and the two for Dawn, where they always were, so the x86-64
-    /// library's stamp, and so the library, stays what it was.
+    /// runtime path to find it, and none of our own object; the WebGPU
+    /// one's arguments are those and the four for Dawn, where Dawn's
+    /// always were, so the ARM64 library stays what it was.
     #[test]
     fn a_cpu_only_archive_links_no_dawn() {
         let (a, s, l, x) = (
@@ -863,20 +947,28 @@ mod tests {
         let strings = |v: Vec<OsString>| -> Vec<String> {
             v.into_iter().map(|a| a.into_string().unwrap()).collect()
         };
-        let cpu = strings(linux_args(a, s, l, x, false));
-        let webgpu = strings(linux_args(a, s, l, x, true));
+        let cpu = strings(linux_args(a, s, l, x, None));
+        let webgpu = strings(linux_args(a, s, l, x, Some(Path::new("/w/o"))));
         assert!(
             !cpu.iter()
-                .any(|a| a.contains("dawn") || a.contains("rpath"))
+                .any(|a| a.contains("dawn") || a.contains("rpath") || a.contains("wrap"))
         );
         assert!(cpu.contains(&"-Wl,-u,OrtGetApiBase".into()));
         assert!(cpu.contains(&"-Wl,-z,noexecstack".into()));
         let at = webgpu.iter().position(|a| a == "-lwebgpu_dawn").unwrap();
         assert_eq!(webgpu[at + 1], "-Wl,-rpath,$ORIGIN");
+        // Our object, and the wrap that has the archive call it.
+        assert_eq!(
+            webgpu[at - 2..at],
+            [
+                "/w/o",
+                "-Wl,--wrap=_ZNK11onnxruntime6webgpu13BufferManager11SupportsUMAEv"
+            ]
+        );
         let mut without = webgpu.clone();
-        without.drain(at..at + 2);
+        without.drain(at - 2..at + 2);
         assert_eq!(without, cpu);
-        assert_eq!(webgpu[at - 1], "-Wl,--version-script=/w/x");
+        assert_eq!(webgpu[at - 3], "-Wl,--version-script=/w/x");
         assert_eq!(webgpu[at + 2], "-Wl,-z,defs");
         // Dawn beside the library where the archive is a WebGPU one,
         // on whichever host this runs.
@@ -896,9 +988,18 @@ mod tests {
         let r = |program: &str, args: &[&str]| Recipe {
             program: Some(program.into()),
             args: args.iter().map(OsString::from).collect(),
+            object: None,
             exports: (PathBuf::from("/w/x"), LINUX_EXPORTS),
             library: PathBuf::from("/o/l"),
         };
+        let with = Recipe {
+            object: Some(PathBuf::from("/w/o")),
+            ..r("c++", &["-shared", "-s"])
+        };
+        assert_ne!(
+            with.fingerprint(),
+            r("c++", &["-shared", "-s"]).fingerprint()
+        );
         let a = r("c++", &["-shared", "-s"]);
         assert_eq!(a.fingerprint(), r("c++", &["-shared", "-s"]).fingerprint());
         assert_ne!(
@@ -910,6 +1011,15 @@ mod tests {
             r("c++", &["-mmacosx-version-min=13.4"]).fingerprint(),
             r("c++", &["-mmacosx-version-min=14.0"]).fingerprint()
         );
+    }
+
+    /// `withhold.rs` answers for a function of ONNX Runtime's own, read
+    /// in this archive. A new one is to be looked at, as
+    /// `CHECKED_AGAINST` says how, before it is moved.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn the_wrapped_function_was_read_in_this_archive() {
+        assert_eq!(DIST.unwrap().sha256, withhold::CHECKED_AGAINST);
     }
 
     #[test]

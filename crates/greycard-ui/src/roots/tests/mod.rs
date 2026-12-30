@@ -12,8 +12,13 @@ use greycard_library::fixture::{A7, R5, R6, write_frame};
 use std::cell::RefCell;
 use std::time::Duration;
 
+mod counted;
+#[cfg(unix)]
+mod histories;
 mod lists;
 mod loading;
+#[cfg(unix)]
+mod long;
 mod pairs;
 mod pane;
 mod picks;
@@ -25,6 +30,11 @@ thread_local! {
     /// The reads sent off the window's thread, waiting for the
     /// test to run and land them.
     pub(super) static SENT: RefCell<Vec<Look>> = const { RefCell::new(Vec::new()) };
+    /// The roots' counts sent off the window's thread, waiting for the
+    /// test to run and land them.
+    pub(super) static COUNTS_SENT: RefCell<Vec<counts::Read>> = const { RefCell::new(Vec::new()) };
+    /// The views' counts sent off the window's thread, not yet run.
+    pub(super) static LISTED_SENT: RefCell<Vec<listed::Count>> = const { RefCell::new(Vec::new()) };
     /// The watchers asked for, waiting for the test to build and
     /// take them.
     pub(super) static BUILDS: RefCell<Vec<Plan>> = const { RefCell::new(Vec::new()) };
@@ -53,6 +63,8 @@ thread_local! {
     /// (`checks::paths_answer`): the real batching, on mounts the test
     /// makes up.
     pub(crate) static PATH_CHECKS: RefCell<Option<(&'static Checks, Duration, Duration)>> = const { RefCell::new(None) };
+    /// How far the test has moved the offline roots' clock on.
+    pub(super) static LATER: RefCell<Duration> = const { RefCell::new(Duration::ZERO) };
     /// No thread can be had for a watcher's build while this is set.
     pub(super) static NO_BUILD_THREAD: RefCell<bool> = const { RefCell::new(false) };
 }
@@ -103,9 +115,10 @@ fn read_new(st: &State, next: &[PathBuf]) -> HashMap<PathBuf, Held> {
         &fresh,
         &none,
         st.window.sidecars(),
-        st.window.fresh(),
+        &st.window.fresh(),
         None,
         greycard_edit_io::on_disk::frame_shape,
+        st.window.xmp_sidecars,
     );
     fresh.into_iter().zip(held).collect()
 }
@@ -140,6 +153,7 @@ fn merge_read(
         read,
         seen,
         rows: None,
+        ..Brought::default()
     };
     merge(&mut state.borrow_mut(), app, worker, next, brought).0
 }

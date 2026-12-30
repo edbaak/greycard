@@ -4,7 +4,8 @@
 // opens the folder's frames from the index; the switch above takes in
 // the folders under it too. Built from the index, so a root that is
 // offline still shows its shape. A right-click on a folder's row (or a
-// Mac's Control+click) opens its menu.
+// Mac's Control+click) opens its menu: local previews made, or a new
+// folder inside that one.
 
 import { Theme } from "../theme.slint";
 import { NameTip, Section, Toggle, ScrollPane, FrameDrag } from "../controls.slint";
@@ -13,6 +14,10 @@ import { FolderRow } from "../structs.slint";
 
 export component FoldersSection inherits Section {
     in property <[FolderRow]> rows;
+    /// The tree's root is offline: New folder... is greyed.
+    in property <bool> offline;
+    /// The tree's root is an archive: greyed too.
+    in property <bool> archive;
     /// The open folder's row, -1 for none, and a count that goes up
     /// when that row is to be brought into the list's view.
     in property <int> open-row: -1;
@@ -37,6 +42,9 @@ export component FoldersSection inherits Section {
     callback focus-keys();
     /// Make local previews... picked from a folder's menu, by its row.
     callback make-previews(int);
+    /// New folder... picked from a folder's menu: one inside it, by its
+    /// row.
+    callback new-folder(int);
     /// After a pick from the menu: the focus back on the keys once the
     /// menu has closed.
     callback menu-done();
@@ -166,6 +174,14 @@ export component FoldersSection inherits Section {
             PopItem {
                 text: @tr("Make local previews...");
                 activated => { root.make-previews(root.menu-row); root.menu-done(); }
+            }
+            PopItem {
+                // A folder's menu in the FOLDERS tree: make a folder inside it
+                text: @tr("New folder...");
+                // Nothing is made on a drive that is not there, or in an
+                // archive, which frames cannot be moved into.
+                enabled: !root.offline && !root.archive;
+                activated => { root.new-folder(root.menu-row); root.menu-done(); }
             }
         }
         function open-menu(i: int, x: length, y: length) {

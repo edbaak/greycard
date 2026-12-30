@@ -876,6 +876,36 @@ fn banded_dispatches_are_the_whole_to_the_bit() {
     }
 }
 
+/// Under a budget shorter than any submission the dehaze is in many
+/// more of them, and the picture and the stats are the default's.
+#[test]
+fn a_short_budget_splits_the_run_and_not_the_picture() {
+    let Some(ctx) = context() else {
+        return;
+    };
+    let uploaded = ctx
+        .upload(&hazy(1601, 801, [0.95, 0.85, 0.70], 3))
+        .expect("uploads");
+    let model = ctx
+        .dehaze_reduced(&uploaded)
+        .expect("runs")
+        .model(&DehazeOptions::new(0.7))
+        .expect("a model");
+    let run = |budget: greycard_gpu::Budget| {
+        let _ = ctx.take_dehaze_run();
+        let (out, stats) = ctx.dehaze_within(&uploaded, &model, budget).expect("runs");
+        let submits = ctx.take_dehaze_run().submits;
+        let picture = bits(&ctx.download(&out).expect("reads").data);
+        (submits, format!("{stats:?}"), picture)
+    };
+    run(greycard_gpu::Budget::DEFAULT);
+    let whole = run(greycard_gpu::Budget::DEFAULT);
+    let short = run(std::time::Duration::from_nanos(1).into());
+    assert!(short.0 > whole.0, "{} against {}", short.0, whole.0);
+    assert_eq!(short.1, whole.1);
+    assert!(short.2 == whole.2, "the picture");
+}
+
 /// On a merge with headroom (samples scaled down by 2^headroom), the
 /// GPU dehaze matches the CPU reference at `at_headroom(headroom)` and
 /// reproduces the dehazed reference frame scaled down.

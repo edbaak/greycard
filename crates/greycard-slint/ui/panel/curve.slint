@@ -10,6 +10,18 @@ export component CurvesSection inherits Section {
     in-out property <float> para-lights;
     in-out property <float> para-darks;
     in-out property <float> para-shadows;
+    /// The parametric region under the pointer, on the curve or on
+    /// its slider: 0 the shadows to 3 the highlights, or -1 for none.
+    in-out property <int> para-hover: -1;
+    // The section comes and goes with its tab, and is switched off
+    // with its frame, without the pointer leaving anything.
+    init => { self.para-hover = -1; }
+    changed curves-enabled => {
+        if (!self.curves-enabled) { self.para-hover = -1; }
+    }
+    /// Whether each channel's point curve is other than its identity,
+    /// in the order of the channel row.
+    in property <[bool]> channel-curves-edited: [false, false, false, false, false, false];
     in-out property <string> curve-channel;
     in property <image> curve-image;
     in-out property <bool> collapsed-curves;
@@ -20,6 +32,11 @@ export component CurvesSection inherits Section {
     callback curve-move(float, float);
     callback curve-release();
     callback curve-double(float, float);
+    callback curve-hover(bool, float, float);
+    // Shift was down at the curve's last move: a region's drag moves
+    // a tenth as far.
+    in-out property <bool> curve-fine;
+    callback para-slider-hover(int, bool);
     // The editor's width as laid out, in physical pixels, at every
     // change.
     callback curve-resized(float);
@@ -48,6 +65,13 @@ export component CurvesSection inherits Section {
         name: @tr("Curves");
         options: ["Parametric", "Point"];
         labels: [@tr("Parametric"), @tr("Point")];
+        // The dividers alone change nothing, so Parametric counts only
+        // its four amounts.
+        dots: [
+            root.para-highlights != 0 || root.para-lights != 0 || root.para-darks != 0 || root.para-shadows != 0,
+            root.channel-curves-edited[0] || root.channel-curves-edited[1] || root.channel-curves-edited[2]
+                || root.channel-curves-edited[3] || root.channel-curves-edited[4] || root.channel-curves-edited[5],
+        ];
         equal-width: true;
         current <=> root.curve-mode;
         selected(v) => { root.curve-mode-changed(); }
@@ -59,17 +83,63 @@ export component CurvesSection inherits Section {
         name: @tr("Channel");
         options: ["RGB", "Red", "Green", "Blue", "R/G", "B/Y"];
         labels: ["RGB", @tr("Red"), @tr("Green"), @tr("Blue"), "R/G", "B/Y"];
+        dots: root.channel-curves-edited;
         current <=> root.curve-channel;
         selected(v) => { root.curve-channel-changed(); }
     }
-    CurveEditor {
-        picture: root.curve-image;
-        enabled: root.curves-enabled;
-        pressed(x, y) => { root.curve-press(x, y); }
-        moved(x, y) => { root.curve-move(x, y); }
-        released => { root.curve-release(); }
-        double-clicked(x, y) => { root.curve-double(x, y); }
-        resized(w) => { root.curve-resized(w); }
+    Rectangle {
+        height: self.width;
+        editor := CurveEditor {
+            width: 100%;
+            height: 100%;
+            picture: root.curve-image;
+            enabled: root.curves-enabled;
+            pressed(x, y) => { root.curve-press(x, y); }
+            moved(x, y) => {
+                root.curve-fine = self.modifiers.shift;
+                root.curve-move(x, y);
+            }
+            released => { root.curve-release(); }
+            double-clicked(x, y) => { root.curve-double(x, y); }
+            hovered(on, x, y) => { root.curve-hover(on, x, y); }
+            resized(w) => { root.curve-resized(w); }
+        }
+        // The name and amount of the parametric region under the
+        // pointer, over the foot of the curve's picture, whose ground
+        // is the same in every theme.
+        if root.curve-mode == "Parametric" && root.para-hover >= 0 && root.curves-enabled: para-readout := Rectangle {
+            x: Theme.space-2;
+            y: parent.height - 26px;
+            width: parent.width - 2 * Theme.space-2;
+            height: 16px;
+            property <float> amount: root.para-hover == 0 ? root.para-shadows
+                : root.para-hover == 1 ? root.para-darks
+                : root.para-hover == 2 ? root.para-lights
+                : root.para-highlights;
+            para-name := Text {
+                width: 100%;
+                height: 100%;
+                text: root.para-hover == 0 ? @tr("Shadows")
+                    : root.para-hover == 1 ? @tr("Darks")
+                    : root.para-hover == 2 ? @tr("Lights")
+                    : @tr("Highlights");
+                color: Theme.over-text-secondary;
+                font-size: Theme.font-xs;
+                font-weight: Theme.weight-medium;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            // As the region's slider says it.
+            para-value := Text {
+                width: 100%;
+                height: 100%;
+                text: (parent.amount >= 0 ? "+" : "") + round(parent.amount * 100);
+                color: Theme.over-text;
+                font-size: Theme.font-xs;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
     }
     Rectangle { height: Theme.space-2; }
     // The selected point's coordinates, to type: greyed with none.
@@ -122,6 +192,7 @@ export component CurvesSection inherits Section {
         scale: 100;
         text: (root.para-highlights >= 0 ? "+" : "") + round(root.para-highlights * 100);
         changed(v) => { root.parametric-changed(); }
+        hovered(on) => { root.para-slider-hover(3, on); }
     }
     if root.curve-mode == "Parametric": lights-slider := EditSlider {
         // Parametric curve: the slider for the light tones
@@ -136,6 +207,7 @@ export component CurvesSection inherits Section {
         scale: 100;
         text: (root.para-lights >= 0 ? "+" : "") + round(root.para-lights * 100);
         changed(v) => { root.parametric-changed(); }
+        hovered(on) => { root.para-slider-hover(2, on); }
     }
     if root.curve-mode == "Parametric": darks-slider := EditSlider {
         // Parametric curve: the slider for the dark tones
@@ -150,6 +222,7 @@ export component CurvesSection inherits Section {
         scale: 100;
         text: (root.para-darks >= 0 ? "+" : "") + round(root.para-darks * 100);
         changed(v) => { root.parametric-changed(); }
+        hovered(on) => { root.para-slider-hover(1, on); }
     }
     if root.curve-mode == "Parametric": shadows-slider := EditSlider {
         label: @tr("Shadows");
@@ -163,6 +236,7 @@ export component CurvesSection inherits Section {
         scale: 100;
         text: (root.para-shadows >= 0 ? "+" : "") + round(root.para-shadows * 100);
         changed(v) => { root.parametric-changed(); }
+        hovered(on) => { root.para-slider-hover(0, on); }
     }
     HorizontalLayout {
         spacing: Theme.space-2;

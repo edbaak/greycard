@@ -92,8 +92,8 @@ pub struct Baked {
 
 /// What the finish is handed. A raw's develop is a scene, which the
 /// finish brightens by its body's baseline and takes to a display
-/// through the curve. A JPEG, PNG or TIFF is a picture something has
-/// already rendered for a display (§50): it takes neither, so a
+/// through the curve. A JPEG, PNG, TIFF, or JPEG XL is a picture
+/// something has already rendered for a display (§50): it takes neither, so a
 /// picture with nothing done to it comes out as it went in, and the
 /// Light sliders act on it as they do on a scene, clipped at white
 /// where the curve would have rolled off.
@@ -135,10 +135,12 @@ impl Default for FilmPrint {
 }
 
 impl FilmPrint {
-    /// The greys the print is read at, half a stop apart: the reach of
-    /// [`WHITES_PIVOT`] at the least contrast the slider gives.
-    pub const GREYS: [f32; 11] = [
-        -5.0, -4.5, -4.0, -3.5, -3.0, -2.5, -2.0, -1.5, -1.0, -0.5, 0.0,
+    /// The greys the print is read at, half a stop apart: from the reach
+    /// of [`WHITES_PIVOT`] at the least contrast the slider gives to
+    /// well over scene white, where Auto aims Highlights and Whites.
+    pub const GREYS: [f32; 23] = [
+        -5.0, -4.5, -4.0, -3.5, -3.0, -2.5, -2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5,
+        3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0,
     ];
 
     /// A film exposed at `stops`, whose print has each of
@@ -172,6 +174,85 @@ impl FilmPrint {
         let i = (x as usize).min(last - 1);
         let [a, b] = [self.greys[i], self.greys[i + 1]].map(|v| f32::from(v) / 1000.0);
         a + (b - a) * (x - i as f32)
+    }
+}
+
+/// What a scene was printed on, as far as it tells one print of a scene
+/// from another at the same Exposure: the ids of the film and of its
+/// paper (none for a slide, scanned), the filter in front of the lens,
+/// and the print's exposure in stops.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PrintedOn {
+    pub negative: String,
+    pub paper: Option<String>,
+    pub filter: greycard_edit::LensFilter,
+    pub print_stops: f32,
+}
+
+/// The scene a film printed, as Auto reads it ([`Guide::before_film`]):
+/// the print is no measure of the picture the Exposure acts on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BeforeFilm {
+    /// A grid of its pixels, before any exposure, row after row, in the
+    /// working space at the white it was developed at.
+    grid: Vec<[f32; 3]>,
+    /// How many points a row of the grid has.
+    across: usize,
+    /// Of the grid.
+    histogram: greycard_edit::auto::Histogram,
+    /// What it was: a raw's scene, or a picture already rendered.
+    source: Source,
+    /// What it was printed on.
+    stock: PrintedOn,
+}
+
+impl BeforeFilm {
+    /// About how many pixels across the grid is: the viewport's, which
+    /// Auto reads a picture with no film by.
+    const ACROSS: usize = 512;
+
+    pub fn of(image: &WorkingImage, source: Source, stock: PrintedOn) -> Self {
+        let step = (image.width / Self::ACROSS).max(1);
+        let on = |n: usize| (step / 2..n).step_by(step);
+        let pixels: Vec<[f32; 3]> = on(image.height)
+            .flat_map(|y| on(image.width).map(move |x| image.pixel(x, y)))
+            .collect();
+        BeforeFilm {
+            histogram: greycard_edit::auto::Histogram::of_pixels(&pixels),
+            grid: pixels,
+            across: on(image.width).count(),
+            source,
+            stock,
+        }
+    }
+
+    /// The grid and how many points a row of it has, as the viewport
+    /// gives a picture with no film: what Auto white balance reads.
+    pub fn grid(&self) -> (&[[f32; 3]], usize) {
+        (&self.grid, self.across)
+    }
+
+    /// What the scene was printed on.
+    pub fn stock(&self) -> &PrintedOn {
+        &self.stock
+    }
+
+    /// The light Auto sets under `edit` over `print`, the film's of this
+    /// scene: none for a picture that was no raw's.
+    pub fn auto_light(
+        &self,
+        print: FilmPrint,
+        edit: &Edit,
+    ) -> Option<greycard_edit::auto::LightChanges> {
+        let source = self.source.lifted(edit);
+        source.is_scene().then(|| {
+            greycard_edit::auto::auto_light_printed(
+                &self.histogram,
+                source.baseline(&edit.light),
+                source.headroom(),
+                &|stops| print.at(stops),
+            )
+        })
     }
 }
 
@@ -729,8 +810,8 @@ impl Local {
 ///
 /// What that pixel has been through: the develop up to the Detail
 /// section — the white balance, the camera profile, the denoise, the
-/// lens corrections, the retouch — and the geometry, and in an export
-/// made smaller the resize, but not the output sharpen after it
+/// lens corrections, the retouch — and the geometry, and in a
+/// resized export the resize, but not the output sharpen after it
 /// (`export::render` hands the finish the picture from before it).
 /// With the Detail section on, not that section (texture, clarity,
 /// structure, dehaze) nor the capture sharpen after it: the picture
@@ -813,17 +894,39 @@ const GUIDE_EDGE: usize = 1024;
 const GUIDE_RADIUS: usize = 25;
 /// Its regularizer, in stops squared: the knee between what is
 /// texture and what is a region. A window whose log luminance varies
-/// by about its square root — a stop and a half — keeps half its
-/// shape in the guide, less below and more above, so the plane is a
-/// map of the scene's regions rather than a picture of it.
+/// by about its square root, 1.2 stops, keeps half its shape in the
+/// guide, less below and more above, so the plane is a map of the
+/// scene's regions rather than a picture of it.
 ///
-/// Measured on the lighthouse frame: at 0.6 the plane is the
-/// picture at an eighth scale and the shift follows the water's
-/// sparkle; at 5 and above a dark object smaller than the window is
-/// read as part of the sky behind it and the halo around it doubles.
-/// Two is where a tree line and a rock mass keep their edges and the
-/// texture inside them does not.
-const GUIDE_EPS: f32 = 2.0;
+/// It was 2 under the plain guided filter, which left a window half
+/// over a five-stop edge a quarter of the other side: a sky read
+/// darker for the ridge under it, a wide faint halo. Under the steeper
+/// knee ([`greycard_core::guided::smooth`]) the same window keeps a
+/// twentieth, and 1.4 leaves the texture of rock and water the contrast
+/// that did, within 4%.
+const GUIDE_EPS: f32 = 1.4;
+/// The variance, in stops squared, a window's line may leave and still
+/// count as much as one that fits: a third of a stop's spread, over the
+/// noise and under a region boundary.
+const GUIDE_WINDOW_FIT: f32 = 0.1;
+/// The variance, in stops squared, under which the cells about a pixel
+/// are one level and [`Guide::at`] reads their mean: the regularizer
+/// of its line, where nothing about it is fine structure.
+const GUIDE_FIT_EPS: f32 = 0.1;
+/// What fine structure adds to that regularizer, in its own variances,
+/// and the knee under which it adds less, in stops squared
+/// ([`GuideCells::hold`]): `8 v² / (v + 6)`. Twigs against a bright sky
+/// vary by 5 or 6 and the line lets go of them; about a ridge it comes
+/// to a few tenths, and the line stays.
+const GUIDE_STRUCTURE: f32 = 8.0;
+const GUIDE_STRUCTURE_KNEE: f32 = 6.0;
+/// The reach of a neighborhood, in cells each way: about 30 pixels
+/// across at 24 MP, several twigs and gaps.
+const GUIDE_STRUCTURE_RADIUS: usize = 2;
+/// How far, in cells each way, an even neighborhood is looked for:
+/// twice the reach, so beside a ridge the plain sky and the plain rock
+/// are both in it.
+const GUIDE_EVEN_RADIUS: usize = 4;
 /// The floor of the guide's log luminance, in stops under mid grey:
 /// below this is under any sensor's noise, and without it a pixel at
 /// zero would drag a whole window down.
@@ -844,6 +947,13 @@ pub struct Guide {
     /// Source pixels to a guide texel each way.
     pub scale: usize,
     pub data: Vec<f32>,
+    /// The cells ([`GuideCells`]) of the picture the finish takes, which
+    /// [`Guide::at`] places a pixel's own luminance among: the plane's
+    /// own before its filter, or a film's print's ([`Guide::over`]).
+    pub cells: Vec<f32>,
+    /// The regularizer of [`Guide::at`]'s line about each cell
+    /// ([`GuideCells::hold`]), of the same picture as the cells.
+    pub hold: Vec<f32>,
     /// The frame's own range as the plane reads it, in the same stops:
     /// its median region and its top, the 99th percentile of the
     /// plane ([`FRAME_TOP`]). Where the highlights ramp sits is placed
@@ -854,6 +964,9 @@ pub struct Guide {
     /// for an edit that refines a mask, and set beside the plane by
     /// whoever made it ([`Guide::with_picture`]).
     pub picture: Option<Arc<crate::refine::MaskPicture>>,
+    /// The scene a film printed, under the print of it alone
+    /// ([`Guide::over`]).
+    pub before_film: Option<Arc<BeforeFilm>>,
 }
 
 impl Guide {
@@ -869,9 +982,20 @@ impl Guide {
         height: 0,
         scale: 1,
         data: Vec::new(),
+        cells: Vec::new(),
+        hold: Vec::new(),
         range: [0.0, 0.0],
         picture: None,
+        before_film: None,
     };
+
+    /// This plane with the scene a film printed beside it.
+    pub fn with_before_film(self, before: BeforeFilm) -> Self {
+        Self {
+            before_film: Some(Arc::new(before)),
+            ..self
+        }
+    }
 
     /// This plane with `picture` beside it.
     pub fn with_picture(&self, picture: Option<Arc<crate::refine::MaskPicture>>) -> Self {
@@ -892,11 +1016,105 @@ impl Guide {
         }
     }
 
-    /// The guide at a continuous source position, bilinear, the edges
-    /// clamped, as the shader's `guide_at` reads it by texel, so the
-    /// two read one plane: a source position of `scale * (i + 0.5)` is
-    /// texel `i`'s center.
-    pub fn at(&self, x: f32, y: f32) -> f32 {
+    /// The guide at a continuous source position, for a pixel whose own
+    /// log luminance over mid grey is `own` ([`guide_luminance`]).
+    ///
+    /// A cell is several pixels across, and one a ridge cuts holds rock
+    /// and sky: read between cells alone, the sky's last few pixels
+    /// take a gain part way to the rock's and glow. So the plane is
+    /// read as He and Sun's fast guided filter (2015) reads its own
+    /// reduced one, by a line: over the three by three cells about the
+    /// pixel, weighted by a quadratic B-spline, the least-squares line
+    /// from the cells' own values to the plane's, read at the pixel's.
+    /// Its slope is held to 0..1, so the region read never moves
+    /// faster than the pixel does and the shifts cannot turn an edge
+    /// back; where the cells are one level it is their mean.
+    ///
+    /// Twigs against a sky are an edge too, at every pixel, and a gain
+    /// each would bring twig and gap together and leave the thicket
+    /// flat. There the line's regularizer rises ([`GuideCells::hold`]),
+    /// the slope falls, and the two are read as the one region they are.
+    ///
+    /// The shader's `guide_at` is the same arithmetic.
+    pub fn at(&self, x: f32, y: f32, own: f32) -> f32 {
+        if self.data.is_empty() {
+            return 0.0;
+        }
+        let s = self.scale as f32;
+        let (gx, gy) = (x / s, y / s);
+        let (x0, y0) = (gx.floor(), gy.floor());
+        // From the middle cell's center, -0.5 to 0.5.
+        let spline = |t: f32| {
+            [
+                0.5 * (0.5 - t) * (0.5 - t),
+                0.75 - t * t,
+                0.5 * (0.5 + t) * (0.5 + t),
+            ]
+        };
+        let (wx, wy) = (spline(gx - x0 - 0.5), spline(gy - y0 - 0.5));
+        let cell = |i: isize, j: isize| {
+            let cx = (x0 as isize + i).clamp(0, self.width as isize - 1) as usize;
+            let cy = (y0 as isize + j).clamp(0, self.height as isize - 1) as usize;
+            cy * self.width + cx
+        };
+        // About the middle cell's value, so the squares stay small.
+        let about = self.cells[cell(0, 0)];
+        let (mut g, mut c, mut cc, mut cg) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let mut hold = 0.0f32;
+        for (j, wy) in wy.iter().enumerate() {
+            for (i, wx) in wx.iter().enumerate() {
+                let k = cell(i as isize - 1, j as isize - 1);
+                let w = wx * wy;
+                let (vg, vc) = (self.data[k] - about, self.cells[k] - about);
+                g += w * vg;
+                c += w * vc;
+                cc += w * vc * vc;
+                cg += w * vc * vg;
+                hold += w * self.hold[k];
+            }
+        }
+        let slope = ((cg - c * g) / ((cc - c * c).max(0.0) + hold)).clamp(0.0, 1.0);
+        about + g + slope * (own - about - c)
+    }
+
+    /// This plane under a later picture of the same frame, a film's
+    /// print: the regions stay the scene's, and the cells are the
+    /// print's, since a pixel is placed among cells of its own picture.
+    pub fn over(&self, print: &WorkingImage) -> Self {
+        self.over_cells(GuideCells::of_image(print))
+    }
+
+    /// [`Guide::over`] for a print made of the picture reduced by
+    /// `factor` ([`crate::reduce::reduce_to_cover`]), `full` the
+    /// picture's own size: the cells are this plane's, each the mean of
+    /// the print's pixels it lies over, as of the print laid up on the
+    /// picture's pixels.
+    pub fn over_reduced(&self, print: &WorkingImage, factor: usize, full: (usize, usize)) -> Self {
+        self.over_cells(GuideCells::of_reduced(print, factor, full))
+    }
+
+    fn over_cells(&self, cells: GuideCells) -> Self {
+        if (cells.width, cells.height) != (self.width, self.height) {
+            debug_assert!(self.data.is_empty(), "a print of another size");
+            return self.clone();
+        }
+        Self {
+            width: self.width,
+            height: self.height,
+            scale: self.scale,
+            data: self.data.clone(),
+            hold: cells.hold(),
+            cells: cells.data,
+            range: self.range,
+            picture: self.picture.clone(),
+            before_film: self.before_film.clone(),
+        }
+    }
+
+    /// The plane alone at a continuous source position, bilinear, the
+    /// edges clamped: a source position of `scale * (i + 0.5)` is texel
+    /// `i`'s center. No render reads it so.
+    pub fn between(&self, x: f32, y: f32) -> f32 {
         if self.data.is_empty() {
             return 0.0;
         }
@@ -922,6 +1140,14 @@ impl Guide {
     }
 }
 
+/// A pixel's own place in the guide's stops: its log luminance over mid
+/// grey, held at the guide's floor.
+#[inline]
+pub fn guide_luminance(px: [f32; 3]) -> f32 {
+    let y = LUMA[0] * px[0] + LUMA[1] * px[1] + LUMA[2] * px[2];
+    (y.max(1e-6) / MID_GREY).log2().max(GUIDE_FLOOR)
+}
+
 /// The guide plane of a developed picture: the mean log luminance of
 /// each cell of the reduced grid, then the guided filter against
 /// itself.
@@ -930,11 +1156,7 @@ impl Guide {
 /// so a specular speck in a cell moves the region's reading by its
 /// share of the cell and not by its height.
 pub fn guide_plane(image: &WorkingImage) -> Guide {
-    let (w, h) = (image.width, image.height);
-    let cells = GuideCells::of(w, h, &|x, y| {
-        let p = 3 * (y * w + x);
-        [image.data[p], image.data[p + 1], image.data[p + 2]]
-    });
+    let cells = GuideCells::of_image(image);
     let (scale, gw, gh) = (cells.scale, cells.width, cells.height);
     let data = cells.filtered();
     let range = plane_range(&data);
@@ -943,8 +1165,11 @@ pub fn guide_plane(image: &WorkingImage) -> Guide {
         height: gh,
         scale,
         data,
+        hold: cells.hold(),
+        cells: cells.data,
         range,
         picture: None,
+        before_film: None,
     }
 }
 
@@ -964,9 +1189,16 @@ pub struct GuideCells {
     pub height: usize,
     /// Each cell's mean, row by row.
     pub data: Vec<f32>,
+    /// Each cell's variance about it, in stops squared.
+    pub spread: Vec<f32>,
 }
 
 impl GuideCells {
+    /// The cells of `image`.
+    fn of_image(image: &WorkingImage) -> Self {
+        Self::of(image.width, image.height, &|x, y| image.pixel(x, y))
+    }
+
     /// The cells of a `w` by `h` picture whose pixel (x, y) is
     /// `pixel(x, y)`, in the working space: the grid [`guide_plane`]
     /// lays on a picture of that size, each cell's mean to the bit
@@ -975,21 +1207,70 @@ impl GuideCells {
         let scale = w.max(h).div_ceil(GUIDE_EDGE).max(1);
         let (gw, gh) = (w.div_ceil(scale), h.div_ceil(scale));
         let mut data = vec![0.0f32; gw * gh];
+        let mut spread = vec![0.0f32; gw * gh];
         let cells = Self {
             picture: (w, h),
             scale,
             width: gw,
             height: gh,
             data: Vec::new(),
+            spread: Vec::new(),
         };
         if gw > 0 {
-            data.par_chunks_mut(gw).enumerate().for_each(|(gy, out)| {
-                for (gx, o) in out.iter_mut().enumerate() {
-                    *o = cells.mean(gx, gy, pixel);
-                }
-            });
+            data.par_chunks_mut(gw)
+                .zip(spread.par_chunks_mut(gw))
+                .enumerate()
+                .for_each(|(gy, (data, spread))| {
+                    for (gx, (d, s)) in data.iter_mut().zip(spread).enumerate() {
+                        (*d, *s) = cells.measure(gx, gy, pixel);
+                    }
+                });
         }
-        Self { data, ..cells }
+        Self {
+            data,
+            spread,
+            ..cells
+        }
+    }
+
+    /// The cells of a `full` picture of which `image` is the reduced one
+    /// by `factor`: those of `image` with each pixel laid over the block
+    /// it stands for, read once a pixel and weighed by its share of the
+    /// cell.
+    fn of_reduced(image: &WorkingImage, factor: usize, full: (usize, usize)) -> Self {
+        let factor = factor.max(1);
+        let mut cells = Self::of(0, 0, &|_, _| [0.0; 3]);
+        cells.picture = full;
+        cells.scale = full.0.max(full.1).div_ceil(GUIDE_EDGE).max(1);
+        cells.width = full.0.div_ceil(cells.scale);
+        cells.height = full.1.div_ceil(cells.scale);
+        // The reduced pixels under a span of the picture's, and how many
+        // of the span's each covers.
+        let under = |span: std::ops::Range<usize>, most: usize| {
+            (span.start / factor..=(span.end - 1) / factor).map(move |i| {
+                let n = ((i + 1) * factor).min(span.end) - (i * factor).max(span.start);
+                (i.min(most - 1), n as f32)
+            })
+        };
+        let measured: Vec<(f32, f32)> = (0..cells.width * cells.height)
+            .into_par_iter()
+            .map(|i| {
+                let (xs, ys) = cells.span(i % cells.width, i / cells.width);
+                let n = (xs.len() * ys.len()) as f32;
+                let (mut acc, mut squares) = (0.0f32, 0.0f32);
+                for (y, wy) in under(ys, image.height) {
+                    for (x, wx) in under(xs.clone(), image.width) {
+                        let v = guide_luminance(image.pixel(x, y));
+                        acc += wx * wy * v;
+                        squares += wx * wy * v * v;
+                    }
+                }
+                let mean = acc / n;
+                (mean, (squares / n - mean * mean).max(0.0))
+            })
+            .collect();
+        (cells.data, cells.spread) = measured.into_iter().unzip();
+        cells
     }
 
     /// The pixels of cell (`gx`, `gy`): columns, then rows.
@@ -999,20 +1280,27 @@ impl GuideCells {
         (gx * s..((gx + 1) * s).min(w), gy * s..((gy + 1) * s).min(h))
     }
 
-    /// Cell (`gx`, `gy`)'s mean log luminance over mid grey: a row at a
-    /// time, left to right, as [`guide_plane`] always summed it.
-    fn mean(&self, gx: usize, gy: usize, pixel: &impl Fn(usize, usize) -> [f32; 3]) -> f32 {
+    /// Cell (`gx`, `gy`)'s mean log luminance over mid grey, a row at a
+    /// time, left to right, as [`guide_plane`] always summed it, and the
+    /// variance about it.
+    fn measure(
+        &self,
+        gx: usize,
+        gy: usize,
+        pixel: &impl Fn(usize, usize) -> [f32; 3],
+    ) -> (f32, f32) {
         let (xs, ys) = self.span(gx, gy);
         let n = (xs.len() * ys.len()) as f32;
-        let mut acc = 0.0f32;
+        let (mut acc, mut squares) = (0.0f32, 0.0f32);
         for y in ys {
             for x in xs.clone() {
-                let px = pixel(x, y);
-                let y = LUMA[0] * px[0] + LUMA[1] * px[1] + LUMA[2] * px[2];
-                acc += (y.max(1e-6) / MID_GREY).log2().max(GUIDE_FLOOR);
+                let v = guide_luminance(pixel(x, y));
+                acc += v;
+                squares += v * v;
             }
         }
-        acc / n
+        let mean = acc / n;
+        (mean, (squares / n - mean * mean).max(0.0))
     }
 
     /// The cells again where `changed` says a cell's pixels changed,
@@ -1027,28 +1315,68 @@ impl GuideCells {
             return;
         }
         let mut data = std::mem::take(&mut self.data);
-        data.par_chunks_mut(gw).enumerate().for_each(|(gy, out)| {
-            for (gx, o) in out.iter_mut().enumerate() {
-                let (xs, ys) = self.span(gx, gy);
-                if changed(xs, ys) {
-                    *o = self.mean(gx, gy, pixel);
+        let mut spread = std::mem::take(&mut self.spread);
+        data.par_chunks_mut(gw)
+            .zip(spread.par_chunks_mut(gw))
+            .enumerate()
+            .for_each(|(gy, (data, spread))| {
+                for (gx, (d, s)) in data.iter_mut().zip(spread).enumerate() {
+                    let (xs, ys) = self.span(gx, gy);
+                    if changed(xs, ys) {
+                        (*d, *s) = self.measure(gx, gy, pixel);
+                    }
                 }
-            }
-        });
+            });
         self.data = data;
+        self.spread = spread;
     }
 
     /// The plane: the guided filter over the cells, as [`guide_plane`]
     /// makes it.
     pub fn filtered(&self) -> Vec<f32> {
-        greycard_core::guided::filter(
+        greycard_core::guided::smooth(
             &self.data,
-            None,
             self.width,
             self.height,
             GUIDE_RADIUS,
             GUIDE_EPS,
+            GUIDE_WINDOW_FIT,
         )
+    }
+
+    /// The regularizer of [`Guide::at`]'s line about each cell:
+    /// [`GUIDE_FIT_EPS`], and more in fine structure.
+    ///
+    /// What tells twigs against a sky from a ridge under one is whether
+    /// anything near is even. Each cell's neighborhood
+    /// ([`GUIDE_STRUCTURE_RADIUS`]) has a variance, its cells' and their
+    /// pixels' together, and the harmonic mean of those farther about
+    /// ([`GUIDE_EVEN_RADIUS`]) follows the least of them: next to
+    /// nothing beside a ridge, where the sky a little way up is plain,
+    /// and the thicket's own inside a thicket.
+    pub fn hold(&self) -> Vec<f32> {
+        let mean = |v: &[f32], r| greycard_core::guided::box_mean(v, self.width, self.height, r);
+        if self.data.is_empty() {
+            return Vec::new();
+        }
+        let squares: Vec<f32> = self
+            .data
+            .iter()
+            .zip(&self.spread)
+            .map(|(m, v)| m * m + v)
+            .collect();
+        let even: Vec<f32> = mean(&squares, GUIDE_STRUCTURE_RADIUS)
+            .iter()
+            .zip(&mean(&self.data, GUIDE_STRUCTURE_RADIUS))
+            .map(|(s, m)| 1.0 / ((s - m * m).max(0.0) + GUIDE_FIT_EPS))
+            .collect();
+        mean(&even, GUIDE_EVEN_RADIUS)
+            .iter()
+            .map(|e| {
+                let v = (1.0 / e - GUIDE_FIT_EPS).max(0.0);
+                GUIDE_FIT_EPS + GUIDE_STRUCTURE * v * v / (v + GUIDE_STRUCTURE_KNEE)
+            })
+            .collect()
     }
 
     /// The frame's range as the plane made of these cells reads it
@@ -2724,10 +3052,11 @@ pub fn masks_act_on_grain(picture: f32, locals: &[Local]) -> bool {
 /// `Edit::film`'s Grain), which stands in for ours (§878); else the
 /// edit's. A mask's Grain is its own and stays.
 pub fn picture_grain(edit: &Edit, source: Source) -> Grain {
-    film_grain(edit.grain, source, edit.film.grain)
+    film_grain(edit.grain, source, edit.film.grain_held() > 0.0)
 }
 
-/// [`picture_grain`] of `grain`, the film's Grain switch `film_grain`.
+/// [`picture_grain`] of `grain`, `film_grain` whether the film lays any
+/// of its own.
 pub fn film_grain(grain: Grain, source: Source, film_grain: bool) -> Grain {
     if source.is_film() && film_grain {
         Grain {
@@ -2821,7 +3150,7 @@ pub fn finish_with<T: Copy + Default + Send>(
 }
 
 /// [`finish_with`] of an image `reach` of its pixels to a pixel of the
-/// full-size develop, as an export made smaller is: the mean a color
+/// full-size develop, as a resized export is: the mean a color
 /// window and the mixer read a hue from spans the same part of the
 /// scene as in the viewport ([`local_ab_at`]). The output sharpen is
 /// not scaled by it: its radius is in this image's own pixels.
@@ -3010,7 +3339,10 @@ fn finish_in_bands<'l, T: Copy + Default + Send, const N: usize>(
                     on.push((&local.baked, w));
                 }
             }
-            g = guide.map(|(plane, sw)| (plane.at(u * sw, v * sw), plane.range));
+            g = guide.map(|(plane, sw)| {
+                let own = guide_luminance(*px);
+                (plane.at(u * sw, v * sw, own), plane.range)
+            });
         }
         let (stops, grain) = frame(x, y);
         let share = if grain_shared {
@@ -3206,6 +3538,28 @@ pub fn not_previewed(
 mod tests {
     use super::*;
     use greycard_edit::{Curves, Tone};
+
+    /// The scene before a film is kept on the viewport's own grid: every
+    /// pixel of a small picture, and of a wide one a point in the middle
+    /// of each step, row after row.
+    #[test]
+    fn the_scene_before_a_film_is_kept_on_the_viewports_grid() {
+        let picture = |w: usize, h: usize| {
+            let mut image = WorkingImage::new(w, h);
+            for (i, px) in image.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                *px = [(i % w) as f32, (i / w) as f32, 1.0];
+            }
+            image
+        };
+        let small = BeforeFilm::of(&picture(5, 3), Source::SCENE, PrintedOn::default());
+        let (grid, across) = small.grid();
+        assert_eq!((grid.len(), across), (15, 5));
+        assert_eq!(grid[7], [2.0, 1.0, 1.0]);
+        let wide = BeforeFilm::of(&picture(2050, 10), Source::SCENE, PrintedOn::default());
+        let (grid, across) = wide.grid();
+        assert_eq!((grid.len(), across), (2 * 512, 512));
+        assert_eq!((grid[0], grid[513]), ([2.0, 2.0, 1.0], [6.0, 6.0, 1.0]));
+    }
 
     /// The output sharpen held in bands of rows is the whole frame's,
     /// to the bit, across every seam: bands of seven rows over a frame
@@ -3503,6 +3857,97 @@ mod tests {
         assert_eq!(auto::SPAN, HIGHLIGHTS_SPAN);
         assert_eq!(auto::WHITES_PIVOT, WHITES_PIVOT);
         assert_eq!(auto::WHITES_FLOOR, WHITES_RANGE.0);
+        assert_eq!(auto::PRINT_PIVOT_TOP, PRINT_PIVOT_TOP);
+    }
+
+    /// A paper's print of a grey `g` stops over mid grey, in stops over
+    /// it: its white 0.85, its black 0.004.
+    fn paper(g: f32) -> f32 {
+        let x = (1.3 * g).exp2();
+        ((0.004 + 0.846 * x / (x + 3.806)) / MID_GREY).log2()
+    }
+
+    /// A grey ramp across, in stops over mid grey from `lo` to `hi`.
+    fn stops_ramp(lo: f32, hi: f32) -> WorkingImage {
+        let (w, h) = (2000, 40);
+        let mut image = WorkingImage::new(w, h);
+        for (i, p) in image.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let t = ((i % w) as f32 + 0.5) / w as f32;
+            p.fill(MID_GREY * (lo + (hi - lo) * t).exp2());
+        }
+        image
+    }
+
+    /// Auto's Whites over a print, through the finish's own white point:
+    /// it takes the print's top toward white, and leaves it room, a tenth
+    /// of a stop to a half, for the colors a table of greys does not show.
+    #[test]
+    fn autos_whites_lands_a_prints_top_under_white() {
+        let edit = Edit::default();
+        let baseline = Source::SCENE.baseline(&edit.light);
+        for (lo, hi) in [(-5.0, 1.0), (-7.0, 0.0), (-4.0, 2.0)] {
+            let before = BeforeFilm::of(&stops_ramp(lo, hi), Source::SCENE, PrintedOn::default());
+            let print = FilmPrint::of(baseline, FilmPrint::GREYS.map(paper));
+            let set = before.auto_light(print, &edit).expect("a raw's");
+            assert!(set.whites > 0.1, "{lo} to {hi}: {set:?}");
+            let source = Source::Film(FilmPrint::of(
+                baseline + set.exposure,
+                FilmPrint::GREYS.map(paper),
+            ));
+            let at = |q: f32| lo + (hi - lo) * q;
+            let pivot = source.whites_pivot([at(0.5), at(0.99)], 1.0);
+            let white = White::of(source, &edit.light).stops;
+            let printed = MID_GREY * paper(at(0.995) + baseline + set.exposure).exp2();
+            let shown = white_point([printed; 3], set.whites, pivot, white)[1];
+            let under = -shown.log2();
+            assert!((0.1..0.5).contains(&under), "{lo} to {hi}: {under} {set:?}");
+            assert!(shown > printed * 1.05, "{lo} to {hi}: {set:?}");
+        }
+    }
+
+    /// A merge's cut. With no film, what its kept range asks past
+    /// Highlights' limit comes off the exposure. Under a film the
+    /// shoulder holds that range, so the cut is what the shadows allow
+    /// and no deeper. A merge with nothing to cut is exposed alike.
+    #[test]
+    fn a_merges_cut_is_no_deeper_under_a_film() {
+        use greycard_edit::auto;
+        let edit = Edit::default();
+        let stops = 2.5;
+        let source = Source::Scene(Baseline::DEFAULT.with_headroom(stops));
+        let baseline = source.baseline(&edit.light);
+        let both = |scene: &WorkingImage| {
+            let before = BeforeFilm::of(scene, source, PrintedOn::default());
+            let guide = guide_plane(scene);
+            let headroom = source.auto_headroom(&guide);
+            assert!(headroom.is_some());
+            let off = auto::auto_light_kept(&before.histogram, baseline, headroom);
+            let on = |exposure: f32| {
+                let print = FilmPrint::of(baseline + exposure, FilmPrint::GREYS.map(paper));
+                before.auto_light(print, &edit).expect("a raw's")
+            };
+            let first = on(0.0);
+            assert_eq!(on(first.exposure), first, "a second press");
+            (off, first)
+        };
+        // A dark subject under a sky well over white, as stored: the
+        // headroom under where the develop shows it.
+        let mut scene = stops_ramp(3.0 - stops, 5.0 - stops);
+        let w = scene.width;
+        for (i, p) in scene.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            if i % w < w * 3 / 10 {
+                p.fill(MID_GREY * (-2.0 - stops).exp2());
+            }
+        }
+        let (off, on) = both(&scene);
+        assert!(off.exposure < 0.0, "a cut: {off:?}");
+        assert!(on.exposure >= off.exposure, "{on:?} {off:?}");
+        // The cut the shadows refused is Highlights', by less than off
+        // the scene, whose lights the shoulder has brought down.
+        assert!(off.highlights < on.highlights, "{on:?} {off:?}");
+        assert!(on.highlights < 0.0, "{on:?}");
+        let (off, on) = both(&stops_ramp(-5.0 - stops, 0.5 - stops));
+        assert_eq!(on.exposure, off.exposure);
     }
 
     /// Auto's reading of a merge's pull is the finish's at contrast
@@ -4407,8 +4852,8 @@ mod tests {
             -1.5
         );
         assert!(!print.agx_railed() && !Source::Film(FilmPrint::default()).is_scene());
-        // The film's grain stands in for ours on its print while its
-        // switch is on; off, or on a scene, ours is the edit's.
+        // The film's grain stands in for ours on its print at any
+        // amount; at none, or on a scene, ours is the edit's.
         let mut grainy = Edit::default();
         grainy.grain.amount = 0.5;
         assert!(grainy.film.grain && grainy.grain.acting() > 0.0);
@@ -4421,7 +4866,12 @@ mod tests {
             0.0
         );
         assert_eq!(picture_grain(&grainy, Source::SCENE), grainy.grain);
-        grainy.film.grain = false;
+        grainy.film.set_grain(0.01);
+        assert_eq!(
+            picture_grain(&grainy, Source::Film(FilmPrint::default())).acting(),
+            0.0
+        );
+        grainy.film.set_grain(0.0);
         assert_eq!(
             picture_grain(&grainy, Source::Film(FilmPrint::default())),
             grainy.grain
@@ -5800,8 +6250,9 @@ mod tests {
             vignette_shown: false,
             grain: 0.0,
         };
-        let g = guide.map(|g| (g.at(x as f32 + 0.5, y as f32 + 0.5), g.range));
         let px = image.pixel(x, y);
+        let own = guide_luminance(px);
+        let g = guide.map(|g| (g.at(x as f32 + 0.5, y as f32 + 0.5, own), g.range));
         finish_pixel_with(
             px,
             &global,
@@ -5830,7 +6281,8 @@ mod tests {
             // And the bilinear read of it is the same everywhere,
             // corners and edges included.
             for (x, y) in [(0.5, 0.5), (149.5, 99.5), (299.5, 199.5)] {
-                assert!((g.at(x, y) - stops).abs() < 1e-4);
+                assert!((g.at(x, y, stops) - stops).abs() < 1e-4);
+                assert!((g.between(x, y) - stops).abs() < 1e-4);
             }
         }
     }
@@ -5879,6 +6331,7 @@ mod tests {
         );
         let fresh = GuideCells::of(w, h, &read(&image));
         assert!(cells.data == fresh.data);
+        assert!(cells.spread == fresh.spread);
         assert_eq!(cells.range(), guide_plane(&image).range);
         let kept = (0..cells.height)
             .flat_map(|gy| (0..cells.width).map(move |gx| (gx, gy)))
@@ -6034,8 +6487,8 @@ mod tests {
         // Linear, before the shoulder and the encoding, so a ratio is
         // a ratio: the finish's shape with and without the plane.
         let shaped = |g: Option<f32>, v: f32| shape([v; 3], &tone, g, typical())[1];
-        let gin = guide.at(602.5, 402.5);
-        let gout = guide.at(602.5, 500.5);
+        let gin = guide.at(602.5, 402.5, 2.5);
+        let gout = guide.at(602.5, 500.5, 1.0);
         let with = shaped(Some(gin), bright) / shaped(Some(gout), dark);
         let without = shaped(None, bright) / shaped(None, dark);
         let plain = bright / dark;
@@ -6079,7 +6532,7 @@ mod tests {
         let guide = guide_plane(&image);
         // Far from the edge each side reads its own level, within a
         // tenth of a stop.
-        let (lit_g, shade_g) = (guide.at(560.5, 200.5), guide.at(40.5, 200.5));
+        let (lit_g, shade_g) = (guide.at(560.5, 200.5, 2.5), guide.at(40.5, 200.5, -2.0));
         assert!((lit_g - 2.5).abs() < 0.1, "{lit_g}");
         assert!((shade_g + 2.0).abs() < 0.1, "{shade_g}");
         let tone = Tone {
@@ -6103,6 +6556,300 @@ mod tests {
         );
     }
 
+    /// A dark jagged ridge under a bright smooth sky, in stops, as the
+    /// finish takes it through `print` (itself, or a film's), and the
+    /// gain a tone takes through `read` at sky pixels close to the
+    /// ridge: the most it differs from the gain twenty pixels up, and
+    /// the most lighter it leaves the sky than the sky read alone, in
+    /// stops.
+    fn glow(
+        tone: &Tone,
+        print: impl Fn(f32) -> f32,
+        read: impl Fn(&Guide, f32, f32, f32) -> f32,
+    ) -> [f32; 2] {
+        // A cell is six pixels here, as on a 24 MP frame.
+        let (w, h) = (6144usize, 660usize);
+        let ridge = |x: usize| {
+            let x = x as f32;
+            420.0 + 60.0 * (x / 300.0).sin() + 25.0 * (x / 31.0).sin()
+                - 18.0 * (x / 9.0).sin().abs()
+        };
+        let stops = |x: usize, y: usize| {
+            if (y as f32) < ridge(x) {
+                0.4 + 0.4 * y as f32 / h as f32
+            } else {
+                -4.5
+            }
+        };
+        let picture = |of: &dyn Fn(f32) -> f32| {
+            let data = (0..w * h)
+                .flat_map(|i| [MID_GREY * 2f32.powf(of(stops(i % w, i / w))); 3])
+                .collect();
+            WorkingImage::from_data(w, h, data).expect("the ridge")
+        };
+        let guide = guide_plane(&picture(&|s| s)).over(&picture(&print));
+        let span = highlights_span(guide.range, 0.0, 1.0);
+        let gain = |g: f32| shape([MID_GREY; 3], tone, Some(g), span)[1].log2();
+        let (mut band, mut lighter) = (0.0f32, f32::MIN);
+        for x in (400..w - 400).step_by(37) {
+            let at = |up: usize| {
+                let y = ridge(x) as usize - up;
+                let scene = stops(x, y);
+                let g = read(&guide, x as f32 + 0.5, y as f32 + 0.5, print(scene));
+                (gain(g), gain(scene))
+            };
+            let above = at(20).0;
+            for up in [2, 3, 4, 6, 9] {
+                let (near, alone) = at(up);
+                band = band.max((near - above).abs());
+                lighter = lighter.max(near - alone);
+            }
+        }
+        [band, lighter]
+    }
+
+    /// The plane under a reduced print has the cells of that print laid
+    /// up on the picture's own pixels: the whole picture's grid, where a
+    /// block straddles two cells or the picture's edge cuts it too.
+    #[test]
+    fn a_reduced_print_s_cells_are_those_of_it_laid_up() {
+        // Cells of three and of one pixel, by factors that split them.
+        for (w, h) in [(2600usize, 47usize), (61, 83)] {
+            let data = (0..w * h)
+                .flat_map(|i| {
+                    let v = 0.02 + 0.9 * ((i * 7919) % 1013) as f32 / 1013.0;
+                    [v, 0.8 * v, 0.5 * v + 0.1]
+                })
+                .collect();
+            let image = WorkingImage::from_data(w, h, data).expect("a picture");
+            let guide = guide_plane(&image);
+            for k in [1usize, 2, 3, 5] {
+                let small = crate::reduce::reduce_to_cover(&image, k);
+                let up = (0..w * h)
+                    .flat_map(|i| small.pixel(i % w / k, i / w / k))
+                    .collect();
+                let up = WorkingImage::from_data(w, h, up).expect("laid up");
+                let (got, want) = (guide.over_reduced(&small, k, (w, h)), guide.over(&up));
+                assert_eq!((got.width, got.height), (want.width, want.height));
+                assert_eq!((got.scale, &got.data), (want.scale, &want.data));
+                for (got, want) in [(&got.cells, &want.cells), (&got.hold, &want.hold)] {
+                    assert_eq!(got.len(), want.len());
+                    let off = got.iter().zip(want).map(|(a, b)| (a - b).abs());
+                    let worst = off.fold(0.0, f32::max);
+                    assert!(worst < 1e-3, "{w}x{h} by {k}: {worst}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_sky_along_a_dark_ridge_takes_the_skys_gain() {
+        // On a tester's frame Highlights down left a band of lighter sky
+        // along a ridge, a cell or two wide.
+        for tone in [
+            Tone {
+                highlights: -2.0,
+                ..Tone::default()
+            },
+            Tone {
+                highlights: -1.0,
+                shadows: 1.4,
+                ..Tone::default()
+            },
+        ] {
+            let [band, lighter] = glow(&tone, |s| s, |g, x, y, own| g.at(x, y, own));
+            assert!(band < 0.2, "{tone:?}: a band of {band} stops");
+            assert!(lighter < 0.05, "{tone:?}: the sky glows by {lighter} stops");
+            // And over a film's print, whose blacks lift and whose
+            // lights roll off, by the print's own cells.
+            let film = |s: f32| 3.5 * (1.2 * s / 3.5).tanh();
+            let [band, lighter] = glow(&tone, film, |g, x, y, own| g.at(x, y, own));
+            assert!(band < 0.25, "{tone:?}: a band of {band} stops on a print");
+            assert!(
+                lighter < 0.05,
+                "{tone:?}: the print glows by {lighter} stops"
+            );
+            // Between the cells alone it does: the picture asks for it.
+            let [band, lighter] = glow(&tone, |s| s, |g, x, y, _| g.between(x, y));
+            assert!(band > 0.4 && lighter > 0.2, "{tone:?}: {band}, {lighter}");
+        }
+    }
+
+    #[test]
+    fn twigs_against_a_sky_keep_their_contrast() {
+        // Twigs two pixels wide over a third and a half of a bright sky,
+        // finer than a cell: Highlights down and Shadows up should move
+        // the thicket, not bring twig and gap together.
+        let tone = Tone {
+            highlights: -1.0,
+            shadows: 1.4,
+            ..Tone::default()
+        };
+        for cover in [0.3, 0.5] {
+            let (w, h) = (6144usize, 600usize);
+            let mut twig = vec![false; w * h];
+            let mut state = 0x9e37_79b9_7f4a_7c15u64;
+            let mut random = || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 40) as f32 / (1u64 << 24) as f32
+            };
+            let mut n = 0;
+            // The right half, as thick at its edge as inside; the left
+            // is sky.
+            let from = w as f32 * 0.5 - 120.0;
+            while (n as f32) < cover * (w / 2 * h) as f32 {
+                let turn = std::f32::consts::TAU * random();
+                let (mut x, mut y) = (from + (w as f32 - from) * random(), h as f32 * random());
+                for _ in 0..120 {
+                    (x, y) = (x + turn.cos(), y + turn.sin());
+                    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let (x, y) = (x as isize + dx, y as isize + dy);
+                        let inside = (w as isize / 2..w as isize).contains(&x)
+                            && (0..h as isize).contains(&y);
+                        if inside {
+                            let t = &mut twig[y as usize * w + x as usize];
+                            n += usize::from(!*t);
+                            *t = true;
+                        }
+                    }
+                }
+            }
+            let level = |t: bool| if t { -4.0f32 } else { 0.8 };
+            let data = twig
+                .iter()
+                .flat_map(|t| [MID_GREY * 2f32.powf(level(*t)); 3])
+                .collect();
+            let image = WorkingImage::from_data(w, h, data).expect("the thicket");
+            let guide = guide_plane(&image);
+            // A raw's own exposure, which sets where on the ramps it falls.
+            let up = BASELINE_EXPOSURE;
+            let span = highlights_span(guide.range, up, 1.0);
+            // The stops twig and gap come closer by, `across` columns in
+            // from the thicket's edge.
+            let closer = |across: std::ops::Range<usize>, read: &dyn Fn(f32, f32, f32) -> f32| {
+                let mut sums = [(0.0f32, 0.0f32); 2];
+                for y in (120..h - 120).step_by(3) {
+                    for x in across.clone().map(|x| x + w / 2) {
+                        let t = twig[y * w + x];
+                        let g = read(x as f32 + 0.5, y as f32 + 0.5, level(t));
+                        let s = &mut sums[usize::from(t)];
+                        s.0 += shape([MID_GREY; 3], &tone, Some(g + up), span)[1].log2();
+                        s.1 += 1.0;
+                    }
+                }
+                sums[1].0 / sums[1].1 - sums[0].0 / sums[0].1
+            };
+            // Read between the cells, as it was, which never knows a twig from its
+            // gap, it is 0.17 and 0.19. A line held nowhere brings them
+            // 0.84 and 1.0 closer; the bound is a third of that, and a
+            // sixteenth of the contrast.
+            let placed = closer(400..w / 2 - 200, &|x, y, own| guide.at(x, y, own));
+            assert!(placed < 0.3, "{cover}: {placed} stops closer");
+            let free = Guide {
+                hold: vec![GUIDE_FIT_EPS; guide.hold.len()],
+                ..guide.clone()
+            };
+            let free = closer(400..w / 2 - 200, &|x, y, own| free.at(x, y, own));
+            assert!(free > 0.7, "{cover}: the picture asks for it, {free}");
+            // The outer two cells, 12 pixels, are taken for a ridge's: the
+            // sky beside them is even. They come 0.37 and 0.24 closer at a
+            // third covered, 0.94 and 0.43 at a half, and no farther in.
+            let outer = [0..6, 6..12, 12..18]
+                .map(|across| closer(across, &|x, y, own| guide.at(x, y, own)));
+            let most = if cover < 0.4 {
+                [0.45, 0.3, 0.2]
+            } else {
+                [1.0, 0.5, 0.3]
+            };
+            assert!(
+                outer.iter().zip(most).all(|(o, m)| *o < m),
+                "{cover}: the outer twigs come {outer:?} closer, over {most:?}"
+            );
+        }
+    }
+
+    /// A merge's sky, three stops over display white, takes one gain
+    /// down to the ridge too, brought under the display curve's
+    /// shoulder, which would hide a band.
+    #[test]
+    fn a_merges_sky_takes_one_gain_down_to_the_ridge() {
+        let (w, h, headroom) = (4096usize, 260usize, 3.0f32);
+        let ridge = |x: usize| 160.0 + 12.0 * (x as f32 / 31.0).sin();
+        // A frame's light, its levels the headroom down.
+        let level = |sky: bool| if sky { 5.0 } else { -2.0 } - headroom;
+        let data = (0..w * h)
+            .flat_map(|i| [MID_GREY * 2f32.powf(level(((i / w) as f32) < ridge(i % w))); 3])
+            .collect();
+        let image = WorkingImage::from_data(w, h, data).expect("the ridge");
+        let guide = guide_plane(&image);
+        let mut edit = Edit::default();
+        edit.light.exposure = -3.5;
+        edit.light.tone.highlights = -2.0;
+        edit.light.tone.shadows = 1.0;
+        let source = Source::Scene(Baseline::DEFAULT.with_headroom(headroom));
+        let global = Baked::global(&edit, source);
+        let linear = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let sky = [MID_GREY * 2f32.powf(level(true)); 3];
+        let shown = |g: f32| {
+            let g = Some((g, guide.range));
+            finish_pixel_with(sky, &global, &[], 0.0, None, None, g, None, None, &linear)[1]
+        };
+        let band = |read: &dyn Fn(f32, f32) -> f32| {
+            let mut worst = 0.0f32;
+            for x in (200..w - 200).step_by(17) {
+                let y = ridge(x) as usize;
+                let at = |up: usize| shown(read(x as f32 + 0.5, (y - up) as f32 + 0.5));
+                for up in [1, 2, 3, 5, 8] {
+                    worst = worst.max((at(up) / at(60)).log2().abs());
+                }
+            }
+            worst
+        };
+        let own = guide_luminance(sky);
+        let (placed, between) = (
+            band(&|x, y| guide.at(x, y, own)),
+            band(&|x, y| guide.between(x, y)),
+        );
+        assert!(placed < 0.04, "a band of {placed} stops");
+        assert!(between > 0.1, "between the cells alone: {between}");
+    }
+
+    #[test]
+    fn a_soft_edge_never_turns_back_under_the_shifts() {
+        // The line's slope is held under one, so across an edge out of
+        // focus the picture still rises, to a twentieth of a stop: a
+        // guide that picked a side of it would draw a line down its
+        // middle.
+        let (w, h) = (3072usize, 240usize);
+        for blur in [2.0f32, 8.0, 30.0] {
+            let stops = |x: usize| {
+                let t = 1.0 / (1.0 + (-(x as f32 - 1537.3) / blur).exp());
+                (2f32.powf(-4.4) * (1.0 - t) + 2f32.powf(0.6) * t).log2()
+            };
+            let data: Vec<f32> = (0..w * h)
+                .flat_map(|i| [MID_GREY * 2f32.powf(stops(i % w)); 3])
+                .collect();
+            let image = WorkingImage::from_data(w, h, data).expect("the edge");
+            let guide = guide_plane(&image);
+            let tone = Tone {
+                highlights: -1.0,
+                shadows: 1.4,
+                ..Tone::default()
+            };
+            let mut last = f32::MIN;
+            for x in 1200..1900 {
+                let own = stops(x);
+                let g = guide.at(x as f32 + 0.5, 120.5, own);
+                let v = MID_GREY * 2f32.powf(own);
+                let out = shape([v; 3], &tone, Some(g), typical())[1].log2();
+                assert!(out > last - 0.05, "blur {blur} at {x}: {out} after {last}");
+                last = last.max(out);
+            }
+        }
+    }
+
     #[test]
     fn the_guide_plane_is_one_answer_wherever_it_is_made() {
         // The worker makes it with the base and the export reads that
@@ -6121,12 +6868,12 @@ mod tests {
         let a = guide_plane(&image);
         let b = guide_plane(&image);
         assert_eq!(a, b);
-        // Its texels sit where `Guide::at` says: the center of texel
+        // Its texels sit where `Guide::between` says: the center of texel
         // (i, j) is source `scale * (i + 0.5)`, and the bilinear read
         // there is the texel itself.
         let s = a.scale as f32;
         for (i, j) in [(0usize, 0usize), (3, 5), (a.width - 1, a.height - 1)] {
-            let read = a.at(s * (i as f32 + 0.5), s * (j as f32 + 0.5));
+            let read = a.between(s * (i as f32 + 0.5), s * (j as f32 + 0.5));
             assert!(
                 (read - a.data[j * a.width + i]).abs() < 1e-6,
                 "texel {i},{j}: {read}"
@@ -7586,6 +8333,29 @@ mod tests {
         // Every shape off is an empty mask, which the callers turn
         // the local off for rather than blend a mask of zeroes.
         assert!(brushed.is_empty());
+    }
+
+    /// A sidecar whose brush runs to a point far off the picture is
+    /// rastered as an export has it, in bounded work, and paints the
+    /// line as far as the picture goes. On a thread, so that one that
+    /// never ends fails the test rather than hanging the suite.
+    #[test]
+    fn a_sidecar_with_a_far_brush_point_is_rastered_in_time() {
+        let json = r#"{"current":{"version":10,"adjustments":[{"id":1,"mask":{"components":[
+            {"shape":{"kind":"brush","strokes":[{"points":[[0.0,0.3],[1e9,0.3]],
+            "radius":0.05,"feather":0.5,"flow":1.0}]}}]}}]}}"#;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let edit = greycard_edit::Sidecar::from_json(json, &greycard_edit::Edit::default())
+                .unwrap()
+                .current()
+                .clone();
+            let a = &edit.adjustments[0];
+            let local = Local::of(a, 0.667, rasterize(&a.mask, 0.667, |_| None), None);
+            tx.send([local.weight(0.9, 0.3), local.weight(0.9, 0.5)])
+        });
+        let weights = rx.recv_timeout(std::time::Duration::from_secs(60));
+        assert_eq!(weights, Ok([1.0, 0.0]));
     }
 
     /// A working-space color from Oklab lightness, hue and chroma.

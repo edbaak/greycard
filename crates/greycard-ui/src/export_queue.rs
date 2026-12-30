@@ -109,11 +109,15 @@ pub fn path_beside(settings: &Path) -> PathBuf {
     settings.with_file_name(FILE)
 }
 
+/// The largest queue read: an entry holds a frame's whole edit, which is
+/// some kilobytes, or a few MB with many painted masks.
+const MOST_FILE: u64 = 512 << 20;
+
 /// The queue in `path`. No file is an empty queue. One that will not
 /// read is moved aside, with a warning, so the next write does not
 /// lose it, and the queue starts empty.
 pub fn load(path: &Path) -> Vec<Entry> {
-    let bytes = match std::fs::read(path) {
+    let bytes = match greycard_core::fs::read_regular(path, MOST_FILE) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
         // Unreadable now is not empty: set aside, so the next write
@@ -219,12 +223,14 @@ pub fn name(entry: &Entry) -> String {
 }
 
 /// Where a set goes, as a listed row says it: the folder with home as
-/// `~`, or the subfolder it goes into beside each file.
+/// `~`, the subfolder inside it when it has one, or beside each file,
+/// by the subfolder it goes into there.
 pub fn place_shown(entry: &Entry) -> String {
     match (&entry.folder, entry.sheet.subfolder().ok().flatten()) {
-        (Some(folder), _) => crate::files::path_shown(folder),
+        (Some(folder), Some(sub)) => crate::files::path_shown(&folder.join(sub)),
+        (Some(folder), None) => crate::files::path_shown(folder),
         (None, Some(sub)) => sub.display().to_string(),
-        (None, None) => String::new(),
+        (None, None) => tr!("Beside each original"),
     }
 }
 
@@ -370,6 +376,24 @@ mod tests {
         assert!(load(&file).is_empty());
         assert!(!file.exists());
         assert!(dir.join("export-queue.json.unread").exists());
+        greycard_render::testing::remove_dir_retry(&dir);
+    }
+
+    /// A pipe in the queue's place is refused at once: an empty queue, and
+    /// the pipe moved aside as any file that will not read is.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_the_queues_place_is_set_aside() {
+        let dir = scratch("pipe");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, path) = (dir.join(FILE), dir.join(FILE));
+        let queue = greycard_core::testing::read_of_a_pipe(&file, move || load(&path));
+        assert!(queue.is_empty());
+        assert!(
+            dir.join("export-queue.json.unread")
+                .symlink_metadata()
+                .is_ok()
+        );
         greycard_render::testing::remove_dir_retry(&dir);
     }
 }

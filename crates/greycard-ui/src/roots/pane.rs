@@ -11,25 +11,11 @@ use slint::ComponentHandle;
 
 #[cfg(test)]
 use super::tests;
-use super::{ROOT_WAIT, View, open_view, refresh_view, restart_poll, watch, watch_then_walk};
+use super::{
+    ROOT_WAIT, View, open_view, recount, refresh_view, restart_poll, watch, watch_then_walk,
+};
 use crate::worker::Worker;
 use crate::{App, RootChip, Shared, State, tr};
-
-/// Each root's count, as the index holds it now.
-pub(crate) fn recount(st: &mut State) {
-    let Some(lib) = &st.views.index_reader else {
-        return;
-    };
-    let counts: Vec<usize> = st
-        .views
-        .library
-        .roots
-        .list()
-        .iter()
-        .map(|r| lib.count_under_canonical(r).unwrap_or(0))
-        .collect();
-    st.views.library.counts = counts;
-}
 
 /// The roots in the grid's left pane, and what depends on them: the
 /// open folder's name and the tree.
@@ -405,7 +391,7 @@ fn add_checked(
     if st.views.index.is_some() {
         crate::jobs::index_root_begun(&mut st, app, &new);
     }
-    recount(&mut st);
+    recount(&mut st, app);
     show(&st, app);
     let refresh = matches!(st.views.view, View::Roots(None));
     drop(st);
@@ -462,7 +448,7 @@ pub(crate) fn taken_from_file(
     }
     tracing::info!("library: {} roots added by the import", added.len());
     watch_then_walk(&mut st, app, added);
-    recount(&mut st);
+    recount(&mut st, app);
     show(&st, app);
     let refresh = matches!(st.views.view, View::Roots(None));
     drop(st);
@@ -528,9 +514,12 @@ fn remove_listed(state: &Rc<Shared>, app: &App, worker: &Rc<Worker>, dir: &Path)
     // without the root, which asks the disk nothing.
     // A network mount below the root goes with it.
     st.views.library.remote.retain(|(r, _)| !r.starts_with(dir));
+    // Added again, it is a new root, not one back.
+    st.views.library.offline.remove(dir);
     restart_poll(&mut st);
+    super::look_while_offline(&mut st);
     watch(&mut st, app);
-    recount(&mut st);
+    recount(&mut st, app);
     let view = st.views.view.clone();
     let refresh = match &view {
         View::Roots(Some(r)) | View::Branch { root: r, .. } if r == dir => {

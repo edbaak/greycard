@@ -76,7 +76,7 @@ pub(crate) use greycard_library::held::{FromRow, Held, from_row, versions_of_row
 pub(crate) fn from_disk(
     path: &std::path::Path,
     sidecars: Option<greycard_edit::Placement>,
-    fresh: greycard_edit_io::on_disk::Fresh,
+    fresh: &greycard_edit_io::on_disk::Fresh,
 ) -> Held {
     from_disk_knowing(path, sidecars, fresh, Ask::NOTHING)
 }
@@ -106,7 +106,7 @@ pub(crate) fn lift_standing_in(st: &mut State, file: usize) {
 pub(crate) fn from_disk_knowing(
     path: &std::path::Path,
     sidecars: Option<greycard_edit::Placement>,
-    fresh: greycard_edit_io::on_disk::Fresh,
+    fresh: &greycard_edit_io::on_disk::Fresh,
     ask: Ask,
 ) -> Held {
     let mut held = greycard_library::held::from_disk_knowing(
@@ -116,6 +116,9 @@ pub(crate) fn from_disk_knowing(
         crate::panel::browser::header_shape,
         ask.knows,
     );
+    if ask.xmp {
+        greycard_edit_io::xmp::remember(path, &mut held.sidecar);
+    }
     look_again(
         std::slice::from_ref(&path.to_path_buf()),
         std::slice::from_mut(&mut held),
@@ -134,6 +137,9 @@ pub(crate) struct Ask {
     /// on record ([`on_record`]): a `.gcd` not found is looked at again
     /// ([`look_again`]).
     pub(crate) looks: bool,
+    /// The frame's saves write its XMP: what it says is kept with its
+    /// mark ([`greycard_edit_io::xmp::remember`]).
+    pub(crate) xmp: bool,
 }
 
 impl Ask {
@@ -141,13 +147,15 @@ impl Ask {
     pub(crate) const NOTHING: Ask = Ask {
         knows: Knows::NOTHING,
         looks: false,
+        xmp: false,
     };
 
-    /// What `row` asks.
-    pub(crate) fn of(row: &FromRow) -> Ask {
+    /// What `row` asks, with `xmp` as the window writes XMPs or not.
+    pub(crate) fn of(row: &FromRow, xmp: bool) -> Ask {
         Ask {
             knows: row.knows(),
             looks: on_record(row),
+            xmp,
         }
     }
 }
@@ -320,7 +328,7 @@ pub(crate) fn held_start(st: &State, file: usize, sidecar: &mut Sidecar) {
         _ => Lift::Read,
     };
     greycard_edit_io::on_disk::lift_unrecorded(path, sidecar, lift);
-    greycard_edit_io::on_disk::follow_fresh(path, sidecar, st.window.fresh());
+    greycard_edit_io::on_disk::follow_fresh(path, sidecar, &st.window.fresh());
 }
 
 use crate::panel::browser::file_name;
@@ -368,6 +376,44 @@ pub(crate) fn seed_landed(st: &mut State, c: usize, blend: f32) -> bool {
     }
 }
 
+/// A list's files as the window keeps them, one of each a file, taken
+/// apart off its thread: a list of hundreds of thousands is a gigabyte
+/// of sidecars, and moving it there held the window for as long as
+/// reading a folder does.
+#[derive(Default)]
+pub(crate) struct HeldList {
+    pub(crate) sidecars: crate::sidecar_list::Sidecars,
+    pub(crate) from_row: Vec<FromRow>,
+    pub(crate) ids: Vec<Option<i64>>,
+    /// The files' names for their tiles; those not here are made when the
+    /// list is shown.
+    pub(crate) titles: Vec<crate::panel::browser::Title>,
+    /// What a raw with no edit started with as these were held, when it
+    /// is known ([`follow_read`]).
+    pub(crate) under: Option<greycard_edit_io::on_disk::Fresh>,
+}
+
+impl From<Vec<Held>> for HeldList {
+    fn from(held: Vec<Held>) -> Self {
+        let mut from_row = Vec::with_capacity(held.len());
+        let mut ids = Vec::with_capacity(held.len());
+        let sidecars = held
+            .into_iter()
+            .map(|h| {
+                from_row.push(h.from_row);
+                ids.push(h.id);
+                h.sidecar
+            })
+            .collect();
+        HeldList {
+            sidecars,
+            from_row,
+            ids,
+            ..HeldList::default()
+        }
+    }
+}
+
 /// Each of `files` held: from its row where the index has one, else
 /// read from disk on the rayon pool. `read`, when given, is bumped for
 /// each sidecar read from disk, for the window's bar. The order is the
@@ -382,9 +428,10 @@ pub(crate) fn bring(
     files: &[PathBuf],
     rows: &[Option<RowMeta>],
     sidecars: Option<greycard_edit::Placement>,
-    fresh: greycard_edit_io::on_disk::Fresh,
+    fresh: &greycard_edit_io::on_disk::Fresh,
     read: Option<&AtomicUsize>,
     shape: greycard_edit_io::on_disk::FrameShape,
+    xmp: bool,
 ) -> Vec<Held> {
     use rayon::prelude::*;
     debug_assert_eq!(files.len(), rows.len());
@@ -409,6 +456,9 @@ pub(crate) fn bring(
                     shape,
                     Knows::NOTHING,
                 );
+                if xmp {
+                    greycard_edit_io::xmp::remember(path, &mut held.sidecar);
+                }
                 hold_unreadable(&mut held, path);
                 if let Some(read) = read {
                     read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -427,7 +477,7 @@ pub(crate) fn bring_knowing(
     paths: &[PathBuf],
     knows: &[Ask],
     sidecars: Option<greycard_edit::Placement>,
-    fresh: greycard_edit_io::on_disk::Fresh,
+    fresh: &greycard_edit_io::on_disk::Fresh,
     read: Option<&AtomicUsize>,
     shape: greycard_edit_io::on_disk::FrameShape,
 ) -> Vec<Held> {
@@ -444,6 +494,9 @@ pub(crate) fn bring_knowing(
                 shape,
                 ask.knows.clone(),
             );
+            if ask.xmp {
+                greycard_edit_io::xmp::remember(path, &mut held.sidecar);
+            }
             hold_unreadable(&mut held, path);
             if let Some(read) = read {
                 read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -470,7 +523,7 @@ pub(crate) fn knows_of(st: &State, paths: &[PathBuf]) -> Vec<Ask> {
         .map(|p| {
             at.get(p.as_path())
                 .and_then(|&f| st.from_row.get(f))
-                .map_or(Ask::NOTHING, Ask::of)
+                .map_or(Ask::NOTHING, |r| Ask::of(r, st.window.xmp_sidecars))
         })
         .collect()
 }
@@ -1137,11 +1190,13 @@ pub(crate) fn request_in(
 
 /// What a request reads of a frame's file off the window's thread
 /// before its action runs: its mosaic, or how it stands
-/// (`decode::stance_path`: its orientation and its size).
+/// (`decode::stance_path`: its orientation and its size); or the camera
+/// profile directory's first listing ([`after_profiles`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Wanted {
     Mosaic(PathBuf),
     Stance(PathBuf),
+    Profiles(PathBuf),
 }
 
 /// What a [`Wanted`] read found.
@@ -1150,6 +1205,8 @@ pub(crate) enum Found {
     Mosaic(PathBuf, crate::panel::browser::OpenMosaic),
     /// None where the file would not say, said in the log.
     Stance(PathBuf, Option<greycard_core::decode::Stance>),
+    /// The listing is held where `assets::profiles_for_sync` finds it.
+    Profiles,
 }
 
 /// `action` on `frames` once `paths` are read, for a request whose
@@ -1189,6 +1246,18 @@ pub(crate) fn after_mosaics(
         action(state, app, worker, at);
         return;
     }
+    let files = {
+        let mut files: Vec<&Path> = paths
+            .iter()
+            .flat_map(|w| match w {
+                Wanted::Mosaic(p) | Wanted::Stance(p) => vec![p.as_path()],
+                Wanted::Profiles(_) => frames.iter().map(|k| k.path.as_path()).collect(),
+            })
+            .collect();
+        files.sort();
+        files.dedup();
+        files.len()
+    };
     let mut st = state.borrow_mut();
     st.views.loads.next += 1;
     let id = st.views.loads.next;
@@ -1202,17 +1271,6 @@ pub(crate) fn after_mosaics(
         landed: false,
         at: greycard_edit::Order::act(),
     });
-    let files = {
-        let mut files: Vec<&Path> = paths
-            .iter()
-            .map(|w| match w {
-                Wanted::Mosaic(p) | Wanted::Stance(p) => p.as_path(),
-            })
-            .collect();
-        files.sort();
-        files.dedup();
-        files.len()
-    };
     let line = tr!("reading {n} frame..." | "reading {n} frames..." % files);
     app.set_status(line.as_str().into());
     st.views.reading_line = Some(line);
@@ -1223,6 +1281,19 @@ pub(crate) fn after_mosaics(
     #[cfg(not(test))]
     {
         let app_weak = app.as_weak();
+        if paths.iter().any(|w| matches!(w, Wanted::Profiles(_))) {
+            let app_weak = app_weak.clone();
+            slint::Timer::single_shot(FRAMES_GIVE_UP, move || {
+                let (Some(app), Some(state), Some(worker)) = (
+                    app_weak.upgrade(),
+                    crate::STATE.with(|s| s.borrow().clone()),
+                    crate::WORKER.with(|w| w.borrow().clone()),
+                ) else {
+                    return;
+                };
+                give_up_on(&state, &app, &worker, id);
+            });
+        }
         let kept = paths.clone();
         let spawned = std::thread::Builder::new()
             .name("greycard mosaics read".into())
@@ -1264,6 +1335,96 @@ pub(crate) fn after_mosaics(
     }
 }
 
+/// `action` on `frames` once the camera profile directory has a listing,
+/// for a sync, a paste, or a preset that carries a `named` profile: which
+/// frames it fits, and whether it has a tone curve, is the listing's to
+/// say. Run now when there is one, as from the first moments of a
+/// session on; else the whole of it waits, as for a mosaic
+/// ([`after_mosaics`]), so it is one step or none. A directory that does
+/// not answer is given up on ([`give_up_on`]).
+// As `after_mosaics`, whose arguments these are.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn after_profiles(
+    state: &Rc<Shared>,
+    app: &App,
+    worker: &Rc<Worker>,
+    named: bool,
+    frames: Vec<Key>,
+    scope: Scope,
+    what: Request,
+    action: Action,
+) {
+    let wanted = named
+        .then(crate::panel::assets::profiles_unlisted)
+        .flatten()
+        .map(Wanted::Profiles);
+    after_mosaics(
+        state,
+        app,
+        worker,
+        wanted.into_iter().collect(),
+        frames,
+        scope,
+        what,
+        action,
+    );
+}
+
+/// Request `id` still waits on a read that does not end: dropped whole
+/// and said, and the requests behind it run.
+pub(crate) fn give_up_on(state: &Rc<Shared>, app: &App, worker: &Rc<Worker>, id: u64) {
+    {
+        let mut st = state.borrow_mut();
+        let queue = &mut st.views.loads.queue;
+        let Some(at) = queue.iter().position(|p| p.id == id && !p.landed) else {
+            return;
+        };
+        let dropped = queue.remove(at);
+        say_unlaid(app, dropped.iter(), "the read it waits on does not end");
+        if !st.views.loads.reading() {
+            bar_done(&mut st, app);
+        }
+    }
+    run_ready(state, app, worker);
+}
+
+/// The syncs, pastes, and presets among `dropped`, which lay nothing now:
+/// each logged, and the last said.
+fn say_unlaid<'a>(app: &App, dropped: impl Iterator<Item = &'a Pending>, why: &str) {
+    for (p, onto) in dropped.filter_map(|p| Some((p, lays_onto(p)?))) {
+        tracing::warn!("the {} onto {onto} frame(s) dropped: {why}", p.what.log());
+        app.set_status(p.what.not_applied(onto).into());
+    }
+}
+
+/// How many frames `p` lays an edit's sections onto: `None` for another
+/// kind of request.
+fn lays_onto(p: &Pending) -> Option<usize> {
+    match p.what {
+        Request::Preset | Request::Paste => Some(p.frames.len()),
+        // The first is the one synced from.
+        Request::Sync => Some(p.frames.len().saturating_sub(1)),
+        _ => None,
+    }
+}
+
+/// The window closes with syncs, pastes, or presets still waiting on
+/// their reads: none of them laid anything, and the log says so.
+pub(crate) fn log_unlaid(st: &State) {
+    for (p, onto) in st
+        .views
+        .loads
+        .queue
+        .iter()
+        .filter_map(|p| Some((p, lays_onto(p)?)))
+    {
+        tracing::warn!(
+            "the {} onto {onto} frame(s) was still waiting as the window closed: not laid",
+            p.what.log()
+        );
+    }
+}
+
 /// [`read_mosaics`] on the window's thread, which must never wait at
 /// the gate on the buffers a file's length.
 fn read_mosaics_here(paths: Vec<Wanted>) -> Vec<Found> {
@@ -1299,6 +1460,10 @@ fn read_mosaics(paths: Vec<Wanted>) -> Vec<Found> {
                     .ok();
                 Found::Stance(path, s)
             }
+            Wanted::Profiles(dir) => {
+                greycard_edit_io::profiles::refresh_in(&dir, false, &[]);
+                Found::Profiles
+            }
         })
         .collect()
 }
@@ -1311,7 +1476,7 @@ fn learn(st: &mut State, app: &App, read: Vec<Found>) {
             Found::Stance(path, Some(s)) => {
                 st.develop.stances.insert(path, s);
             }
-            Found::Stance(_, None) => {}
+            Found::Stance(_, None) | Found::Profiles => {}
         }
     }
 }
@@ -1427,7 +1592,7 @@ fn read(st: &mut State, app: &App, id: u64, to_read: Vec<PathBuf>) {
                     &to_read,
                     &lifts,
                     write,
-                    fresh,
+                    &fresh,
                     progress.as_deref().map(|p| &p.read),
                     greycard_edit_io::on_disk::frame_shape,
                 );
@@ -1458,7 +1623,7 @@ fn read(st: &mut State, app: &App, id: u64, to_read: Vec<PathBuf>) {
                 &paths,
                 &lifts,
                 write,
-                fresh,
+                &st.window.fresh(),
                 None,
                 crate::panel::browser::header_shape,
             );
@@ -1511,7 +1676,7 @@ pub(crate) fn land_pending(state: &Rc<Shared>, app: &App, worker: &Rc<Worker>) -
                 &to_read,
                 &lifts,
                 write,
-                fresh,
+                &fresh,
                 None,
                 greycard_edit_io::on_disk::frame_shape,
             );
@@ -1658,6 +1823,7 @@ pub(crate) fn list_replaced(st: &mut State, app: &App) {
             st.views.loads.queue.len()
         );
     }
+    say_unlaid(app, st.views.loads.queue.iter(), "the list was replaced");
     st.views.loads.queue.clear();
     pick_over(st, app);
     bar_done(st, app);
@@ -1733,12 +1899,17 @@ pub(crate) fn bar_tick(state: &Rc<Shared>, app: &App, worker: &Rc<Worker>, now: 
             // among them is let go, the frame left as an offline one is
             // shown, its stand-in on the panel.
             let dropped: Vec<Pending> = st.views.loads.queue.drain(..).collect();
-            if dropped.iter().any(|p| p.pick) {
+            if let Some(pick) = dropped.iter().rfind(|p| p.pick) {
+                // A pick left for another frame is dropped without a toast.
+                let current = st.views.pick_pending.is_some();
                 pick_over(&mut st, app);
                 app.set_busy(false);
+                if current {
+                    given_up_pick(&mut st, app, pick);
+                }
             }
             let said = tr!(
-                "{} dropped: the sidecars did not come in",
+                "gave up on {}: the sidecars took too long to read",
                 describe(&dropped)
             );
             let kinds: Vec<String> = dropped.iter().map(|p| p.what.log()).collect();
@@ -1778,6 +1949,18 @@ pub(crate) fn bar_tick(state: &Rc<Shared>, app: &App, worker: &Rc<Worker>, now: 
     if gave_up {
         run_ready(state, app, worker);
     }
+}
+
+/// Push an error toast naming the frame when its sidecar read times out,
+/// since the next status message can overwrite the status line. The camera
+/// JPEG stays up and editing stays blocked until the sidecar is read.
+fn given_up_pick(st: &mut State, app: &App, pick: &Pending) {
+    let Some(c) = pick.frames.first().and_then(|f| st.find_cell(f)) else {
+        return;
+    };
+    let name = file_name(st.path_of(c));
+    let word = tr!("{name}: could not read its sidecar", name = name);
+    st.window.toasts.push(app, crate::toast::Kind::Error, word);
 }
 
 /// No frames' read is out: the bar's timer stopped, and the bar gone
@@ -1826,11 +2009,11 @@ pub(crate) fn load_file(st: &mut State, app: &App, file: usize) -> bool {
         app.set_status(why.into());
         return false;
     }
-    let ask = Ask::of(&st.from_row[file]);
+    let ask = Ask::of(&st.from_row[file], st.window.xmp_sidecars);
     let held = from_disk_knowing(
         &st.files[file],
         st.window.sidecars(),
-        st.window.fresh(),
+        &st.window.fresh(),
         ask,
     );
     take(st, app, file, held)
@@ -1841,8 +2024,8 @@ pub(crate) fn load_file(st: &mut State, app: &App, file: usize) -> bool {
 #[cfg(test)]
 pub(crate) fn reread_file(st: &mut State, app: &App, file: usize) -> bool {
     let path = st.files[file].clone();
-    let ask = Ask::of(&st.from_row[file]);
-    let held = from_disk_knowing(&path, st.window.sidecars(), st.window.fresh(), ask);
+    let ask = Ask::of(&st.from_row[file], st.window.xmp_sidecars);
+    let held = from_disk_knowing(&path, st.window.sidecars(), &st.window.fresh(), ask);
     retake_file(st, app, file, held)
 }
 
@@ -1919,11 +2102,11 @@ pub(crate) fn load_frames(st: &mut State, app: &App, cells: &[usize]) -> Vec<usi
         0 => {}
         1 => {
             let file = to_read[0];
-            let ask = Ask::of(&st.from_row[file]);
+            let ask = Ask::of(&st.from_row[file], st.window.xmp_sidecars);
             let held = from_disk_knowing(
                 &st.files[file],
                 st.window.sidecars(),
-                st.window.fresh(),
+                &st.window.fresh(),
                 ask,
             );
             if !take(st, app, file, held) {
@@ -1933,7 +2116,11 @@ pub(crate) fn load_frames(st: &mut State, app: &App, cells: &[usize]) -> Vec<usi
         n => {
             let started = std::time::Instant::now();
             let paths: Vec<PathBuf> = to_read.iter().map(|&f| st.files[f].clone()).collect();
-            let lifts: Vec<Ask> = to_read.iter().map(|&f| Ask::of(&st.from_row[f])).collect();
+            let xmp = st.window.xmp_sidecars;
+            let lifts: Vec<Ask> = to_read
+                .iter()
+                .map(|&f| Ask::of(&st.from_row[f], xmp))
+                .collect();
             // The window waits on the pool: its mapped header read,
             // never a raw read whole; each frame's lift and stars its
             // row's.
@@ -1941,7 +2128,7 @@ pub(crate) fn load_frames(st: &mut State, app: &App, cells: &[usize]) -> Vec<usi
                 &paths,
                 &lifts,
                 st.window.sidecars(),
-                st.window.fresh(),
+                &st.window.fresh(),
                 None,
                 crate::panel::browser::header_shape,
             );
@@ -1979,7 +2166,7 @@ pub(crate) fn load_frames(st: &mut State, app: &App, cells: &[usize]) -> Vec<usi
 pub(crate) fn land_read(st: &mut State, app: &App, file: usize, sidecar: Sidecar) -> bool {
     let held = Held {
         sidecar,
-        ..from_nothing(&st.files[file], st.window.fresh(), Lift::Left)
+        ..from_nothing(&st.files[file], &st.window.fresh(), Lift::Left)
     };
     take(st, app, file, held)
 }
@@ -2105,12 +2292,26 @@ pub(crate) fn follow_fresh(st: &mut State) -> Vec<usize> {
         .collect()
 }
 
+/// [`follow_fresh`] for a list just read, its frames held `under` what
+/// the settings said when the read was sent. A frame standing in from its
+/// row that nobody has changed since has nothing to follow: it was made
+/// under that same say, or followed when the settings last changed. With
+/// `under` not known or not what they say now, every frame follows.
+pub(crate) fn follow_read(st: &mut State, under: Option<&greycard_edit_io::on_disk::Fresh>) {
+    let same = under.is_some_and(|under| under.is(&st.window.fresh()));
+    for file in 0..st.files.len().min(st.sidecars.len()) {
+        if !same || file_is_loaded(st, file) {
+            follow_fresh_file(st, file);
+        }
+    }
+}
+
 /// [`follow_fresh`] for file `file` alone; whether its start changed.
 fn follow_fresh_file(st: &mut State, file: usize) -> bool {
     let fresh = st.window.fresh();
     match (st.files.get(file), st.sidecars.get_mut(file)) {
         (Some(path), Some(sidecar)) => {
-            greycard_edit_io::on_disk::follow_fresh(path, sidecar, fresh)
+            greycard_edit_io::on_disk::follow_fresh(path, sidecar, &fresh)
         }
         _ => false,
     }
@@ -2137,9 +2338,14 @@ pub(crate) fn versions_differ(st: &State, file: usize) -> bool {
 /// lists that the cells lack, or one gone, moves the list at the next
 /// turn: the caller may hold cell numbers.
 pub(crate) fn apply_row(st: &mut State, file: usize, row: &RowMeta) -> bool {
-    // A frame whose camera's frame the row read anew asks again for its
-    // pictures, which are cut to it (a row whose maker's tags the step
-    // to schema 17 left unread, read since).
+    apply_camera(st, file, row);
+    take_row(st, file, row)
+}
+
+/// [`apply_row`]'s first half: a frame whose camera's frame the row read
+/// anew asks again for its pictures, which are cut to it (a row whose
+/// maker's tags the step to schema 17 left unread, read since).
+pub(crate) fn apply_camera(st: &mut State, file: usize, row: &RowMeta) {
     if st
         .files
         .get(file)
@@ -2147,6 +2353,71 @@ pub(crate) fn apply_row(st: &mut State, file: usize, row: &RowMeta) -> bool {
     {
         reframed(st, file);
     }
+}
+
+/// Whether [`take_row`] of `row` would leave a frame held as `from` and
+/// `held` as it is: one read, or one its row stands in for unchanged.
+fn is_as_row(from: &FromRow, held: &Sidecar, row: &RowMeta) -> bool {
+    from.read
+        || (from.is_of(row)
+            && held.meta == row.meta
+            && (held.versions.iter().map(|v| (&v.id, &v.name)))
+                .eq(row.versions.iter().map(|v| (&v.id, &v.name))))
+}
+
+/// [`take_row`] of each of `rows`, by file; whether any said so. Nearly
+/// every row of a list read again says what is held already, and in a
+/// long list each is a look at memory no longer at hand: those are told
+/// on a few threads side by side, which the window waits for.
+pub(crate) fn take_rows(st: &mut State, rows: &[(usize, &RowMeta)]) -> bool {
+    const A_THREAD: usize = 10_000;
+    let (from_row, sidecars) = (&st.from_row, &st.sidecars);
+    let moved_of = |rows: &[(usize, &RowMeta)]| -> Vec<usize> {
+        (rows.iter().enumerate())
+            .filter(
+                |(_, (file, row))| match (from_row.get(*file), sidecars.get(*file)) {
+                    (Some(from), Some(held)) => !is_as_row(from, held, row),
+                    _ => false,
+                },
+            )
+            .map(|(n, _)| n)
+            .collect()
+    };
+    let each = rows.len().div_ceil(4).max(A_THREAD);
+    let moved: Vec<usize> = if rows.len() <= each {
+        moved_of(rows)
+    } else {
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = (rows.chunks(each))
+                .map(|part| {
+                    std::thread::Builder::new()
+                        .name("greycard rows compared".into())
+                        .spawn_scoped(scope, || moved_of(part))
+                        // With no thread to be had, compared here.
+                        .map_err(|_| moved_of(part))
+                })
+                .collect();
+            (parts.into_iter().enumerate())
+                .flat_map(|(n, part)| {
+                    let part = match part {
+                        Ok(thread) => thread.join().expect("a row compared"),
+                        Err(here) => here,
+                    };
+                    part.into_iter().map(move |at| n * each + at)
+                })
+                .collect()
+        })
+    };
+    let mut shows = false;
+    for n in moved {
+        let (file, row) = rows[n];
+        shows |= take_row(st, file, row);
+    }
+    shows
+}
+
+/// [`apply_row`]'s second half: all but the camera's frame.
+fn take_row(st: &mut State, file: usize, row: &RowMeta) -> bool {
     let Some(from) = st.from_row.get_mut(file) else {
         return false;
     };
@@ -2319,6 +2590,19 @@ pub(crate) fn thumb_job(st: &State, c: usize) -> Job {
     Job::Thumbnail { index: c, frame }
 }
 
+/// [`thumb_job`] for each of `cells`, sent: the pool looks at its queue
+/// once for them all ([`crate::worker::Worker::ask_thumbnails`]).
+pub(crate) fn ask_all(st: &State, worker: &Worker, cells: impl IntoIterator<Item = usize>) {
+    let mut asked = Vec::new();
+    for c in cells {
+        match thumb_job(st, c) {
+            Job::Thumbnail { index, frame } => asked.push((index, frame)),
+            cached => worker.send(cached),
+        }
+    }
+    worker.ask_thumbnails(asked);
+}
+
 /// The roots found offline changed under the list: a frame whose root
 /// came back has its picture asked for again, since a miss in the
 /// cache while it was offline was counted as a failure, and so has one
@@ -2335,7 +2619,9 @@ pub(crate) fn roots_changed(
     if back.is_empty() {
         return;
     }
-    let mut again = 0;
+    crate::panel::cull::read_again_under(st, &back);
+    crate::panel::cull::tiles_ask_again(st, worker);
+    let mut again = Vec::new();
     let want = st.views.thumb_want;
     for c in 0..st.cells.len() {
         if !back.iter().any(|r| st.path_of(c).starts_with(r)) {
@@ -2352,12 +2638,16 @@ pub(crate) fn roots_changed(
             if small {
                 st.views.thumb_asked[c] = want;
             }
-            ask_shown(st, worker, c);
-            again += 1;
+            again.push(c);
         }
     }
-    if again > 0 {
-        tracing::info!("library: {again} picture(s) asked for again, their root back online");
+    if !again.is_empty() {
+        let now = Instant::now();
+        let frames: Vec<_> = again.iter().filter_map(|&c| st.key_of(c)).collect();
+        (st.views.asked_again).extend(frames.into_iter().map(|frame| (frame, now)));
+        let asked = again.len();
+        ask_all(st, worker, again);
+        tracing::info!("library: {asked} picture(s) asked for again, their root back online");
     }
 }
 
@@ -2394,9 +2684,10 @@ mod unreadable {
                 std::slice::from_ref(&raw),
                 &[None],
                 Some(greycard_edit::Placement::Beside),
-                Default::default(),
+                &Default::default(),
                 None,
                 greycard_edit_io::on_disk::frame_shape,
+                false,
             )
             .remove(0);
             assert!(!held.from_row.read, "{name}");
@@ -2516,7 +2807,7 @@ mod unreadable {
         let mut other = greycard_edit_io::on_disk::load_sidecar_said(
             &raws[0],
             Some(greycard_edit::Placement::Beside),
-            Default::default(),
+            &Default::default(),
             greycard_edit_io::on_disk::frame_shape,
             greycard_edit_io::on_disk::Lift::Read,
         )
@@ -2583,7 +2874,7 @@ mod unreadable {
             for (i, (raw, row)) in raws.iter().zip(rows).enumerate() {
                 let row = row.unwrap();
                 assert_eq!((row.camera_stars, row.meta.rating), (Some(3), 3));
-                let held = from_row(raw, &row, true, Default::default());
+                let held = from_row(raw, &row, true, &Default::default());
                 st.sidecars[i] = held.sidecar;
                 st.from_row[i] = held.from_row;
             }
@@ -2691,11 +2982,11 @@ mod unreadable {
     #[test]
     fn an_undo_of_a_key_keeps_the_stars_the_load_laid() {
         use greycard_edit::meta::{Change, Label};
-        let (dir, raws, app, state, _worker) = rated_never_read("undo-stars", 1);
+        let (dir, raws, app, state, worker) = rated_never_read("undo-stars", 1);
         let mut st = state.borrow_mut();
         crate::panel::browser::set_meta(&mut st, &app, &[0], Change::Label(Label::Green));
         assert_eq!(st.sidecars[0].meta.rating, 3);
-        let _ = crate::panel::browser::step_tags_at(&mut st, &app, true, None);
+        let _ = crate::panel::browser::step_tags_at(&mut st, &app, &worker, true, None);
         let held = (st.sidecars[0].meta.rating, st.sidecars[0].meta.label);
         assert!(crate::panel::saves::finish(&mut st, None));
         let m = meta_on_disk(&raws[0]);
@@ -2775,19 +3066,19 @@ mod unreadable {
     #[test]
     fn an_undo_of_the_first_rating_given_goes_back_to_the_camera_s_stars() {
         use greycard_edit::meta::Change;
-        let (dir, raws, app, state, _worker) = rated_never_read("undo-first-rating", 1);
+        let (dir, raws, app, state, worker) = rated_never_read("undo-first-rating", 1);
         let mut st = state.borrow_mut();
         assert!(load_file(&mut st, &app, 0));
         crate::panel::browser::set_meta(&mut st, &app, &[0], Change::Rating(4));
         assert_eq!(meta_on_disk(&raws[0]).rating, 4);
-        let _ = crate::panel::browser::step_tags_at(&mut st, &app, true, None);
+        let _ = crate::panel::browser::step_tags_at(&mut st, &app, &worker, true, None);
         let undone = (st.sidecars[0].meta.rating, meta_on_disk(&raws[0]).rating);
         let rating_at = Sidecar::load_as_file(&raws[0])
             .unwrap()
             .unwrap()
             .meta_at
             .rating;
-        let _ = crate::panel::browser::step_tags_at(&mut st, &app, false, None);
+        let _ = crate::panel::browser::step_tags_at(&mut st, &app, &worker, false, None);
         let redone = (st.sidecars[0].meta.rating, meta_on_disk(&raws[0]).rating);
         drop(st);
         remove_dir_retry(&dir);
@@ -3040,7 +3331,7 @@ mod unreadable {
             for (i, (raw, row)) in raws.iter().zip(rows).enumerate() {
                 let row = row.unwrap();
                 assert_eq!((row.camera_stars, row.meta.rating), (Some(3), 3));
-                let held = from_row(raw, &row, sidecars, Default::default());
+                let held = from_row(raw, &row, sidecars, &Default::default());
                 st.sidecars[i] = held.sidecar;
                 st.from_row[i] = held.from_row;
             }
@@ -3077,12 +3368,12 @@ mod unreadable {
             .unwrap();
         assert_eq!((row.meta.rating, row.camera_stars), (5, Some(3)));
         std::fs::remove_file(Sidecar::find(&raws[0]).unwrap()).unwrap();
-        let off = from_row(&raws[0], &row, false, Default::default())
+        let off = from_row(&raws[0], &row, false, &Default::default())
             .sidecar
             .meta
             .rating;
         let mut st = state.borrow_mut();
-        let held = from_row(&raws[0], &row, true, Default::default());
+        let held = from_row(&raws[0], &row, true, &Default::default());
         st.sidecars[0] = held.sidecar;
         st.from_row[0] = held.from_row;
         assert!(load_file(&mut st, &app, 0));
@@ -3207,7 +3498,7 @@ mod unreadable {
         let mut other = greycard_edit_io::on_disk::load_sidecar_said(
             &raws[1],
             Some(greycard_edit::Placement::Beside),
-            Default::default(),
+            &Default::default(),
             greycard_edit_io::on_disk::frame_shape,
             Lift::Read,
         )
@@ -3261,11 +3552,11 @@ mod unreadable {
         let (state, _worker) = state_for(&app, raws.clone());
         let heads = greycard_core::decode::lift_heads_read_under(&dir);
         watch_reads_under(&dir, Duration::ZERO);
-        let fresh = Default::default();
+        let fresh = &Default::default();
         let shape = greycard_edit_io::on_disk::frame_shape;
-        let off = bring(&raws, &rows, None, fresh, None, shape);
+        let off = bring(&raws, &rows, None, fresh, None, shape, false);
         let beside = Some(greycard_edit::Placement::Beside);
-        let held = bring(&raws, &rows, beside, fresh, None, shape);
+        let held = bring(&raws, &rows, beside, fresh, None, shape, false);
         let listed = raws.iter().map(|r| reads_of(r)).sum::<u64>();
         let mut st = state.borrow_mut();
         st.window.write_sidecars = true;
@@ -3330,7 +3621,53 @@ mod camera_frames {
             gps: None,
             gcd: false,
             marks: Default::default(),
+            owed: false,
         }
+    }
+
+    /// Rows past what one thread compares, taken all at once: each frame
+    /// left as taken one at a time, whichever thread's part it is in.
+    #[test]
+    fn a_long_list_of_rows_is_taken_as_one_by_one() {
+        const N: usize = 45_003;
+        let files: Vec<PathBuf> = (0..N)
+            .map(|i| PathBuf::from(format!("/r/{i}.CR3")))
+            .collect();
+        let plain = row(None);
+        let rows: Vec<(usize, RowMeta)> = (0..N)
+            .filter(|i| i % 11 != 0)
+            .map(|i| {
+                let mut r = plain.clone();
+                if i % 977 == 0 || i == N - 1 || i == 1 {
+                    r.meta.rating = 1 + (i % 5) as u8;
+                    r.edited = i % 2 == 0;
+                }
+                (i, r)
+            })
+            .collect();
+        let taken = |at_once: bool| {
+            let app = crate::testing::window(0);
+            let (state, _worker) = crate::testing::state_for(&app, files.clone());
+            let mut st = state.borrow_mut();
+            for (f, row) in st.from_row.iter_mut().enumerate() {
+                if f % 7 != 0 {
+                    *row = FromRow::of(&plain);
+                }
+            }
+            let hits: Vec<(usize, &RowMeta)> = rows.iter().map(|(i, r)| (*i, r)).collect();
+            let moved = if at_once {
+                take_rows(&mut st, &hits)
+            } else {
+                hits.iter()
+                    .fold(false, |m, (i, r)| take_row(&mut st, *i, r) | m)
+            };
+            let metas: Vec<_> = (0..N).map(|f| st.sidecars[f].meta.clone()).collect();
+            (moved, st.from_row.clone(), metas)
+        };
+        let (a, b) = (taken(true), taken(false));
+        assert_eq!(a.0, b.0);
+        assert!(a.1 == b.1 && a.2 == b.2);
+        assert!(a.2.iter().any(|m| m.rating > 0));
     }
 
     /// A row that comes to say a frame's camera frame, after the

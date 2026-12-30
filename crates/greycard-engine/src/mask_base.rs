@@ -108,6 +108,10 @@ pub fn print(file: Option<&Path>, edit: &Edit, turn: u8, size: Size) -> Print {
             if greycard_core::decode::may_be_arw(&file) {
                 greycard_core::decode::SONY_DECODE.hash(&mut h);
             }
+            // A picture file: how it is read (`PICTURE_DECODE`), likewise.
+            if greycard_core::picture::is_picture_path(&file) {
+                greycard_core::picture::PICTURE_DECODE.hash(&mut h);
+            }
             let meta = std::fs::metadata(&file).ok();
             meta.as_ref().map(|m| m.len()).hash(&mut h);
             meta.and_then(|m| m.modified().ok())
@@ -483,11 +487,13 @@ mod tests {
 
     /// A file's decode versions are in its print by its name: the
     /// headroom's for a CR3, the DNG decode's for a DNG, the Sony
-    /// decode's for an ARW, and none for any other raw, whose print is
-    /// the one it had before the Sony decode was keyed.
+    /// decode's for an ARW, the picture decode's for a picture file, and
+    /// none for any other raw, whose print is the one it had before the
+    /// Sony decode was keyed.
     #[test]
     fn a_files_print_takes_its_decodes_version_alone() {
         use greycard_core::decode::{DNG_DECODE, HEADROOM, SONY_DECODE};
+        use greycard_core::picture::PICTURE_DECODE;
         let edit = Edit::default();
         let lenses = (edit.lens.enabled && edit.lens.profile)
             .then(crate::edited_pictures::lens_database)
@@ -513,6 +519,8 @@ mod tests {
             ("not-there/a.arw", Some(SONY_DECODE)),
             ("not-there/a.DNG", Some(DNG_DECODE)),
             ("not-there/a.CR3", Some(HEADROOM)),
+            ("not-there/a.tif", Some(PICTURE_DECODE)),
+            ("not-there/a.JPG", Some(PICTURE_DECODE)),
             ("not-there/a.NEF", None),
             ("not-there/a.RAF", None),
             ("not-there/a.ORF", None),

@@ -31,7 +31,9 @@
 //! and their paths, when the consumer has some, as Lightroom's
 //! `lr:hierarchicalSubject` ([`Rights::with_hierarchy`]),
 //! `photoshop:City`, `photoshop:State`, `photoshop:Country`, and
-//! `Iptc4xmpCore:Location`;
+//! `Iptc4xmpCore:Location`; its creator and copyright over the
+//! settings', and the rest of its rights and its creator's contact
+//! ([`Rights::with_credit`]), in the XMP alone;
 //! and its stars and color label ([`Rights::with_marks`]), `xmp:Rating`
 //! and `xmp:Label`, in the XMP alone. They are what an export with no
 //! source's tags still carries ([`rights_payload`], [`rights_xmp`]):
@@ -55,7 +57,9 @@ use crate::error::{Error, Result};
 /// What an exported picture says about where it came from and what it is.
 #[derive(Debug, Clone, Copy)]
 pub struct Provenance<'a> {
-    /// The source file's metadata, as rawler read it.
+    /// The source file's metadata, as rawler read it, with the names
+    /// an export says it by: the body's as the camera wrote them
+    /// ([`name_camera`]), and the lens's ([`name_lens`]).
     pub metadata: &'a RawMetadata,
     /// The `Software` tag: what wrote the picture.
     pub software: &'a str,
@@ -88,8 +92,8 @@ pub struct Provenance<'a> {
 /// and how it is marked: each none when unsaid, and then the camera's
 /// tag, if any, stands. [`Rights::new`] reads typed text as
 /// [`statement`] does. The author and the copyright are the settings'
-/// (set once for every export); the rest are a frame's own
-/// ([`Rights::with_frame`], [`Rights::with_marks`],
+/// (set once for every export), unless a frame has its own; the rest
+/// are a frame's own ([`Rights::with_credit`], [`Rights::with_frame`], [`Rights::with_marks`],
 /// [`Rights::with_position`]), laid over them by [`Rights::over`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Rights {
@@ -99,6 +103,16 @@ pub struct Rights {
     pub author: Option<String>,
     /// EXIF `Copyright`, XMP `dc:rights` in its default language.
     pub copyright: Option<String>,
+    /// XMP `xmpRights:Marked`: under copyright, or in the public domain.
+    pub marked: Option<bool>,
+    /// XMP `xmpRights:UsageTerms` in its default language.
+    pub usage_terms: Option<String>,
+    /// XMP `xmpRights:WebStatement`: where the terms are on the web.
+    pub web_statement: Option<String>,
+    /// The creator's e-mail and website, `CiEmailWork` and `CiUrlWork`
+    /// in XMP's `Iptc4xmpCore:CreatorContactInfo`.
+    pub email: Option<String>,
+    pub website: Option<String>,
     /// XMP `dc:title` in its default language, and EXIF `XPTitle`.
     pub title: Option<String>,
     /// XMP `dc:description` in its default language, and EXIF
@@ -285,6 +299,11 @@ fn unsigned_rational(text: &str) -> Option<f64> {
 pub static NO_RIGHTS: Rights = Rights {
     author: None,
     copyright: None,
+    marked: None,
+    usage_terms: None,
+    web_statement: None,
+    email: None,
+    website: None,
     title: None,
     caption: None,
     keywords: Vec::new(),
@@ -307,6 +326,42 @@ impl Rights {
             copyright: statement(copyright),
             ..Rights::default()
         }
+    }
+
+    /// These with a frame's own creators and rights: `creators` as one
+    /// author, split by `;`; the notice; the copyright's status, true
+    /// under copyright and false in the public domain; and `terms`, the
+    /// usage terms, where they are on the web, the creator's e-mail, and
+    /// their website. Each is read as [`statement`] does, but the usage
+    /// terms, which are a [`passage`]; an empty one is unsaid. Of
+    /// `terms`, what goes past [`TERMS_BYTES`] is left out, each whole:
+    /// half an address or half the terms says something else.
+    pub fn with_credit(
+        mut self,
+        creators: &[String],
+        copyright: &str,
+        marked: Option<bool>,
+        terms: [&str; 4],
+    ) -> Self {
+        let Rights {
+            author, copyright, ..
+        } = Rights::new(&creators.join("; "), copyright);
+        let mut left = TERMS_BYTES;
+        let mut fits = |given: &str, read: fn(&str) -> Option<String>, most: usize| {
+            let text = read(given).filter(|_| given.trim().len() <= most)?;
+            left = left.checked_sub(escape(&text).len())?;
+            Some(text)
+        };
+        let [usage, web, email, website] = terms;
+        self.author = author;
+        self.copyright = copyright;
+        self.marked = marked;
+        // The short ones first: long terms do not cost the addresses.
+        self.web_statement = fits(web, statement, STATEMENT_MAX);
+        self.email = fits(email, statement, STATEMENT_MAX);
+        self.website = fits(website, statement, STATEMENT_MAX);
+        self.usage_terms = fits(usage, passage, PASSAGE_MAX);
+        self
     }
 
     /// These with a frame's own words: its title, its caption, and
@@ -372,6 +427,11 @@ impl Rights {
         Rights {
             author: or(self.author, &under.author),
             copyright: or(self.copyright, &under.copyright),
+            marked: self.marked.or(under.marked),
+            usage_terms: or(self.usage_terms, &under.usage_terms),
+            web_statement: or(self.web_statement, &under.web_statement),
+            email: or(self.email, &under.email),
+            website: or(self.website, &under.website),
             title: or(self.title, &under.title),
             caption: or(self.caption, &under.caption),
             // The paths go with the flat words they belong to.
@@ -437,6 +497,17 @@ impl Rights {
         self.city.is_some() || self.state.is_some() || self.country.is_some()
     }
 
+    /// Whether the status, the usage terms, or where they are is said,
+    /// which are `xmpRights:` properties.
+    fn says_xmp_rights(&self) -> bool {
+        self.marked.is_some() || self.usage_terms.is_some() || self.web_statement.is_some()
+    }
+
+    /// Whether the creator's contact is said.
+    fn says_contact(&self) -> bool {
+        self.email.is_some() || self.website.is_some()
+    }
+
     /// Whether the stars or the label is said, which are `xmp:`
     /// properties.
     fn says_xmp(&self) -> bool {
@@ -445,7 +516,8 @@ impl Rights {
 
     /// Only what the EXIF carries: the author, the copyright, the
     /// title, the caption, the keywords, and the position. The location
-    /// in words, the stars, and the label are the XMP's alone.
+    /// in words, the stars, the label, the status, the terms, and the
+    /// contact are the XMP's alone.
     fn in_exif(&self) -> Rights {
         Rights {
             author: self.author.clone(),
@@ -500,6 +572,11 @@ pub fn statement(text: &str) -> Option<String> {
         .collect();
     cut(&spaced, STATEMENT_MAX)
 }
+
+/// The most bytes of a frame's usage terms and addresses kept, all told,
+/// as the XMP writes them escaped ([`Rights::with_credit`]): room left
+/// in a JPEG's 64 KB segment beside every other field at its most.
+pub const TERMS_BYTES: usize = 3000;
 
 /// The most of a caption kept, in bytes: IPTC's own limit for a
 /// description, and still room in a JPEG's 64 KB segments for the
@@ -648,11 +725,14 @@ const PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
 const IPTC_CORE: &str = "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/";
 /// XMP basic's, for the stars and the label.
 const XMP_NS: &str = "http://ns.adobe.com/xap/1.0/";
+/// XMP's rights management, for the status and the terms.
+const XMP_RIGHTS: &str = "http://ns.adobe.com/xap/1.0/rights/";
 /// Lightroom's, for the keyword paths (`lr:hierarchicalSubject`).
 const LIGHTROOM: &str = "http://ns.adobe.com/lightroom/1.0/";
 
 /// The properties for `rights`, at the packet's indent: the `dc:`
-/// ones, the location's, and the stars and the label; empty for none.
+/// ones, the rights' and the contact's, the location's, and the stars
+/// and the label; empty for none.
 fn dc_properties(rights: &Rights) -> String {
     let mut p = String::new();
     let creators = rights.creators();
@@ -671,15 +751,40 @@ fn dc_properties(rights: &Rights) -> String {
         ));
         p.push_str("    </rdf:Alt>\n   </dc:rights>\n");
     }
-    for (name, text) in [("title", &rights.title), ("description", &rights.caption)] {
+    for (name, text) in [
+        ("xmpRights:UsageTerms", &rights.usage_terms),
+        ("dc:title", &rights.title),
+        ("dc:description", &rights.caption),
+    ] {
         if let Some(t) = text {
-            p.push_str(&format!("   <dc:{name}>\n    <rdf:Alt>\n"));
+            p.push_str(&format!("   <{name}>\n    <rdf:Alt>\n"));
             p.push_str(&format!(
                 "     <rdf:li xml:lang=\"x-default\">{}</rdf:li>\n",
                 escape(t)
             ));
-            p.push_str(&format!("    </rdf:Alt>\n   </dc:{name}>\n"));
+            p.push_str(&format!("    </rdf:Alt>\n   </{name}>\n"));
         }
+    }
+    if let Some(marked) = rights.marked {
+        let marked = if marked { "True" } else { "False" };
+        p.push_str(&format!(
+            "   <xmpRights:Marked>{marked}</xmpRights:Marked>\n"
+        ));
+    }
+    if rights.says_contact() {
+        p.push_str("   <Iptc4xmpCore:CreatorContactInfo rdf:parseType=\"Resource\">\n");
+        for (name, text) in [
+            ("CiEmailWork", &rights.email),
+            ("CiUrlWork", &rights.website),
+        ] {
+            if let Some(t) = text {
+                p.push_str(&format!(
+                    "    <Iptc4xmpCore:{name}>{}</Iptc4xmpCore:{name}>\n",
+                    escape(t)
+                ));
+            }
+        }
+        p.push_str("   </Iptc4xmpCore:CreatorContactInfo>\n");
     }
     if !rights.keywords.is_empty() {
         p.push_str("   <dc:subject>\n    <rdf:Bag>\n");
@@ -696,6 +801,7 @@ fn dc_properties(rights: &Rights) -> String {
         p.push_str("    </rdf:Bag>\n   </lr:hierarchicalSubject>\n");
     }
     for (name, text) in [
+        ("xmpRights:WebStatement", &rights.web_statement),
         ("photoshop:City", &rights.city),
         ("photoshop:State", &rights.state),
         ("photoshop:Country", &rights.country),
@@ -725,7 +831,10 @@ fn rights_namespaces(rights: &Rights) -> String {
     if rights.says_photoshop() {
         p.push_str(&format!("\n    xmlns:photoshop=\"{PHOTOSHOP}\""));
     }
-    if rights.sublocation.is_some() {
+    if rights.says_xmp_rights() {
+        p.push_str(&format!("\n    xmlns:xmpRights=\"{XMP_RIGHTS}\""));
+    }
+    if rights.sublocation.is_some() || rights.says_contact() {
         p.push_str(&format!("\n    xmlns:Iptc4xmpCore=\"{IPTC_CORE}\""));
     }
     if !rights.hierarchy.is_empty() {
@@ -1001,10 +1110,19 @@ pub fn with_xmp(picture: Vec<u8>, provenance: &Provenance<'_>) -> Vec<u8> {
 }
 
 /// [`with_xmp`] of the packet `packet` makes, which is handed the most
-/// the container holds (a JPEG's segment) or none.
+/// the container holds (a JPEG's segment) or none. A packet past what
+/// the segment holds is left out, and the log says so: its length would
+/// wrap round in the segment's sixteen bits and damage the file.
 pub fn with_packet(picture: Vec<u8>, packet: impl FnOnce(Option<usize>) -> String) -> Vec<u8> {
     if picture.starts_with(&[0xFF, 0xD8]) {
         let packet = packet(Some(JPEG_PACKET_LIMIT));
+        if packet.len() > JPEG_PACKET_LIMIT {
+            log::warn!(
+                "an XMP packet of {} bytes is left out: a JPEG holds {JPEG_PACKET_LIMIT}",
+                packet.len()
+            );
+            return picture;
+        }
         // Past the SOI, over every APPn segment.
         let mut at = 2;
         while at + 4 <= picture.len()
@@ -1387,12 +1505,7 @@ fn fill<W: Write + Seek>(
     }
     // The user's word over the camera's.
     put_rights(root, provenance.rights);
-    if !metadata.make.trim().is_empty() {
-        root.add_tag(ExifTag::Make, metadata.make.trim());
-    }
-    if !metadata.model.trim().is_empty() {
-        root.add_tag(ExifTag::Model, metadata.model.trim());
-    }
+    put_camera(root, &metadata.make, &metadata.model);
 
     // The picture is written the way up it is shown.
     root.add_tag(ExifTag::Orientation, 1u16);
@@ -1426,6 +1539,15 @@ fn fill<W: Write + Seek>(
         exif.add_tag(ExifTag::FocalLengthIn35mmFormat, focal);
     }
     Ok(())
+}
+
+/// `Make` and `Model`, each where there is one.
+pub(crate) fn put_camera(root: &mut DirectoryWriter, make: &str, model: &str) {
+    for (tag, text) in [(ExifTag::Make, make), (ExifTag::Model, model)] {
+        if !text.trim().is_empty() {
+            root.add_tag(tag, text.trim_end());
+        }
+    }
 }
 
 /// The EXIF tags for the picture's size, which rawler's tag table lacks.
@@ -1607,6 +1729,25 @@ pub fn with_capture_shifted(metadata: &RawMetadata, by: i64) -> RawMetadata {
     out
 }
 
+/// `metadata` naming the body as the camera wrote it (`camera`, the
+/// frame's [`Shot::camera`](crate::raw::Shot::camera)), for an export's
+/// `Make` and `Model`: rawler's metadata has the decoder's tidied
+/// names, by which another program takes an export for another camera's
+/// than the camera's own JPEG. A name the file lacks leaves the tidied
+/// one. For the copy an export is written from only: whatever matches a
+/// body by name reads the tidied names.
+pub fn name_camera(metadata: &mut RawMetadata, camera: Option<&crate::raw::CameraTags>) {
+    let Some(camera) = camera else { return };
+    for (name, own) in [
+        (&mut metadata.make, &camera.make),
+        (&mut metadata.model, &camera.model),
+    ] {
+        if !own.trim().is_empty() {
+            name.clone_from(own);
+        }
+    }
+}
+
 /// A lens as an export names it: who made it, when that is known, and
 /// its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1772,6 +1913,32 @@ mod tests {
     fn text(ifd: &IFD, tag: impl Into<u16>) -> Option<String> {
         ifd.get_entry(tag.into())
             .and_then(|e| e.value.as_string().cloned())
+    }
+
+    /// The body's own names go over the tidied ones, less their padding
+    /// and nothing else; one the file lacks leaves the tidied one, and a
+    /// source with neither is as it was.
+    #[test]
+    fn an_export_s_make_and_model_are_the_camera_s_own() {
+        use crate::raw::CameraTags;
+        let named = |make: &str, model: &str| {
+            let mut m = metadata();
+            name_camera(&mut m, CameraTags::new(make, model).as_ref());
+            let (root, _) = read(&payload(&provenance(&m, None)).unwrap());
+            let text = |tag| text(&root, tag).unwrap();
+            (text(ExifTag::Make), text(ExifTag::Model))
+        };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(
+            named("RICOH IMAGING COMPANY, LTD.  ", "PENTAX KP\0\0"),
+            pair("RICOH IMAGING COMPANY, LTD.", "PENTAX KP")
+        );
+        assert_eq!(
+            named("NIKON CORPORATION", "NIKON ZR"),
+            pair("NIKON CORPORATION", "NIKON ZR")
+        );
+        assert_eq!(named("", "Canon EOS R6m2"), pair("Canon", "Canon EOS R6m2"));
+        assert_eq!(named(" ", "\0"), pair("Canon", "EOS R6m2"));
     }
 
     #[test]
@@ -2293,6 +2460,28 @@ mod tests {
         assert!(!short.contains("<greycard:Edit>") && short.contains("<greycard:Note>"));
         assert!(short.len() <= 800, "{}", short.len());
         assert!(xmp(&provenance(&m, Some(&long)), Some(4000)).contains("<greycard:Edit>"));
+    }
+
+    /// A packet as long as a JPEG's segment holds is written, the
+    /// segment's length at its largest; one a byte longer is left out,
+    /// and the picture comes back as it went in.
+    #[test]
+    fn a_packet_too_long_for_a_jpeg_is_left_out() {
+        use image::codecs::jpeg::JpegEncoder;
+        use image::{ExtendedColorType, ImageEncoder};
+        let mut jpeg = Vec::new();
+        JpegEncoder::new(&mut jpeg)
+            .write_image(&[128; 4 * 3 * 3], 4, 3, ExtendedColorType::Rgb8)
+            .unwrap();
+        let full = with_packet(jpeg.clone(), |_| "x".repeat(JPEG_PACKET_LIMIT));
+        assert_eq!(full.len(), jpeg.len() + 2 + 65_535);
+        let header = full
+            .windows(XMP_HEADER.len())
+            .position(|w| w == XMP_HEADER)
+            .expect("the packet is in");
+        assert_eq!(full[header - 4..header], [0xFF, 0xE1, 0xFF, 0xFF]);
+        let over = with_packet(jpeg.clone(), |_| "x".repeat(JPEG_PACKET_LIMIT + 1));
+        assert!(over == jpeg, "{} bytes, not {}", over.len(), jpeg.len());
     }
 
     /// The packet goes into a JPEG and a PNG the image crate wrote, and
@@ -3259,7 +3448,9 @@ mod tests {
 
         let most = "&".repeat(2000);
         let names = "&;".repeat(512);
-        let full = Rights::new(&names, &most)
+        let address = "&".repeat(TERMS_BYTES / 20);
+        let full = Rights::default()
+            .with_credit(&[names], &most, Some(true), [address.as_str(); 4])
             .with_frame(&most, &most, [&most, &most, &most, &most])
             .with_keywords(words.iter().map(String::as_str));
         let m = metadata();
@@ -3271,6 +3462,97 @@ mod tests {
         };
         let packet = xmp(&p, Some(JPEG_PACKET_LIMIT));
         assert!(packet.len() <= JPEG_PACKET_LIMIT, "{}", packet.len());
+    }
+
+    /// A frame's own creators, notice, status, terms, and contact, and
+    /// the settings' under them: the frame's go over the settings', which
+    /// go over the camera's; what the EXIF has a tag for is in it, and
+    /// the rest is in the packet alone, well formed whatever it holds.
+    #[test]
+    fn a_frames_credit_goes_over_the_settings_and_the_cameras() {
+        let mut m = metadata();
+        m.exif.artist = Some("Camera Owner".into());
+        m.exif.copyright = Some("camera notice".into());
+        let credit = Rights::default().with_credit(
+            &["Zoë <Z>".into(), "Jo Doe".into()],
+            "© Zoë & Jo",
+            Some(true),
+            [
+                "Editorial use only.\nNo <resale>.",
+                "https://example.com/terms?a=1&b=2",
+                "zoe@example.com",
+                "https://example.com",
+            ],
+        );
+        let r = credit.over(&Rights::new("Settings", "settings notice"));
+        let p = Provenance {
+            rights: &r,
+            ..provenance(&m, None)
+        };
+        for bytes in [payload(&p).unwrap(), rights_payload(&r).unwrap().unwrap()] {
+            let reader = GenericTiffReader::new_with_buffer(&bytes, 0, 0, None).unwrap();
+            let root = reader.root_ifd();
+            assert_eq!(
+                text(root, ExifTag::Artist).as_deref(),
+                Some("Zoë <Z>; Jo Doe")
+            );
+            assert_eq!(
+                text(root, ExifTag::Copyright).as_deref(),
+                Some("© Zoë & Jo")
+            );
+        }
+        for packet in [xmp(&p, None), rights_xmp(&r).unwrap()] {
+            let doc = roxmltree::Document::parse(&packet).unwrap();
+            let said = |ns: &str, name: &str| -> Vec<String> {
+                let n = doc.descendants().find(|n| n.has_tag_name((ns, name)));
+                let n = n.unwrap_or_else(|| panic!("no {name}: {packet}"));
+                n.descendants()
+                    .filter(|n| n.is_text())
+                    .map(|n| n.text().unwrap_or_default().trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .collect()
+            };
+            assert_eq!(said(DC, "creator"), ["Zoë <Z>", "Jo Doe"]);
+            assert_eq!(said(DC, "rights"), ["© Zoë & Jo"]);
+            assert_eq!(said(XMP_RIGHTS, "Marked"), ["True"]);
+            assert_eq!(
+                said(XMP_RIGHTS, "UsageTerms"),
+                ["Editorial use only.\nNo <resale>."]
+            );
+            assert_eq!(
+                said(XMP_RIGHTS, "WebStatement"),
+                ["https://example.com/terms?a=1&b=2"]
+            );
+            assert_eq!(
+                said(IPTC_CORE, "CreatorContactInfo"),
+                ["zoe@example.com", "https://example.com"]
+            );
+            assert!(!packet.contains("ettings"), "{packet}");
+        }
+
+        // A frame that says only its terms leaves the settings' author.
+        let terms = Rights::default().with_credit(&[], "", None, ["No resale", "", "", ""]);
+        let r = terms.over(&Rights::new("Settings", ""));
+        assert_eq!(r.author.as_deref(), Some("Settings"));
+        let packet = rights_xmp(&r).unwrap();
+        assert!(packet.contains("No resale") && !packet.contains("Marked"));
+        // Its terms alone have no EXIF tag.
+        let alone = Rights::default().with_credit(&[], "", Some(false), [""; 4]);
+        assert!(rights_payload(&alone).unwrap().is_none());
+        assert!(rights_xmp(&alone).unwrap().contains(">False<"));
+    }
+
+    /// Terms or an address too long for the packet is left out whole,
+    /// never cut, and does not take the others with it.
+    #[test]
+    fn terms_too_long_for_the_packet_are_left_out_whole() {
+        let long = "x".repeat(TERMS_BYTES + 1);
+        let terms = [long.as_str(), "https://example.com/t", long.as_str(), "w"];
+        let r = Rights::default().with_credit(&[], "", None, terms);
+        assert_eq!(r.usage_terms, None);
+        assert_eq!(r.web_statement.as_deref(), Some("https://example.com/t"));
+        assert_eq!(r.email, None);
+        assert_eq!(r.website.as_deref(), Some("w"));
     }
 
     /// Degrees from EXIF's three rationals and a hemisphere.

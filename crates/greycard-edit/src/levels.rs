@@ -49,12 +49,44 @@ pub const CURVATURE_LEVEL: u32 = 31;
 /// landing.
 pub const PERSPECTIVE_STRENGTH_LEVEL: u32 = 34;
 
-/// Global Levels.
-pub const TONAL_LEVELS_LEVEL: u32 = 35;
-/// Independent Levels color channels.
-pub const TONAL_LEVELS_CHANNELS_LEVEL: u32 = 36;
-/// Levels switched off, retaining its settings.
-pub const TONAL_LEVELS_SWITCH_LEVEL: u32 = 37;
+/// The levels of the film's halation and grain amounts: named numbers,
+/// settled at landing.
+pub const FILM_HALATION_LEVEL: u32 = 35;
+pub const FILM_GRAIN_LEVEL: u32 = 36;
+
+/// The file level a line's noted start holds ([`FILE_LEVELS`]): a named
+/// number, settled at landing.
+pub const START_LEVEL: u32 = 37;
+
+/// The level of the fill of what a crop past the picture's edge leaves
+/// empty: a named number, settled at landing.
+pub const FILL_EDGE_LEVEL: u32 = 38;
+
+/// The level of a Fill frame shape: a named number, settled at landing.
+pub const FILL_FRAME_LEVEL: u32 = 39;
+
+/// The level of a saved Quick Brush association and its settings: a
+/// named number, settled at landing.
+pub const QUICK_BRUSH_LEVEL: u32 = 40;
+
+/// The level of a harmony that links the grading's wheels: a named
+/// number, settled at landing.
+pub const HARMONY_LEVEL: u32 = 41;
+
+/// The level of a film format other than 35 mm: a named number, settled
+/// at landing.
+pub const FILM_FORMAT_LEVEL: u32 = 45;
+
+/// The level of an anamorphic desqueeze: a named number, settled at
+/// landing.
+pub const DESQUEEZE_LEVEL: u32 = 47;
+
+/// The file level of a frame's creator and rights ([`FILE_LEVELS`]): a
+/// named number, settled at landing.
+pub const CREDIT_LEVEL: u32 = 42;
+
+/// The provisional level for the Levels section, settled at landing.
+pub const TONAL_LEVELS_LEVEL: u32 = 48;
 
 /// Every level, in order.
 pub const LEVELS: &[Level] = &[
@@ -273,20 +305,85 @@ pub const LEVELS: &[Level] = &[
         name: "geometry.strength",
         holds: |e| e.geometry.strength != crate::geometry::FULL_STRENGTH,
     },
+    // 2026-12-23: the film's halation at an amount other than none or
+    // its own, the film on or off. A build at 34 prints it at its own
+    // and would drop the number. None and its own are the switch's,
+    // which it reads, and hold nothing.
+    Level {
+        level: FILM_HALATION_LEVEL,
+        name: "film.halation_amount",
+        holds: |e| e.film.halation_amount != crate::film::FULL,
+    },
+    // 2026-12-23: the film's grain, likewise.
+    Level {
+        level: FILM_GRAIN_LEVEL,
+        name: "film.grain_amount",
+        holds: |e| e.film.grain_amount != crate::film::FULL,
+    },
+    // 2026-12-25: what a frame let past the picture's edge leaves empty
+    // filled. A build at 37 shows it black and would drop the field.
+    Level {
+        level: FILL_EDGE_LEVEL,
+        name: "geometry.fill_edge",
+        holds: |e| e.geometry.fill_edge,
+    },
+    // 2026-12-24: a Fill frame shape in a mask, switched off or not. A
+    // build at 38 reads it as its `Unknown` and would drop it from the
+    // mask.
+    Level {
+        level: FILL_FRAME_LEVEL,
+        name: "Shape::FillFrame",
+        holds: |e| {
+            e.adjustments
+                .iter()
+                .flat_map(|a| &a.mask.components)
+                .any(|c| matches!(c.shape, crate::mask::Shape::FillFrame {}))
+        },
+    },
+    // 2026-12-26: a Quick Brush's association with its mask, and its
+    // settings. A build before it reads the mask as an ordinary one and
+    // would drop them.
+    Level {
+        level: QUICK_BRUSH_LEVEL,
+        name: "adjustments.masking_brush",
+        holds: |e| e.adjustments.iter().any(|a| a.quick_brush.is_some()),
+    },
+    // 2026-12-21: a rule that links the grading's wheels, the picture's
+    // or a mask's, the section or the mask switched off or not. An
+    // earlier build reads the edit without it and shows the same
+    // picture, since the hues are stored, but would drop the link on a
+    // write. Off holds nothing.
+    Level {
+        level: HARMONY_LEVEL,
+        name: "grading.harmony",
+        holds: |e| {
+            e.grading.harmony.is_some()
+                || e.adjustments
+                    .iter()
+                    .any(|a| a.look.grading.harmony.is_some())
+        },
+    },
+    // 2026-12-28: a film format other than 35 mm, the film on or off. An
+    // earlier build prints the frame as 35 mm and would drop it. 35 mm
+    // is what it reads, and holds nothing. 43 and 44 are promised
+    // (`PROMISED`, in the tests).
+    Level {
+        level: FILM_FORMAT_LEVEL,
+        name: "film.format",
+        holds: |e| e.film.format != crate::FilmFormat::Mm35,
+    },
+    // 2026-12-29: an anamorphic lens's squeeze undone. An earlier build
+    // shows the frame squeezed, its crop at another shape, and would
+    // drop the field. 46 is promised, as 43 and 44 are.
+    Level {
+        level: DESQUEEZE_LEVEL,
+        name: "geometry.desqueeze",
+        holds: |e| e.geometry.desqueeze != 1.0,
+    },
     Level {
         level: TONAL_LEVELS_LEVEL,
         name: "tonal_levels",
         holds: |e| !e.tonal_levels.is_default(),
-    },
-    Level {
-        level: TONAL_LEVELS_CHANNELS_LEVEL,
-        name: "tonal_levels color channels",
-        holds: |e| e.tonal_levels.has_color_channels(),
-    },
-    Level {
-        level: TONAL_LEVELS_SWITCH_LEVEL,
-        name: "tonal_levels.enabled",
-        holds: |e| !e.tonal_levels.enabled(),
     },
 ];
 
@@ -329,6 +426,23 @@ pub const FILE_LEVELS: &[FileLevel] = &[
         level: POSITION_LEVEL,
         name: "meta position",
         holds: |s| s.meta.position.is_some() || !s.meta_at.position.is_unset(),
+    },
+    // 2026-12-23: the state a line started at, where a default preset
+    // made it (`Line::start_id`). A build at 36 reads the line without
+    // it, would take the start for a develop, and would drop it on its
+    // next save. A frame started with no default preset holds none.
+    FileLevel {
+        level: START_LEVEL,
+        name: "line start",
+        holds: |s| s.lines().any(|l| l.recorded && l.start_id.is_some()),
+    },
+    // 2026-12-27: who made the frame and its rights (`Meta::credit`),
+    // and the time they were set at. A build at 41 reads the meta
+    // without them and would drop them on its next save.
+    FileLevel {
+        level: CREDIT_LEVEL,
+        name: "meta credit",
+        holds: |s| !s.meta.credit.is_empty() || !s.meta_at.credit.is_unset(),
     },
 ];
 
@@ -392,7 +506,7 @@ mod tests {
     /// level landed ahead of. This build would take a file at one for
     /// its own, so a release waits for them or gives them up; each
     /// leaves this list as it lands.
-    const PROMISED: &[u32] = &[];
+    const PROMISED: &[u32] = &[43, 44, 46];
 
     #[test]
     fn tonal_levels_raise_the_floor_only_when_changed() {
@@ -404,11 +518,11 @@ mod tests {
             .tonal_levels
             .with_channel(crate::tonal_levels::Channel::Red, [0.1, 0.9, 0.5, 0.0, 1.0])
             .unwrap();
-        assert_eq!(write_floor([&edit]), TONAL_LEVELS_CHANNELS_LEVEL);
+        assert_eq!(write_floor([&edit]), TONAL_LEVELS_LEVEL);
         edit.tonal_levels = edit.tonal_levels.with_enabled(false);
-        assert_eq!(write_floor([&edit]), TONAL_LEVELS_SWITCH_LEVEL);
+        assert_eq!(write_floor([&edit]), TONAL_LEVELS_LEVEL);
         edit.tonal_levels = crate::tonal_levels::Levels::default().with_enabled(false);
-        assert_eq!(write_floor([&edit]), TONAL_LEVELS_SWITCH_LEVEL);
+        assert_eq!(write_floor([&edit]), TONAL_LEVELS_LEVEL);
         edit.tonal_levels = edit.tonal_levels.with_enabled(true);
         assert_eq!(write_floor([&edit]), VERSION);
     }
@@ -462,6 +576,15 @@ mod tests {
         assert!((LEVELS[8].holds)(&edit));
         edit.effects.diffusion.enabled = false;
         assert_eq!(write_floor([&edit]), 19);
+    }
+
+    #[test]
+    fn a_quick_brush_association_holds_its_level() {
+        let mut edit = Edit::default();
+        edit.adjustments.push(crate::Adjustment::default());
+        assert_eq!(write_floor([&edit]), VERSION);
+        edit.adjustments[0].quick_brush = Some(crate::brush::QuickBrush::default());
+        assert_eq!(write_floor([&edit]), QUICK_BRUSH_LEVEL);
     }
 
     /// A lens blur away from its default with an Amount holds level 20,
@@ -562,6 +685,55 @@ mod tests {
         assert_eq!(write_floor([&edit]), 32);
         let level = LEVELS.iter().find(|l| l.level == 32).unwrap();
         assert!((level.holds)(&edit));
+    }
+
+    /// A film format other than 35 mm holds its level, the film on or
+    /// off; 35 mm holds nothing of it, and a film beside it only 21.
+    #[test]
+    fn a_film_format_holds_its_level() {
+        for enabled in [true, false] {
+            for &format in crate::FilmFormat::ALL {
+                let mut edit = Edit::default();
+                edit.film.enabled = enabled;
+                edit.film.negative = "kodak_portra_400".into();
+                edit.film.format = format;
+                let want = if format == crate::FilmFormat::Mm35 {
+                    21
+                } else {
+                    FILM_FORMAT_LEVEL
+                };
+                assert_eq!(write_floor([&edit]), want, "{format:?}");
+            }
+        }
+    }
+
+    /// A film's halation or grain at an amount of its own holds its
+    /// level, the film on or off; at none and at the film's own it holds
+    /// nothing, as the switches before them.
+    #[test]
+    fn a_film_amount_holds_its_level_but_at_none_and_full() {
+        type Set = fn(&mut crate::Film, f32);
+        let each: [(Set, u32); 2] = [
+            (crate::Film::set_halation, FILM_HALATION_LEVEL),
+            (crate::Film::set_grain, FILM_GRAIN_LEVEL),
+        ];
+        for (set, level) in each {
+            for enabled in [true, false] {
+                for (amount, want) in [
+                    (0.0, 21),
+                    (0.01, level),
+                    (0.5, level),
+                    (1.0, 21),
+                    (2.0, level),
+                ] {
+                    let mut edit = Edit::default();
+                    edit.film.enabled = enabled;
+                    edit.film.negative = "kodak_portra_400".into();
+                    set(&mut edit.film, amount);
+                    assert_eq!(write_floor([&edit]), want, "{amount} at {level}");
+                }
+            }
+        }
     }
 
     /// An edit with a Depth shape, switched off or not, holds level 12,
@@ -711,6 +883,53 @@ mod tests {
         };
     }
 
+    /// A desqueeze holds its level; none holds nothing, and is not
+    /// written.
+    #[test]
+    fn a_desqueeze_holds_its_level() {
+        let mut edit = Edit::default();
+        assert_eq!(write_floor([&edit]), VERSION);
+        assert!(!serde_json::to_string(&edit).unwrap().contains("desqueeze"));
+        edit.geometry.desqueeze = 1.33;
+        assert_eq!(write_floor([&edit]), DESQUEEZE_LEVEL);
+        let json = serde_json::to_string(&edit).unwrap();
+        assert!(json.contains("\"desqueeze\":1.33"), "{json}");
+        let back: Edit = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.geometry, edit.geometry);
+    }
+
+    /// A harmony over the grading's wheels holds its level, the
+    /// picture's or a mask's, switched off or not; Off holds nothing,
+    /// whatever the wheels' hues.
+    #[test]
+    fn a_harmony_holds_its_level() {
+        use crate::grading::Range;
+        use crate::harmony::Rule;
+        let mut edit = Edit::default();
+        edit.grading.shadows.hue = 210.0;
+        edit.grading.shadows.saturation = 0.4;
+        edit.adjustments.push(crate::Adjustment::default());
+        assert_eq!(write_floor([&edit]), VERSION);
+        edit.grading.harmonize(Some(Rule::Triad), Range::Shadows);
+        assert_eq!(write_floor([&edit]), HARMONY_LEVEL);
+        edit.grading.enabled = false;
+        assert_eq!(write_floor([&edit]), HARMONY_LEVEL);
+        edit.grading.harmonize(None, Range::Shadows);
+        assert_eq!(write_floor([&edit]), VERSION);
+        let mask = &mut edit.adjustments[0];
+        mask.look
+            .grading
+            .harmonize(Some(Rule::Complementary), Range::Midtones);
+        mask.enabled = false;
+        assert_eq!(write_floor([&Edit::default(), &edit]), HARMONY_LEVEL);
+        edit.adjustments[0]
+            .look
+            .grading
+            .harmonize(None, Range::Midtones);
+        assert_eq!(write_floor([&edit]), VERSION);
+        const { assert!(KNOWN >= HARMONY_LEVEL, "this build knows the level") };
+    }
+
     /// A position in the meta, a place or withheld, holds its file
     /// level, and a position's time alone (one set and cleared) too; no
     /// state holds it, and a meta without one holds nothing.
@@ -724,6 +943,22 @@ mod tests {
         assert_eq!(file_floor(&s), POSITION_LEVEL);
         assert_eq!(write_floor([&Edit::default()]), VERSION);
         const { assert!(KNOWN >= POSITION_LEVEL, "this build knows the level") };
+    }
+
+    /// A credit holds its file level, and its time alone (one set and
+    /// cleared) too; a frame that says none is written as before.
+    #[test]
+    fn a_credit_holds_its_file_level() {
+        let mut s = Sidecar::default();
+        assert_eq!(file_floor(&s), VERSION);
+        assert!(!s.to_json().contains("credit"));
+        s.meta.credit.copyright = "© A".into();
+        assert_eq!(file_floor(&s), CREDIT_LEVEL);
+        s.meta.credit = crate::meta::Credit::default();
+        assert_eq!(file_floor(&s), VERSION);
+        s.meta_at.credit.at = 5;
+        assert_eq!(file_floor(&s), CREDIT_LEVEL);
+        const { assert!(KNOWN >= CREDIT_LEVEL, "this build knows the level") };
     }
 
     /// An edit whose crop may pass the picture's edge holds level 18,
@@ -741,6 +976,22 @@ mod tests {
         edit.geometry.angle = 5.0;
         edit.geometry.crop = Some(crate::geometry::Crop::of([0.1, 0.1, 0.5, 0.5]));
         assert_eq!(write_floor([&edit]), 13);
+    }
+
+    /// The fill of the corners holds its level, with the crop let past
+    /// the edge or held on the picture; off, it holds nothing.
+    #[test]
+    fn a_fill_of_the_corners_holds_its_level() {
+        let mut edit = Edit::default();
+        edit.geometry.past_edge = true;
+        assert_eq!(write_floor([&edit]), 18);
+        edit.geometry.fill_edge = true;
+        assert_eq!(write_floor([&edit]), FILL_EDGE_LEVEL);
+        edit.geometry.past_edge = false;
+        assert_eq!(write_floor([&edit]), FILL_EDGE_LEVEL);
+        edit.geometry.fill_edge = false;
+        assert_eq!(write_floor([&edit]), VERSION);
+        const { assert!(KNOWN >= FILL_EDGE_LEVEL, "this build knows the level") };
     }
 
     /// A curved linear gradient holds the curvature's level, switched
@@ -767,6 +1018,24 @@ mod tests {
                 };
                 assert_eq!(write_floor([&edit]), CURVATURE_LEVEL);
             }
+        }
+    }
+
+    /// A Fill frame shape holds its level, switched off or not: an
+    /// earlier build would drop it from the mask.
+    #[test]
+    fn a_fill_frame_holds_its_level_on_or_off() {
+        let mut edit = Edit::default();
+        edit.adjustments.push(crate::Adjustment::default());
+        assert_eq!(write_floor([&edit]), VERSION);
+        let shapes = &mut edit.adjustments[0].mask.components;
+        shapes.push(crate::mask::Component {
+            shape: crate::mask::Shape::of_kind("Fill frame"),
+            ..Default::default()
+        });
+        for enabled in [true, false] {
+            edit.adjustments[0].mask.components[0].enabled = enabled;
+            assert_eq!(write_floor([&edit]), FILL_FRAME_LEVEL);
         }
     }
 

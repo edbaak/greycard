@@ -159,10 +159,15 @@ fn an_export_is_of_the_frame_it_was_pressed_on() {
     crate::rows::land_pending(&state, &app, &worker);
     let st = state.borrow();
     assert_eq!(st.current, Some(2), "the export opened nothing");
-    // A set of one, into the folder the sheet shows for it.
+    // A set of one, beside its original as the sheet says, and y's: the
+    // one frame with a turn in its edit.
     let set = st.work.exporting.clone().expect("the set");
     assert_eq!(set.total, 1);
-    assert_eq!(set.folder.as_deref(), files[1].parent());
+    assert_eq!((&set.folder, &set.sub), (&None, &None));
+    let turns: Vec<_> = (st.work.export_held.iter())
+        .map(|(_, _, e)| e.geometry.turns)
+        .collect();
+    assert_eq!(turns, [1]);
     set.cancel();
     drop(st);
     state.borrow_mut().views.index_reader = None;
@@ -195,6 +200,7 @@ fn an_export_landing_in_culling_takes_each_frames_own_edit() {
         assert!(!st.from_row[1].read);
     }
     state.borrow_mut().work.export_last_folder = Some(dir.join("out"));
+    app.set_export_place(crate::sheet::IN_FOLDER.into());
     app.invoke_export_queue_add();
     assert!(state.borrow().work.export_queue.is_empty(), "waiting");
     // Into culling, on to y; then the read lands.
@@ -712,6 +718,68 @@ fn a_pick_whose_read_was_discarded_is_read_again() {
     assert_eq!(st.sidecars[1].history.len(), 1);
     assert_eq!(st.develop.edit, st.sidecars[1].current().clone());
     drop(st);
+    state.borrow_mut().views.index_reader = None;
+    drop(state);
+    drop(writer);
+    crate::testing::remove_dir_retry(&dir);
+}
+
+/// A sidecar read timeout pushes an error toast naming the frame, does
+/// not start a develop, and keeps editing blocked until read.
+#[test]
+fn a_given_up_pick_is_said_and_not_developed() {
+    use crate::panel::edit::{read_edit, save_edit};
+    let (dir, _files, writer, app, state, worker) = rated_under_a_root("rows-give-up-develop");
+    open_view(&state, &app, &worker, View::Roots(None));
+    land_all(&state, &app, &worker);
+    crate::panel::browser::open_row(&mut state.borrow_mut(), &app, &worker, 1, false);
+    let (since, sent) = {
+        let st = state.borrow();
+        (
+            st.views.loads.since.expect("a read out"),
+            st.develop.open_sent.clone(),
+        )
+    };
+    crate::rows::bar_tick(&state, &app, &worker, since + Duration::from_secs(120));
+    {
+        let mut st = state.borrow_mut();
+        assert!(st.views.pick_pending.is_none(), "given up on");
+        assert_eq!(st.current, Some(1));
+        let path = st.path_of(1).clone();
+        assert_eq!(st.develop.open_sent, sent, "nothing developed");
+        assert!(!app.get_busy(), "no develop on its way");
+        let name = crate::panel::browser::file_name(&path);
+        assert!(
+            st.window
+                .toasts
+                .texts()
+                .iter()
+                .any(|t| t.starts_with(name.as_ref() as &str)),
+            "{:?}",
+            st.window.toasts.texts()
+        );
+        let mut e = read_edit(&app, &st.develop.edit, st.develop.target);
+        e.light.exposure = 0.8;
+        assert!(save_edit(&mut st, e), "still refused");
+    }
+    state.borrow_mut().views.index_reader = None;
+    drop(state);
+    drop(writer);
+    crate::testing::remove_dir_retry(&dir);
+}
+
+/// A pick left for another frame gets no toast when its read is given
+/// up on.
+#[test]
+fn a_pick_left_before_the_give_up_is_not_toasted() {
+    let (dir, _files, writer, app, state, worker) = rated_under_a_root("rows-give-up-left");
+    open_view(&state, &app, &worker, View::Roots(None));
+    land_all(&state, &app, &worker);
+    crate::panel::browser::open_row(&mut state.borrow_mut(), &app, &worker, 1, false);
+    let since = state.borrow().views.loads.since.expect("a read out");
+    crate::rows::pick_over(&mut state.borrow_mut(), &app);
+    crate::rows::bar_tick(&state, &app, &worker, since + Duration::from_secs(120));
+    assert!(state.borrow().window.toasts.texts().is_empty());
     state.borrow_mut().views.index_reader = None;
     drop(state);
     drop(writer);
@@ -1468,7 +1536,7 @@ fn a_preset_lands_on_the_frames_it_was_pressed_on() {
     assert_eq!(state.borrow().current, Some(51));
     assert_eq!(crate::rows::land_pending(&state, &app, &worker), 1);
     let st = state.borrow();
-    for (f, s) in st.sidecars[..50].iter().enumerate() {
+    for (f, s) in st.sidecars.iter().take(50).enumerate() {
         assert_eq!(s.history.len(), 1, "frame {f} took the preset");
         assert_eq!(s.current().light.exposure, 1.5, "frame {f}");
     }
@@ -1905,7 +1973,7 @@ fn giving_up_names_what_was_dropped_and_lets_a_pick_go() {
         let st = state.borrow();
         assert_eq!(
             app.get_status(),
-            "the open of y.tif, 2 rating keys and the flag key dropped: the sidecars did not come in"
+            "gave up on the open of y.tif, 2 rating keys and the flag key: the sidecars took too long to read"
         );
         assert!(st.views.pick_pending.is_none());
         assert!(!app.get_busy());
@@ -2836,10 +2904,14 @@ fn an_offline_frame_asks_no_develop() {
     crate::testing::remove_dir_retry(&dir);
 }
 
-/// Info's shot lines: camera, exposure, size, time, and short time.
-fn shot_lines(app: &App) -> [String; 5] {
+/// Info's shot lines: camera, style, its settings, how the camera was
+/// set, exposure, size, time, and short time.
+fn shot_lines(app: &App) -> [String; 8] {
     [
         app.get_shot_camera(),
+        app.get_shot_style(),
+        app.get_shot_settings(),
+        app.get_shot_taking(),
         app.get_shot_exposure(),
         app.get_shot_size(),
         app.get_shot_time(),
@@ -2851,6 +2923,9 @@ fn shot_lines(app: &App) -> [String; 5] {
 /// Info's shot lines as an open left them for some other frame.
 fn say_another_shot(app: &App) {
     app.set_shot_camera("Another body".into());
+    app.set_shot_style("Another style".into());
+    app.set_shot_settings("Color +4".into());
+    app.set_shot_taking("Spot metering".into());
     app.set_shot_exposure("1/3 s".into());
     app.set_shot_size("6000 x 4000".into());
     app.set_shot_time("2020-02-02 02:02:02".into());
@@ -2872,7 +2947,16 @@ fn an_offline_frame_does_not_keep_the_last_ones_shot() {
     let short = crate::panel::time_shift::short_when(&time, false);
     assert_eq!(
         shot_lines(&app),
-        [String::new(), String::new(), String::new(), time, short]
+        [
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            time,
+            short
+        ]
     );
     state.borrow_mut().views.index_reader = None;
     drop(state);
@@ -2888,7 +2972,7 @@ fn a_pick_does_not_keep_the_last_ones_shot() {
     let (dir, _files, writer, app, state, worker) = rated_under_a_root("pick-shot");
     open_view(&state, &app, &worker, View::Roots(None));
     land_all(&state, &app, &worker);
-    let none: [String; 5] = Default::default();
+    let none: [String; 8] = Default::default();
     say_another_shot(&app);
     crate::panel::browser::open_row(&mut state.borrow_mut(), &app, &worker, 1, false);
     assert!(state.borrow().views.pick_pending.is_some());
@@ -2903,7 +2987,7 @@ fn a_pick_does_not_keep_the_last_ones_shot() {
     crate::panel::browser::open_row(&mut state.borrow_mut(), &app, &worker, 2, false);
     assert!(state.borrow().views.pick_pending.is_some());
     let picked = shot_lines(&app);
-    assert!(!picked[0].is_empty() && !picked[3].is_empty(), "{picked:?}");
+    assert!(!picked[0].is_empty() && !picked[6].is_empty(), "{picked:?}");
     crate::rows::land_pending(&state, &app, &worker);
     assert_eq!(shot_lines(&app), picked, "the same once it is read");
     state.borrow_mut().views.index_reader = None;

@@ -1,4 +1,4 @@
-//! Pictures that are not raws: a JPEG, PNG or TIFF taken into the
+//! Pictures that are not raws: a JPEG, PNG, TIFF, or JPEG XL taken into the
 //! working space as if it had just been developed.
 //!
 //! Such a file is somebody's rendering already: white balanced, color
@@ -15,7 +15,8 @@
 //!
 //! A profile with lookup tables rather than a matrix (a printer's, a
 //! camera's) is not read; the samples are taken as sRGB and the
-//! picture says so in its [`Picture::space`].
+//! picture says so in its [`Picture::space`]. A grey profile is a curve
+//! alone, and it is read.
 //!
 //! A HEIF (an iPhone's HEIC) is a picture too where the system can
 //! decode it, since HEVC is patent-encumbered and nothing of ours may
@@ -26,13 +27,14 @@
 //! extensions are not listed and it is no picture at all
 //! ([`heif_readable`]).
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use ::rawler::exif::Exif;
 use ::rawler::formats::tiff::reader::TiffReader;
 use ::rawler::formats::tiff::{GenericTiffReader, IFD};
 use ::rawler::tags::TiffCommonTag;
-use image::{DynamicImage, ImageDecoder};
+use image::{DynamicImage, ExtendedColorType, ImageDecoder};
 use rawcolor::{Cat, Chromaticity, Mat3, RgbSpace, Vec3};
 use rayon::prelude::*;
 
@@ -48,6 +50,7 @@ mod heif_colr;
 mod imageio;
 #[cfg(any(target_os = "macos", test))]
 mod imageio_map;
+pub(crate) mod jxl;
 #[cfg(not(target_os = "macos"))]
 mod libheif;
 #[cfg(not(target_os = "macos"))]
@@ -109,10 +112,22 @@ pub fn white_temp_tint(white: Chromaticity) -> rawcolor::TempTint {
 /// not got, and a Fujifilm one may be plain sRGB. So the file's own
 /// transfer decides, read from its head ([`heif_colr`]): a HEIF whose
 /// primary image declares PQ or HLG is left out where a folder is
-/// listed ([`is_hdr_heif_file`]) and refused where one is decoded
+/// listed ([`is_hdr_file`]) and refused where one is decoded
 /// ([`heif_gate`]), and any other, or one that declares nothing the
 /// head shows, opens.
-pub const EXTENSIONS: [&str; 8] = ["jpg", "jpeg", "png", "tif", "tiff", "heic", "heif", "hif"];
+pub const EXTENSIONS: [&str; 9] = [
+    "jpg", "jpeg", "png", "tif", "tiff", "jxl", "heic", "heif", "hif",
+];
+
+/// The extension of [`EXTENSIONS`] that is a JPEG XL's.
+pub const JXL_EXTENSION: &str = "jxl";
+
+/// Whether a path's extension is a JPEG XL's ([`JXL_EXTENSION`]).
+pub fn is_jxl_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case(JXL_EXTENSION))
+}
 
 /// The extensions of [`EXTENSIONS`] that are a HEIF's, the last there.
 pub const HEIF_EXTENSIONS: [&str; 3] = ["heic", "heif", "hif"];
@@ -139,13 +154,27 @@ pub fn heif_readable() -> bool {
     }
 }
 
+/// How a picture file's samples are read that no raw's are, for the
+/// keys of whatever is kept of a frame [`is_picture_path`]: raise it
+/// when that changes, and the pictures, fills, and mask bases kept of
+/// every picture file are made again, those of every raw found again as
+/// they were, as with [`crate::decode::DNG_DECODE`]. Every picture file,
+/// though only one with a grey profile reads otherwise: the profile is
+/// in the file, not its name.
+/// 1: a grey profile's curve read, 2026-12-28.
+pub const PICTURE_DECODE: &str = "picture-decode-1";
+
+/// What [`PICTURE_DECODE`] was called at each earlier version, 1 first:
+/// the names of the fills kept under them, for their removal.
+pub const EARLIER_PICTURE_DECODES: &[&str] = &[];
+
 /// Whether a path's extension is one of a picture's, a HEIF's only
 /// where one is read ([`heif_readable`]).
 ///
 /// By the name alone: it never touches the disk, since it is asked of
 /// every cell, by the window's thread and by SQL over bare names. A
 /// HEIF in PQ or HLG is one by its name; the folder's listings leave
-/// it out ([`is_hdr_heif_file`]) and its decode refuses it
+/// it out ([`is_hdr_file`]) and its decode refuses it
 /// ([`heif_gate`]).
 pub fn is_picture_path(path: &Path) -> bool {
     path.extension()
@@ -205,14 +234,23 @@ pub fn heif_heads_read_under(dir: &Path) -> usize {
         .count()
 }
 
-/// Whether the file at `path` is a HEIF read here whose head declares
-/// PQ or HLG: a picture by its name ([`is_picture_path`]) that no
-/// decode here takes ([`heif_gate`]). It opens the file and reads its
+/// Whether the kind of file `path` names may hold PQ or HLG, which its
+/// head has to say ([`is_hdr_file`]): a HEIF or a JPEG XL.
+pub fn may_be_hdr(path: &Path) -> bool {
+    is_heif_path(path) || is_jxl_path(path)
+}
+
+/// Whether the file at `path` is a HEIF read here, or a JPEG XL, whose
+/// head declares PQ or HLG: a picture by its name
+/// ([`is_picture_path`]) that no decode here takes ([`heif_gate`]). It opens the file and reads its
 /// head, so it is asked by a pass that lists a folder off the window's
 /// thread, of each file once, never of a name in hand. Any other file,
 /// and one that cannot be read, is not.
-pub fn is_hdr_heif_file(path: &Path) -> bool {
+pub fn is_hdr_file(path: &Path) -> bool {
     use std::io::Read;
+    if is_jxl_path(path) {
+        return jxl::is_hdr(path);
+    }
     if !is_heif_path(path) || !heif_read_at(path) {
         return false;
     }
@@ -313,6 +351,9 @@ pub fn stance_path(path: &Path) -> Result<Stance> {
 /// [`stance_path`] of a picture held whole.
 fn stance_of(bytes: &[u8]) -> Result<Stance> {
     use image::ImageDecoder;
+    if jxl::is_jxl(bytes) {
+        return jxl_stance(std::io::Cursor::new(bytes));
+    }
     let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
         .with_guessed_format()
         .map_err(|e| Error::Decode(e.to_string()))?;
@@ -344,9 +385,25 @@ fn stance_of(bytes: &[u8]) -> Result<Stance> {
     ))
 }
 
+/// [`stance_path`] of a JPEG XL, from its header: the size as shown, and
+/// no orientation left to turn by, since the decoder turns by the
+/// codestream's and the EXIF's says nothing.
+fn jxl_stance(file: impl std::io::Read + std::io::Seek) -> Result<Stance> {
+    let (w, h) = jxl::Decoder::new(file)?.dimensions();
+    Ok((Orientation::Normal, (w > 0 && h > 0).then_some((w, h))))
+}
+
+/// The size a JPEG XL held in memory is shown at, from its header; none
+/// when it is not one we open. What the fuzz target weighs a file by.
+pub fn jxl_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    jxl::is_jxl(bytes)
+        .then(|| jxl_stance(std::io::Cursor::new(bytes)).ok()?.1)
+        .flatten()
+}
+
 /// A JPEG's or a PNG's [`stance_path`] from the segments or chunks
-/// before its picture data, read [`PROBE_HEAD`] bytes first and more
-/// only as a segment asks: the size its frame header (a JPEG's start of
+/// before its picture data, read [`PROBE_HEAD`] bytes first and on only
+/// while the head goes past them ([`read_on`]): the size its frame header (a JPEG's start of
 /// frame, a PNG's `IHDR`) says, which is what the decoder reports, and
 /// the orientation in the EXIF the decoder finds there. None for any
 /// other file, and for a head this cannot walk, which is then read
@@ -374,6 +431,9 @@ fn head_stance(path: &Path) -> Result<Option<Stance>> {
         drop(file);
         return Ok(Some(libheif::header_path(path)?.stance()));
     }
+    if jxl::is_jxl(&bytes) {
+        return Ok(Some(jxl_stance(file)?));
+    }
     let container = match Container::sniff(&bytes) {
         Some(c @ (Container::Jpeg | Container::Png)) => c,
         _ => return Ok(None),
@@ -389,12 +449,7 @@ fn head_stance(path: &Path) -> Result<Option<Stance>> {
                 return Ok(Some((orientation, size)));
             }
             Head::NeedMore(want) => {
-                let had = bytes.len();
-                crate::decode::read_rest(
-                    &mut file.by_ref().take(want.saturating_sub(had) as u64),
-                    &mut bytes,
-                )?;
-                if bytes.len() == had {
+                if !read_on(&mut file, &mut bytes, want)? {
                     return Ok(None);
                 }
             }
@@ -528,6 +583,11 @@ pub fn probe_path(path: &Path) -> Result<Probe> {
             Some(bytes)
         }
         Some(container) => container.read_exif(&mut file, bytes)?,
+        // Its boxes, wherever in the file they are.
+        None if jxl::is_jxl(&bytes) => {
+            let len = file.metadata()?.len();
+            jxl::exif(&mut crate::decode::rating::Plain::new(file, len))
+        }
         None => {
             #[cfg(target_os = "macos")]
             if is_heif(&bytes) {
@@ -544,7 +604,7 @@ pub fn probe_path(path: &Path) -> Result<Probe> {
                 return Ok(Probe::from_metadata(&tags.metadata));
             }
             return Err(Error::Decode(format!(
-                "{} is not a JPEG, PNG or TIFF",
+                "{} is not a JPEG, PNG, TIFF, or JPEG XL",
                 path.display()
             )));
         }
@@ -558,6 +618,32 @@ pub fn probe_path(path: &Path) -> Result<Probe> {
 
 /// How much of a picture [`probe_path`] reads first.
 pub const PROBE_HEAD: usize = 128 * 1024;
+
+/// The most of a picture's head read for its EXIF and its size: a
+/// camera's or an editor's head is under a MB, and one with a depth map
+/// or a second picture in its XMP some tens.
+const MOST_HEAD: usize = 256 << 20;
+
+/// Read on in `file`, whose first bytes are in `bytes`, for a walk of
+/// its head that wants `want` of them: false when the file holds no
+/// more, or the head runs past [`MOST_HEAD`]. The walk begins again at
+/// the head's start each time, so what is held is at least doubled: a
+/// head of padding, or of many empty segments, that asks for a few more
+/// bytes each time costs a few reads and its length a few times over,
+/// not its square.
+fn read_on(file: &mut impl std::io::Read, bytes: &mut Vec<u8>, want: usize) -> Result<bool> {
+    use std::io::Read;
+    let had = bytes.len();
+    if want > MOST_HEAD {
+        return Ok(false);
+    }
+    let to = want.max(had.saturating_mul(2)).min(MOST_HEAD);
+    crate::decode::read_rest(
+        &mut file.by_ref().take(to.saturating_sub(had) as u64),
+        bytes,
+    )?;
+    Ok(bytes.len() > had)
+}
 
 /// The containers the probe walks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -607,18 +693,12 @@ impl Container {
         file: &mut impl std::io::Read,
         mut bytes: Vec<u8>,
     ) -> Result<Option<Vec<u8>>> {
-        use std::io::Read;
         loop {
             match self.exif(&bytes) {
                 Scan::Found(range) => return Ok(Some(bytes[range].to_vec())),
                 Scan::None => return Ok(None),
                 Scan::NeedMore(want) => {
-                    let had = bytes.len();
-                    crate::decode::read_rest(
-                        &mut file.by_ref().take((want - had) as u64),
-                        &mut bytes,
-                    )?;
-                    if bytes.len() == had {
+                    if !read_on(file, &mut bytes, want)? {
                         // The file ends inside a segment: whatever
                         // EXIF it had is not whole.
                         return Ok(None);
@@ -639,6 +719,21 @@ pub(crate) fn png_exif_of(file: &mut impl std::io::Read) -> Result<Option<Vec<u8
         .take(PROBE_HEAD as u64)
         .read_to_end(&mut bytes)?;
     Container::Png.read_exif(file, bytes)
+}
+
+/// Every reader of a picture's head here, over the whole of `bytes`:
+/// for [`crate::testing::heads`].
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn read_a_head(bytes: &[u8]) {
+    let _ = stance_of(bytes);
+    let _ = heif_gate(bytes);
+    let _ = heif_colr::cut_short(bytes);
+    if let Some(container) = Container::sniff(bytes) {
+        let _ = frame_head(container, bytes);
+        let (head, mut rest) = bytes.split_at(bytes.len() / 2);
+        let _ = container.read_exif(&mut rest, head.to_vec());
+    }
+    let _ = read_tags(bytes);
 }
 
 /// Walk a JPEG's segments from the SOI to the start of scan: an
@@ -708,16 +803,17 @@ fn png_exif(buf: &[u8]) -> Scan {
     }
 }
 
-/// The most pixels a picture may have, whether a JPEG, a PNG, or a
-/// TIFF: 500 MP. Above the largest file a camera writes (a multi-shot
+/// The most pixels a picture may have, whether a JPEG, a PNG, a TIFF,
+/// or a JPEG XL: 500 MP. Above the largest file a camera writes (a multi-shot
 /// medium format frame, 400 MP) and most stitched panoramas; a picture
 /// past it is refused before a pixel of it is allocated, a JPEG or PNG
 /// as well as a TIFF. The cap counts pixels, not bytes: at the cap an
 /// 8-bit JPEG decodes to 1.5 GB, and the worst case, a 32-bit float
 /// RGBA TIFF, to 8 GB, held twice while it is read (16 GB), and then
 /// 6 GB as the working space's floats. The memory policy above this
-/// crate never refuses a frame the user opens (§755), so this is the
-/// only bound such a file meets.
+/// crate never refuses a frame the user opens (§755); what a picture
+/// under the cap may take of the machine's memory is
+/// [`Asked`]'s to judge.
 pub const MAX_PICTURE_PIXELS: u64 = 500_000_000;
 
 /// Refused when a picture of `w` by `h` is past [`MAX_PICTURE_PIXELS`].
@@ -729,6 +825,160 @@ fn within_cap(w: u32, h: u32) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// The share of the machine's memory reading a picture may take, the
+/// picture counted: a half. The background's budget is a quarter, which
+/// on a 16 GB machine is under what an ordinary JPEG XL of 150 MP is
+/// counted at.
+const SHARE: u64 = 2;
+
+/// Who asked for a picture's pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Opened {
+    /// The user, for this file: a frame opened, exported, or named on
+    /// the command line. Under [`BY_HAND_PAST_MEMORY`].
+    ByHand,
+    /// Our own reads: thumbnails, previews, a neighbor made ahead, a
+    /// sort's or a mask's look at a file. Refused past the memory one
+    /// may take, whatever the policy.
+    Background,
+}
+
+/// What becomes of a picture past the memory one may take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PastMemory {
+    Refuse,
+    /// Read all the same, the log told.
+    Open,
+}
+
+/// The policy for a picture the user opens ([`Opened::ByHand`]) that is
+/// counted past the memory one may take. This is the one place it is
+/// set.
+pub const BY_HAND_PAST_MEMORY: PastMemory = PastMemory::Refuse;
+
+/// A read to be judged against the memory it may take.
+struct Asked {
+    kind: &'static str,
+    size: (u32, u32),
+    /// The most bytes the read is counted to hold at once.
+    count: u64,
+    opened: Opened,
+}
+
+impl Asked {
+    /// Refused when the count is more than its [`SHARE`] of the
+    /// machine's memory, before any of it is set aside, unless the
+    /// policy lets it through.
+    fn judged(&self) -> Result<()> {
+        self.judged_under(crate::decode::physical_memory(), BY_HAND_PAST_MEMORY)
+    }
+
+    /// [`Self::judged`] on a machine of `ram` bytes, under the policy
+    /// `by_hand`.
+    fn judged_under(&self, ram: u64, by_hand: PastMemory) -> Result<()> {
+        if self.count <= ram / SHARE {
+            return Ok(());
+        }
+        let (w, h) = self.size;
+        let refused = self.opened == Opened::Background || by_hand == PastMemory::Refuse;
+        log::warn!(
+            "a {} of {w} by {h} pixels counted at {} MiB, past half of the machine's {} MiB: {}",
+            self.kind,
+            self.count >> 20,
+            ram >> 20,
+            if refused {
+                "not read"
+            } else {
+                "read all the same"
+            }
+        );
+        if !refused {
+            return Ok(());
+        }
+        // Short enough for a status line with what is put before it; the
+        // log has what it needs.
+        Err(Error::Decode(format!(
+            "{w} by {h} pixels is too large for {:.1} GB of memory",
+            ram as f64 / (1u64 << 30) as f64,
+        )))
+    }
+}
+
+/// The most bytes taking a decoded picture into the working space holds
+/// at once, `color` its samples: a picture not in RGB beside its copy in
+/// RGB, that copy beside the working space's three floats a pixel, and
+/// for a `turned` one those floats twice.
+fn working_bytes((w, h): (u32, u32), color: image::ColorType, turned: bool) -> u64 {
+    let held = u64::from(color.bytes_per_pixel());
+    let rgb = 3 * held / u64::from(color.channel_count().max(1));
+    let copied = if color.channel_count() == 3 {
+        0
+    } else {
+        held + rgb
+    };
+    let most = copied
+        .max(rgb + FLOATS)
+        .max(if turned { 2 * FLOATS } else { 0 });
+    u64::from(w) * u64::from(h) * most
+}
+
+/// The working space's bytes a pixel.
+const FLOATS: u64 = 12;
+
+/// What a HEIF is read for, by which its reader has it judged.
+#[derive(Debug, Clone, Copy)]
+struct HeifRead {
+    opened: Opened,
+    /// The bytes of the file held in memory through the read.
+    file: u64,
+    /// Whether its samples go into the working space; else they are
+    /// handed over as they are, for a small picture.
+    floats: bool,
+    /// Whether its floats are turned upright after, which holds them
+    /// twice: where the system's decoder leaves them as stored.
+    turned: bool,
+}
+
+impl HeifRead {
+    /// What the system's decoder holds whatever the size, its threads'
+    /// frames and tables: up to 40 MB measured with libheif.
+    const DECODER: u64 = 64 << 20;
+
+    /// A read of our own for the samples, the file not held.
+    const SAMPLES: Self = Self {
+        opened: Opened::Background,
+        file: 0,
+        floats: false,
+        turned: false,
+    };
+
+    /// Refused when the image is past the memory one may take: `decoding`
+    /// bytes a pixel until its samples are ours, and then `ours` for
+    /// those, `linear` when they are floats.
+    fn judged(self, (w, h): (u32, u32), decoding: u64, ours: u64, linear: bool) -> Result<()> {
+        let a_pixel = self.a_pixel(decoding, ours, linear);
+        Asked {
+            kind: "HEIF",
+            size: (w, h),
+            count: (u64::from(w) * u64::from(h) * a_pixel)
+                .saturating_add(Self::DECODER)
+                .saturating_add(self.file),
+            opened: self.opened,
+        }
+        .judged()
+    }
+
+    /// The bytes a pixel [`Self::judged`] counts.
+    fn a_pixel(self, decoding: u64, ours: u64, linear: bool) -> u64 {
+        // For a small picture they are copied to RGB at their depth and
+        // to 8 bits at the most (`ToSrgb::rgb8`).
+        let beside = if self.floats { FLOATS } else { ours + 3 };
+        let twice = linear || (self.floats && self.turned);
+        let made = if twice { 2 * FLOATS } else { 0 };
+        decoding.max(ours + beside).max(made)
+    }
 }
 
 /// The most a TIFF's compression can expand its strips, as a ratio of
@@ -745,6 +995,15 @@ fn tiff_expansion(compression: u16) -> Option<u64> {
         5 => Some(3641),
         _ => None,
     }
+}
+
+/// The refusal of a `kind` of `len` bytes whose `w` by `h` pixels need
+/// `need`, which the log says.
+fn too_short(kind: &str, len: u64, w: u32, h: u32, need: u128) -> Error {
+    log::warn!("a {kind} of {len} bytes, whose {w} by {h} pixels need at least {need}");
+    Error::Decode(format!(
+        "this {kind} is too short for its {w} by {h} pixels; it may be damaged or cut short"
+    ))
 }
 
 /// Refused when the TIFF in `r` is too short a file for the frame its
@@ -788,10 +1047,57 @@ fn tiff_holds<R: std::io::Read + std::io::Seek>(r: &mut R) -> Result<()> {
     };
     let need = (u128::from(w) * u128::from(h) * u128::from(bits) / 8) / u128::from(expansion);
     if need > u128::from(len) {
-        return Err(Error::Decode(format!(
-            "a TIFF of {len} bytes is too short to hold its {w} by {h} pixels, \
-             which need at least {need}"
-        )));
+        return Err(too_short("TIFF", len, w, h, need));
+    }
+    Ok(())
+}
+
+/// The most pixels a byte of a JPEG can hold: every 8 by 8 block of the
+/// fullest component costs a bit at least (its DC difference), so 512.
+/// A black baseline JPEG holds about 256 a byte.
+const JPEG_PIXELS_A_BYTE: u64 = 512;
+
+/// Refused when a JPEG of `len` bytes is too short to hold the `w` by
+/// `h` pixels its frame claims ([`JPEG_PIXELS_A_BYTE`]). The size is
+/// judged before the decode. One cut short still opens, grey from
+/// there, down to that length.
+pub(crate) fn jpeg_holds(w: u32, h: u32, len: u64) -> Result<()> {
+    let need = (u64::from(w) * u64::from(h)).div_ceil(JPEG_PIXELS_A_BYTE);
+    if need > len {
+        return Err(too_short("JPEG", len, w, h, need.into()));
+    }
+    Ok(())
+}
+
+/// Refused when the PNG in `r` is too short a file for the frame its
+/// header claims: its rows' bytes, at the most Deflate expands
+/// ([`tiff_expansion`]), are more than the whole file. One whose header
+/// this cannot read is left to the decoder to refuse.
+fn png_holds<R: std::io::Read + std::io::Seek>(r: &mut R) -> Result<()> {
+    use std::io::SeekFrom;
+    const DEFLATE: u128 = 1032;
+    let len = r.seek(SeekFrom::End(0))?;
+    r.seek(SeekFrom::Start(0))?;
+    // The signature, the first chunk's length and name, and its fields.
+    let mut head = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(&mut *r, 26), &mut head)?;
+    if head.len() < 26 || &head[12..16] != b"IHDR" {
+        return Ok(());
+    }
+    let u32_at =
+        |at: usize| u32::from_be_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+    let (w, h) = (u32_at(16), u32_at(20));
+    within_cap(w, h)?;
+    let samples = match head[25] {
+        2 => 3,
+        4 => 2,
+        6 => 4,
+        _ => 1,
+    };
+    let bits = u128::from(w) * u128::from(h) * samples * u128::from(head[24]);
+    let need = bits / 8 / DEFLATE;
+    if need > u128::from(len) {
+        return Err(too_short("PNG", len, w, h, need));
     }
     Ok(())
 }
@@ -821,22 +1127,284 @@ fn decode_limits(total_bytes: u64) -> image::Limits {
     limits
 }
 
-/// The decoder for a JPEG, PNG, or TIFF `reader`, its limits set for
-/// the picture it holds: a TIFF refused when the file cannot hold what
-/// its header claims ([`tiff_holds`]), then as [`sized_decoder`]. Every
-/// reader of a picture's pixels comes here, so a picture that opens in
-/// one place opens in all.
-pub fn picture_decoder<'a, R>(mut reader: image::ImageReader<R>) -> Result<impl ImageDecoder + 'a>
+/// The decoder for a JPEG, PNG, TIFF, or JPEG XL `reader`, its limits set for
+/// the picture it holds: any but a JPEG XL, which has limits of its own
+/// ([`jxl`]), as [`held_decoder`]. Every reader of a picture's pixels
+/// comes here, so a picture that opens in one place opens in all. The
+/// read is one of our own ([`Opened::Background`]), refused when what
+/// the decoder holds is past the memory one may take; a caller that
+/// copies the picture has that judged too ([`PictureDecoder::beside`]).
+pub fn picture_decoder<'a, R>(reader: image::ImageReader<R>) -> Result<PictureDecoder<'a>>
 where
     R: std::io::BufRead + std::io::Seek + 'a,
 {
-    if reader.format() == Some(image::ImageFormat::Tiff) {
-        let mut inner = reader.into_inner();
-        tiff_holds(&mut inner)?;
-        inner.seek(std::io::SeekFrom::Start(0))?;
-        reader = image::ImageReader::with_format(inner, image::ImageFormat::Tiff);
+    let decoder = picture_decoder_for(reader, Opened::Background)?;
+    decoder.asked(decoder.decoding).judged()?;
+    Ok(decoder)
+}
+
+/// [`picture_decoder`] for who asked, its memory not judged yet.
+fn picture_decoder_for<'a, R>(
+    mut reader: image::ImageReader<R>,
+    opened: Opened,
+) -> Result<PictureDecoder<'a>>
+where
+    R: std::io::BufRead + std::io::Seek + 'a,
+{
+    // The image crate knows no JPEG XL: told by the head, whatever the
+    // name says.
+    let format = reader.format();
+    let mut inner = reader.into_inner();
+    let mut head = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(&mut inner, jxl::SIGNATURE as u64),
+        &mut head,
+    )?;
+    inner.seek(std::io::SeekFrom::Start(0))?;
+    if jxl::is_jxl(&head) {
+        let mut decoder = jxl::Decoder::new(inner)?;
+        decoder
+            .set_limits(decode_limits(decoder.total_bytes()))
+            .map_err(decode_error)?;
+        let working = decoder.working();
+        return Ok(PictureDecoder {
+            kind: "JPEG XL",
+            opened,
+            decoding: decoder.total_bytes() + working,
+            inner: Box::new(decoder),
+            working,
+        });
     }
-    sized_decoder(reader)
+    reader = image::ImageReader::new(inner);
+    if let Some(format) = format {
+        reader.set_format(format);
+    }
+    let (decoder, own) = held_decoder(reader)?;
+    let kind = match format {
+        Some(image::ImageFormat::Tiff) => "TIFF",
+        Some(image::ImageFormat::Png) => "PNG",
+        Some(image::ImageFormat::Jpeg) => "JPEG",
+        _ => "picture",
+    };
+    Ok(PictureDecoder {
+        kind,
+        opened,
+        decoding: decoder.total_bytes().saturating_add(own),
+        inner: Box::new(decoder),
+        working: 0,
+    })
+}
+
+/// [`sized_decoder`], refused when the file cannot hold what its header
+/// claims: a TIFF ([`tiff_holds`]), a PNG ([`png_holds`]), or a JPEG
+/// ([`jpeg_holds`]). With it, the bytes it holds of its own beside the
+/// picture where those go by the picture or the file: a TIFF's samples
+/// as stored, and a JPEG's file and, of a progressive one, its
+/// coefficients. A PNG's rows are few.
+fn held_decoder<'a, R>(reader: image::ImageReader<R>) -> Result<(impl ImageDecoder + 'a, u64)>
+where
+    R: std::io::BufRead + std::io::Seek + 'a,
+{
+    use image::ImageFormat;
+    use std::io::SeekFrom;
+    let Some(format) = reader.format() else {
+        return Ok((sized_decoder(reader)?, 0));
+    };
+    let mut inner = reader.into_inner();
+    let len = inner.seek(SeekFrom::End(0))?;
+    inner.seek(SeekFrom::Start(0))?;
+    let mut coefficients = 0;
+    match format {
+        ImageFormat::Tiff => tiff_holds(&mut inner)?,
+        ImageFormat::Png => png_holds(&mut inner)?,
+        ImageFormat::Jpeg => coefficients = jpeg_coefficients(&mut inner)?,
+        _ => {}
+    }
+    inner.seek(SeekFrom::Start(0))?;
+    let decoder = sized_decoder(image::ImageReader::with_format(inner, format))?;
+    if format == ImageFormat::Jpeg {
+        let (w, h) = decoder.dimensions();
+        jpeg_holds(w, h, len)?;
+    }
+    let picture = decoder.total_bytes();
+    let own = match (format, decoder.original_color_type()) {
+        (ImageFormat::Tiff, ExtendedColorType::Cmyk8 | ExtendedColorType::Cmyk16) => {
+            picture / 3 * 4
+        }
+        (ImageFormat::Tiff, _) => picture,
+        (ImageFormat::Jpeg, _) => len.saturating_add(coefficients),
+        _ => 0,
+    };
+    Ok((decoder, own))
+}
+
+/// The bytes a progressive JPEG's coefficients take while it is decoded,
+/// two a sample of each component at its own size in whole blocks; 0 for
+/// a baseline one, decoded a row of blocks at a time, and for a head
+/// with no frame, which the decoder refuses. The markers are found as
+/// the decoder finds them, bytes between segments passed over, and every
+/// one but the scan's taken to have a length.
+fn jpeg_coefficients<R: std::io::BufRead + std::io::Seek>(r: &mut R) -> Result<u64> {
+    fn byte(r: &mut impl std::io::BufRead) -> std::io::Result<Option<u8>> {
+        let b = r.fill_buf()?.first().copied();
+        r.consume(b.is_some().into());
+        Ok(b)
+    }
+    r.seek(std::io::SeekFrom::Start(2))?;
+    let mut last = 0;
+    loop {
+        let Some(mut m) = byte(r)? else { return Ok(0) };
+        if last == 0xFF {
+            // Fill bytes; a marker follows an 0xFF, not a 0.
+            while m == 0xFF || m == 0 {
+                last = m;
+                let Some(next) = byte(r)? else { return Ok(0) };
+                m = next;
+            }
+        }
+        if last == 0xFF {
+            // As much as a frame of four components, the most there are.
+            const FRAME: u64 = 8 + 3 * 4;
+            match m {
+                0xC2 => {
+                    let mut frame = Vec::new();
+                    std::io::Read::read_to_end(
+                        &mut std::io::Read::take(&mut *r, FRAME),
+                        &mut frame,
+                    )?;
+                    return Ok(frame_coefficients(&frame));
+                }
+                0xDA | 0xD9 | 0xC0 | 0xC1 | 0xC3 => return Ok(0),
+                _ => {
+                    let (Some(hi), Some(lo)) = (byte(r)?, byte(r)?) else {
+                        return Ok(0);
+                    };
+                    let len = i64::from(u16::from_be_bytes([hi, lo]));
+                    if len < 2 {
+                        return Ok(0);
+                    }
+                    r.seek_relative(len - 2)?;
+                }
+            }
+        }
+        last = m;
+    }
+}
+
+/// [`jpeg_coefficients`] of a progressive frame's segment, from its
+/// length on.
+fn frame_coefficients(frame: &[u8]) -> u64 {
+    let &[_, _, _, h1, h2, w1, w2, n, ref parts @ ..] = frame else {
+        return 0;
+    };
+    let side = |a, b| u64::from(u16::from_be_bytes([a, b]));
+    let (w, h) = (side(w1, w2), side(h1, h2));
+    let parts: Vec<_> = parts
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .take(n.into())
+        .map(|c| (u64::from(c[1] >> 4), u64::from(c[1] & 15)))
+        .collect();
+    let most = |f: fn(&(u64, u64)) -> u64| parts.iter().map(f).max().unwrap_or(1);
+    let (hmax, vmax) = (most(|c| c.0).max(1), most(|c| c.1).max(1));
+    let units = w.div_ceil(8 * hmax) * h.div_ceil(8 * vmax);
+    parts.iter().map(|c| units * c.0 * c.1 * 64 * 2).sum()
+}
+
+/// A picture file's decoder ([`picture_decoder`]), its header read.
+pub struct PictureDecoder<'a> {
+    inner: Box<dyn ImageDecoder + 'a>,
+    kind: &'static str,
+    opened: Opened,
+    decoding: u64,
+    working: u64,
+}
+
+impl PictureDecoder<'_> {
+    /// The bytes the decode may hold beside the picture, where that is by
+    /// the pixel: a JPEG XL's; 0 for the rest, whose buffers are small.
+    pub fn working(&self) -> u64 {
+        self.working
+    }
+
+    /// The bytes the decode holds at its most: the picture and what the
+    /// decoder has beside it until it is done.
+    pub fn decoding(&self) -> u64 {
+        self.decoding
+    }
+
+    /// Refused when the picture and `copies` bytes its reader makes of it
+    /// are past the memory one may take.
+    pub fn beside(&self, copies: u64) -> Result<()> {
+        self.asked(self.total_bytes().saturating_add(copies))
+            .judged()
+    }
+
+    /// [`Self::beside`] a copy in 8-bit RGB.
+    pub fn beside_rgb8(&self) -> Result<()> {
+        let (w, h) = self.dimensions();
+        self.beside(u64::from(w) * u64::from(h) * 3)
+    }
+
+    fn asked(&self, count: u64) -> Asked {
+        Asked {
+            kind: self.kind,
+            size: self.dimensions(),
+            count,
+            opened: self.opened,
+        }
+    }
+}
+
+impl ImageDecoder for PictureDecoder<'_> {
+    fn dimensions(&self) -> (u32, u32) {
+        self.inner.dimensions()
+    }
+
+    fn color_type(&self) -> image::ColorType {
+        self.inner.color_type()
+    }
+
+    fn original_color_type(&self) -> image::ExtendedColorType {
+        self.inner.original_color_type()
+    }
+
+    fn icc_profile(&mut self) -> image::ImageResult<Option<Vec<u8>>> {
+        self.inner.icc_profile()
+    }
+
+    fn exif_metadata(&mut self) -> image::ImageResult<Option<Vec<u8>>> {
+        self.inner.exif_metadata()
+    }
+
+    fn xmp_metadata(&mut self) -> image::ImageResult<Option<Vec<u8>>> {
+        self.inner.xmp_metadata()
+    }
+
+    fn iptc_metadata(&mut self) -> image::ImageResult<Option<Vec<u8>>> {
+        self.inner.iptc_metadata()
+    }
+
+    fn orientation(&mut self) -> image::ImageResult<image::metadata::Orientation> {
+        self.inner.orientation()
+    }
+
+    fn total_bytes(&self) -> u64 {
+        self.inner.total_bytes()
+    }
+
+    fn read_image(self, buf: &mut [u8]) -> image::ImageResult<()> {
+        self.inner.read_image_boxed(buf)
+    }
+
+    fn read_image_boxed(self: Box<Self>, buf: &mut [u8]) -> image::ImageResult<()> {
+        self.inner.read_image_boxed(buf)
+    }
+
+    fn set_limits(&mut self, limits: image::Limits) -> image::ImageResult<()> {
+        self.inner.set_limits(limits)
+    }
 }
 
 /// The decoder for `reader`, its head read under [`HEAD_ALLOC`],
@@ -856,20 +1424,38 @@ where
     Ok(decoder)
 }
 
-/// Read a JPEG, PNG, or TIFF (or, where one is read, a HEIF) into the
-/// working space.
+/// Read a JPEG, PNG, TIFF, or JPEG XL (or, where one is read, a HEIF)
+/// into the working space, as a read of our own
+/// ([`Opened::Background`]).
 pub fn decode_picture_path(path: &Path) -> Result<Picture> {
-    let bytes = std::fs::read(path)?;
-    decode_picture(&bytes)
+    decode_picture_path_for(path, Opened::Background)
 }
 
-/// Read a JPEG, PNG or TIFF (or, where one is read, a HEIF) held in
-/// memory into the working space.
+/// [`decode_picture_path`] for who asked.
+pub fn decode_picture_path_for(path: &Path, opened: Opened) -> Result<Picture> {
+    decode_picture_from(std::fs::read(path)?.into(), opened)
+}
+
+/// Read a JPEG, PNG, TIFF, or JPEG XL (or, where one is read, a HEIF)
+/// held in memory into the working space, as a read of our own.
 pub fn decode_picture(bytes: &[u8]) -> Result<Picture> {
+    decode_picture_from(bytes.into(), Opened::Background)
+}
+
+/// [`decode_picture`], the file let go once its samples are out of it
+/// where it is ours to let go.
+fn decode_picture_from(file: std::borrow::Cow<'_, [u8]>, opened: Opened) -> Result<Picture> {
+    let bytes = &file[..];
     #[cfg(target_os = "macos")]
     if is_heif(bytes) {
         heif_gate(bytes)?;
-        let heif = imageio::decode(bytes).inspect_err(|e| log::warn!("a HEIF: {e}"))?;
+        let read = HeifRead {
+            opened,
+            file: bytes.len() as u64,
+            floats: true,
+            turned: false,
+        };
+        let heif = imageio::decode(bytes, read).inspect_err(|e| log::warn!("a HEIF: {e}"))?;
         let tags = imageio_map::tags_of(&heif.properties);
         let mut picture = picture_of(heif.samples, heif.icc.as_deref(), Some(tags))?;
         if let Some(from) = heif.converted_from {
@@ -880,7 +1466,13 @@ pub fn decode_picture(bytes: &[u8]) -> Result<Picture> {
     #[cfg(not(target_os = "macos"))]
     if is_heif(bytes) && heif_readable() {
         heif_gate(bytes)?;
-        let heif = libheif::decode(bytes).inspect_err(|e| log::warn!("a HEIF: {e}"))?;
+        let read = HeifRead {
+            opened,
+            file: bytes.len() as u64,
+            floats: true,
+            turned: false,
+        };
+        let heif = libheif::decode(bytes, read).inspect_err(|e| log::warn!("a HEIF: {e}"))?;
         // libheif has turned the samples upright already.
         let tags = heif.header.tags();
         let mut picture = picture_of(heif.samples, heif.icc.as_deref(), Some(tags))?;
@@ -893,7 +1485,7 @@ pub fn decode_picture(bytes: &[u8]) -> Result<Picture> {
         .with_guessed_format()
         .map_err(|e| Error::Decode(e.to_string()))?;
     let format = reader.format();
-    let mut decoder = picture_decoder(reader)?;
+    let mut decoder = picture_decoder_for(reader, opened)?;
     let icc = match decoder.icc_profile() {
         Ok(Some(icc)) => Some(icc),
         // The image crate reads a TIFF's tag into no more than the
@@ -908,12 +1500,27 @@ pub fn decode_picture(bytes: &[u8]) -> Result<Picture> {
     };
     // The EXIF: a JPEG's or PNG's chunk is a bare TIFF structure; a
     // TIFF's directories are the file's own.
-    let exif_bytes = match format {
-        Some(image::ImageFormat::Tiff) => Some(bytes.to_vec()),
-        _ => decoder.exif_metadata().ok().flatten(),
+    let mut tags = match format {
+        Some(image::ImageFormat::Tiff) => read_tags(bytes),
+        _ => (decoder.exif_metadata().ok().flatten()).and_then(|e| read_tags(&e)),
     };
+    if let Some(tags) = tags.as_mut().filter(|_| jxl::is_jxl(bytes)) {
+        // Its decoder has turned it upright, as [`stance_path`] says.
+        tags.orientation = Orientation::Normal;
+    }
+    let turned = tags
+        .as_ref()
+        .is_some_and(|t| t.orientation != Orientation::Normal);
+    let len = bytes.len() as u64;
+    let after = match file {
+        std::borrow::Cow::Borrowed(_) => len,
+        std::borrow::Cow::Owned(_) => 0,
+    };
+    let working = working_bytes(decoder.dimensions(), decoder.color_type(), turned);
+    let count = (len.saturating_add(decoder.decoding)).max(after.saturating_add(working));
+    decoder.asked(count).judged()?;
     let decoded = DynamicImage::from_decoder(decoder).map_err(decode_error)?;
-    let tags = exif_bytes.as_deref().and_then(read_tags);
+    drop(file);
     picture_of(decoded, icc.as_deref(), tags)
 }
 
@@ -942,8 +1549,15 @@ pub fn heif_samples_path(
         let bytes = std::fs::read(path)?;
         if is_heif(&bytes) {
             heif_gate(&bytes)?;
-            let heif = imageio::decode_at(&bytes, long_edge)
-                .inspect_err(|e| log::warn!("{}: {e}", path.display()))?;
+            let heif = imageio::decode_at(
+                &bytes,
+                long_edge,
+                HeifRead {
+                    file: bytes.len() as u64,
+                    ..HeifRead::SAMPLES
+                },
+            )
+            .inspect_err(|e| log::warn!("{}: {e}", path.display()))?;
             let (orientation, _) = imageio_map::stance_of(&heif.properties);
             return Ok((heif.samples, heif.icc, orientation));
         }
@@ -975,6 +1589,8 @@ pub fn heif_samples_path(
         image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()?,
     )?;
     let icc = decoder.icc_profile().ok().flatten();
+    let held = decoder.decoding.saturating_add(bytes.len() as u64);
+    decoder.asked(held).judged()?;
     let decoded = DynamicImage::from_decoder(decoder).map_err(decode_error)?;
     Ok((decoded, icc, orientation))
 }
@@ -1038,22 +1654,35 @@ fn tiff_icc(bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// The transform the samples of a file with this embedded profile go
 /// through, and what that says of their space: the profile's own for
-/// a matrix/TRC one, sRGB for none or one that is not.
+/// a matrix/TRC one, a grey one's curve over sRGB's primaries and white,
+/// under which equal channels are neutral, and sRGB for none or any other.
 fn transform_of(icc: Option<&[u8]>) -> Result<(Transform, String)> {
-    Ok(match icc.map(MatrixTrc::parse) {
-        Some(Some(profile)) => {
-            let name = profile
-                .description
-                .clone()
-                .unwrap_or_else(|| "embedded profile".into());
-            (Transform::from_profile(&profile)?, name)
-        }
-        Some(None) => (
-            Transform::srgb()?,
-            "sRGB (the embedded profile is not a matrix one)".into(),
-        ),
-        None => (Transform::srgb()?, "sRGB (no profile)".into()),
-    })
+    let Some(icc) = icc else {
+        return Ok((Transform::srgb()?, "sRGB (no profile)".into()));
+    };
+    let name = |description: Option<&str>| {
+        description
+            .map_or("embedded profile", |said| {
+                jxl::space_said(said).unwrap_or(said)
+            })
+            .to_string()
+    };
+    if let Some(profile) = MatrixTrc::parse(icc) {
+        let name = name(profile.description.as_deref());
+        return Ok((Transform::from_profile(&profile)?, name));
+    }
+    if let Some(profile) = GreyTrc::parse(icc) {
+        let name = name(profile.description.as_deref());
+        let transform = Transform {
+            trc: profile.curves(),
+            ..Transform::srgb()?
+        };
+        return Ok((transform, name));
+    }
+    Ok((
+        Transform::srgb()?,
+        "sRGB (the embedded profile is not a matrix one)".into(),
+    ))
 }
 
 /// A picture file's samples taken to sRGB's, encoded: what
@@ -1141,7 +1770,7 @@ impl ToSrgb {
         };
         let mut rgb = vec![0u8; w as usize * h as usize * 3];
         if float {
-            let px = decoded.to_rgb32f();
+            let px = float_rgb(decoded);
             rgb.par_chunks_mut(3)
                 .zip(px.as_raw().par_chunks(3))
                 .for_each(|(o, p)| o.copy_from_slice(&out([p[0], p[1], p[2]])));
@@ -1173,6 +1802,16 @@ pub fn is_float(decoded: &DynamicImage) -> bool {
         decoded,
         DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_)
     )
+}
+
+/// A decoded picture's samples as RGB floats: borrowed when they are
+/// already, since a copy of a large float file is hundreds of megabytes,
+/// and converted otherwise.
+pub fn float_rgb(decoded: &DynamicImage) -> Cow<'_, image::Rgb32FImage> {
+    match decoded.as_rgb32f() {
+        Some(rgb) => Cow::Borrowed(rgb),
+        None => Cow::Owned(decoded.to_rgb32f()),
+    }
 }
 
 /// Whether a decoded picture's samples are 16 bits, which
@@ -1420,12 +2059,14 @@ fn to_working(decoded: DynamicImage, t: &Transform) -> Result<(WorkingImage, u8)
     let matrixed = |rgb: [f32; 3]| -> [f32; 3] {
         [0, 1, 2].map(|i| m[i][0] * rgb[0] + m[i][1] * rgb[1] + m[i][2] * rgb[2])
     };
-    let mut out = WorkingImage::new(w, h);
     // Each depth taken by value: a buffer already of three channels is
-    // read where it is, not copied first.
+    // read where it is, not copied first. The floats are set aside once
+    // a copy's source is gone.
+    let mut out;
     let bits = if is_float(&decoded) {
         // Floats are linear already; the curve is a name only.
         let px = decoded.into_rgb32f();
+        out = WorkingImage::new(w, h);
         out.data
             .par_chunks_mut(3)
             .zip(px.as_raw().par_chunks(3))
@@ -1436,6 +2077,7 @@ fn to_working(decoded: DynamicImage, t: &Transform) -> Result<(WorkingImage, u8)
         32
     } else if is_sixteen(&decoded) {
         let px = decoded.into_rgb16();
+        out = WorkingImage::new(w, h);
         let luts: [Vec<f32>; 3] = [t.trc[0].lut(16), t.trc[1].lut(16), t.trc[2].lut(16)];
         out.data
             .par_chunks_mut(3)
@@ -1451,6 +2093,7 @@ fn to_working(decoded: DynamicImage, t: &Transform) -> Result<(WorkingImage, u8)
         16
     } else {
         let px = decoded.into_rgb8();
+        out = WorkingImage::new(w, h);
         let luts: [Vec<f32>; 3] = [t.trc[0].lut(8), t.trc[1].lut(8), t.trc[2].lut(8)];
         out.data
             .par_chunks_mut(3)
@@ -1490,21 +2133,7 @@ impl MatrixTrc {
         if bytes.len() < 132 || &bytes[16..20] != b"RGB " || &bytes[20..24] != b"XYZ " {
             return None;
         }
-        let u32_at = |at: usize| -> Option<u32> {
-            bytes
-                .get(at..at + 4)
-                .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
-        };
-        let count = u32_at(128)? as usize;
-        let mut tags = std::collections::HashMap::new();
-        for i in 0..count {
-            let at = 132 + i * 12;
-            let sig = bytes.get(at..at + 4)?;
-            let offset = u32_at(at + 4)? as usize;
-            let size = u32_at(at + 8)? as usize;
-            let data = bytes.get(offset..offset.checked_add(size)?)?;
-            tags.insert([sig[0], sig[1], sig[2], sig[3]], data);
-        }
+        let tags = profile_tags(bytes)?;
         let xyz = |sig: &[u8; 4]| -> Option<[f64; 3]> {
             let d = tags.get(sig)?;
             if d.len() < 20 || &d[0..4] != b"XYZ " {
@@ -1545,6 +2174,60 @@ impl MatrixTrc {
             }
         }
     }
+}
+
+/// What a grey ICC profile says: one curve, to the light of a neutral,
+/// with its description when it has one.
+struct GreyTrc {
+    trc: Trc,
+    description: Option<String>,
+}
+
+impl GreyTrc {
+    /// The profile's curve; none for a profile that is not grey to XYZ,
+    /// or that cannot be read, or whose curve gives no light for some
+    /// 16-bit value (a negative gamma's black). One to Lab has a curve
+    /// to lightness, not to light, and is not read.
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < 132 || &bytes[16..20] != b"GRAY" || &bytes[20..24] != b"XYZ " {
+            return None;
+        }
+        let tags = profile_tags(bytes)?;
+        let trc = parse_curve(tags.get(b"kTRC")?)?;
+        if !trc.lut(16).iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        Some(Self {
+            trc,
+            description: tags.get(b"desc").and_then(|d| parse_description(d)),
+        })
+    }
+
+    /// The curve for each of three equal channels.
+    fn curves(self) -> [Trc; 3] {
+        [self.trc.clone(), self.trc.clone(), self.trc]
+    }
+}
+
+/// A profile's tags by their signatures; none when its table runs past
+/// its end.
+fn profile_tags(bytes: &[u8]) -> Option<std::collections::HashMap<[u8; 4], &[u8]>> {
+    let u32_at = |at: usize| -> Option<u32> {
+        bytes
+            .get(at..at + 4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let count = u32_at(128)? as usize;
+    let mut tags = std::collections::HashMap::new();
+    for i in 0..count {
+        let at = 132 + i * 12;
+        let sig = bytes.get(at..at + 4)?;
+        let offset = u32_at(at + 4)? as usize;
+        let size = u32_at(at + 8)? as usize;
+        let data = bytes.get(offset..offset.checked_add(size)?)?;
+        tags.insert([sig[0], sig[1], sig[2], sig[3]], data);
+    }
+    Some(tags)
 }
 
 /// A profile's media white. A version 4 profile's `wtpt` is D50 by
@@ -1693,6 +2376,23 @@ mod tests {
     use ::rawler::tags::ExifTag;
     use image::ImageEncoder;
     use std::io::Cursor;
+
+    /// A picture of RGB floats is lent as it is, not copied; another
+    /// kind is converted as the image crate does it.
+    #[test]
+    fn rgb_floats_are_borrowed_and_the_rest_converted() {
+        let rgb = image::Rgb32FImage::from_fn(3, 2, |x, y| image::Rgb([x as f32, y as f32, 0.5]));
+        let decoded = DynamicImage::ImageRgb32F(rgb.clone());
+        let lent = float_rgb(&decoded);
+        assert!(matches!(lent, Cow::Borrowed(_)));
+        assert_eq!(*lent, rgb);
+        let rgba =
+            image::Rgba32FImage::from_fn(3, 2, |x, y| image::Rgba([x as f32, y as f32, 0.5, 0.25]));
+        let decoded = DynamicImage::ImageRgba32F(rgba);
+        let made = float_rgb(&decoded);
+        assert!(matches!(made, Cow::Owned(_)));
+        assert_eq!(*made, decoded.to_rgb32f());
+    }
 
     /// A float picture's NaN comes in as zero and its infinity as the
     /// half float's largest, each channel on its own, before the matrix
@@ -2030,6 +2730,84 @@ mod tests {
         let want = to.linear(lin);
         for i in 0..3 {
             assert!((got[i] as f32 - want[i] * 255.0).abs() <= 0.6);
+        }
+    }
+
+    /// A grey profile of this curve, to `pcs`.
+    pub(super) fn grey_profile(curve: &[u8], pcs: &[u8; 4], name: &str) -> Vec<u8> {
+        let mut icc = profile_with(
+            SRGB_RED,
+            SRGB_GREEN,
+            SRGB_BLUE,
+            name,
+            vec![(*b"kTRC", curve.to_vec())],
+        );
+        icc[16..20].copy_from_slice(b"GRAY");
+        icc[20..24].copy_from_slice(pcs);
+        icc
+    }
+
+    /// Gamma 2.2 as a profile's one entry holds it, in 256ths.
+    const GAMMA_22: &[u8] = b"curv\0\0\0\0\0\0\0\x01\x02\x33";
+
+    /// A grey file is read by its profile's curve, at 8 and 16 bits, as
+    /// a neutral of that light, and its thumbnail agrees.
+    #[test]
+    fn a_grey_profiles_curve_is_read() {
+        let icc = grey_profile(GAMMA_22, b"XYZ ", "Grey here");
+        let to = ToSrgb::of_profile(Some(&icc)).unwrap();
+        assert!(!to.is_srgb());
+        let sixteen: Vec<u16> = (0..64 * 64).map(|i| (i % 64) as u16 * 1040).collect();
+        let eight: Vec<u8> = sixteen.iter().map(|v| (v >> 8) as u8).collect();
+        let tags = crate::exif::Tags::Nothing;
+        let mut files = [Cursor::new(Vec::new()), Cursor::new(Vec::new())];
+        crate::exif::write_grey16_tiff_tagged(&mut files[0], 64, 64, &sixteen, Some(&icc), tags)
+            .unwrap();
+        crate::exif::write_grey8_tiff_tagged(&mut files[1], 64, 64, &eight, Some(&icc), tags)
+            .unwrap();
+        for (file, bits) in files.into_iter().zip([16u8, 8]) {
+            let bytes = file.into_inner();
+            let pic = decode_picture(&bytes).unwrap();
+            assert_eq!((pic.space.as_str(), pic.bits), ("Grey here", bits));
+            // No light of its own to balance from: sRGB's white, as before.
+            assert_eq!(pic.white, RgbSpace::SRGB.white);
+            let thumb = to.rgb8(&image::load_from_memory(&bytes).unwrap());
+            for x in 0..64 {
+                let v = match bits {
+                    16 => f32::from(sixteen[x]) / 65535.0,
+                    _ => f32::from(eight[x]) / 255.0,
+                };
+                let want = v.powf(563.0 / 256.0);
+                let got = pic.image.pixel(x, 5);
+                assert!(
+                    got.iter().all(|g| (g - want).abs() < 1e-5),
+                    "{bits} bits, {v}: {got:?} for {want}"
+                );
+                let level = f32::from(thumb.get_pixel(x as u32, 5)[1]);
+                let want = 255.0 * crate::color::srgb_encode(want);
+                assert!((level - want).abs() <= 0.6, "{level} for {want}");
+            }
+        }
+        // Under sRGB's own curve the samples stay as they are.
+        let srgb = grey_profile(&srgb_table(1024), b"XYZ ", "sGray here");
+        assert!(ToSrgb::of_profile(Some(&srgb)).unwrap().is_srgb());
+        // A curve to lightness is not one to light, a table cut short is
+        // none, and gamma -1 has no light for black: taken as sRGB, as
+        // any profile not read is.
+        let lab = grey_profile(GAMMA_22, b"Lab ", "Lab here");
+        let negative = b"para\0\0\0\0\0\0\0\0\xff\xff\0\0";
+        let negative = grey_profile(negative, b"XYZ ", "Negative here");
+        // And one whose light runs out between two 8-bit values alone:
+        // (x - 1/512)^-1 above 1/1024.
+        let between = [
+            &b"para\0\0\0\0\0\x03\0\0\xff\xff\0\0\0\x01\0\0"[..],
+            b"\xff\xff\xff\x80\0\0\0\0\0\0\0\x40",
+        ]
+        .concat();
+        let between = grey_profile(&between, b"XYZ ", "Between here");
+        for icc in [&lab[..], &icc[..200], &negative, &between] {
+            assert!(GreyTrc::parse(icc).is_none());
+            assert!(transform_of(Some(icc)).unwrap().1.starts_with("sRGB ("));
         }
     }
 
@@ -2412,6 +3190,150 @@ mod tests {
         z.finish().unwrap()
     }
 
+    /// The policy, at each of its settings: past half of the machine's
+    /// memory a read of our own is always refused, and a picture opened
+    /// by hand as the policy says; at half, both are read. The refusal
+    /// says the picture's size and what the machine has, in a status
+    /// line's length.
+    #[test]
+    fn a_picture_past_its_memory_follows_the_policy_by_hand_alone() {
+        use Opened::{Background, ByHand};
+        use PastMemory::{Open, Refuse};
+        const GB: u64 = 1 << 30;
+        let judged = |opened, by_hand, count| {
+            let asked = Asked {
+                kind: "TIFF",
+                size: (24000, 17000),
+                count,
+                opened,
+            };
+            asked
+                .judged_under(8 * GB, by_hand)
+                .map_err(|e| e.to_string())
+        };
+        for opened in [ByHand, Background] {
+            for by_hand in [Refuse, Open] {
+                assert_eq!(judged(opened, by_hand, 4 * GB), Ok(()));
+                let past = judged(opened, by_hand, 4 * GB + 1);
+                if (opened, by_hand) == (ByHand, Open) {
+                    assert_eq!(past, Ok(()));
+                } else {
+                    let said = "decode failed: 24000 by 17000 pixels is too large for \
+                                8.0 GB of memory";
+                    assert_eq!(past, Err(said.to_string()));
+                    assert!("failed: ".len() + said.len() <= 100);
+                }
+            }
+        }
+        assert_eq!(BY_HAND_PAST_MEMORY, Refuse);
+    }
+
+    /// A progressive JPEG's coefficients are counted by its components'
+    /// own sizes in whole blocks; a baseline one has none.
+    #[test]
+    fn a_jpegs_coefficients_are_counted_when_it_is_progressive() {
+        let frame = |marker: u8, parts: &[u8]| {
+            let mut f = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 1, 2, 0xFF, 0xFF, marker];
+            f.extend([
+                0,
+                8 + 3 * parts.len() as u8,
+                8,
+                0,
+                17,
+                0,
+                33,
+                parts.len() as u8,
+            ]);
+            for (i, &p) in parts.iter().enumerate() {
+                f.extend([i as u8, p, 0]);
+            }
+            jpeg_coefficients(&mut std::io::Cursor::new(f)).unwrap()
+        };
+        // 33 by 17: 5 by 3 blocks, or 3 by 2 units of 2 by 2.
+        assert_eq!(frame(0xC2, &[0x11; 3]), 15 * 3 * 128);
+        assert_eq!(frame(0xC2, &[0x22, 0x11, 0x11]), 6 * 6 * 128);
+        assert_eq!(frame(0xC2, &[0x11]), 15 * 128);
+        // Four, as a CMYK one has, its last at full size.
+        assert_eq!(frame(0xC2, &[0x11; 4]), 15 * 4 * 128);
+        assert_eq!(frame(0xC2, &[0x22, 0x11, 0x11, 0x22]), 6 * 10 * 128);
+        assert_eq!(frame(0xC0, &[0x11; 3]), 0);
+        assert_eq!(frame(0xC2, &[]), 0);
+    }
+
+    /// A progressive JPEG's frame is found where the decoder finds it:
+    /// past bytes between segments, past a segment whose marker says
+    /// nothing, and past a long run of fill bytes, read through and not
+    /// sought one by one.
+    #[test]
+    fn a_jpegs_coefficients_are_found_past_what_the_decoder_skips() {
+        /// A file that counts its seeks.
+        struct Sought(std::io::Cursor<Vec<u8>>, usize);
+        impl std::io::Read for Sought {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.0.read(buf)
+            }
+        }
+        impl std::io::Seek for Sought {
+            fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+                self.1 += 1;
+                self.0.seek(to)
+            }
+        }
+        // 16 by 16, three components of full size, each block's one bit
+        // saying no change.
+        let mut whole = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0];
+        whole.extend([1; 64]);
+        whole.extend([0xFF, 0xC2, 0, 17, 8, 0, 16, 0, 16, 3]);
+        whole.extend([1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]);
+        whole.extend([0xFF, 0xC4, 0, 20, 0, 1]);
+        whole.extend([0; 16]);
+        whole.extend([0xFF, 0xDA, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 0, 0]);
+        whole.extend([0, 0, 0xFF, 0xD9]);
+        let plain = jpeg_coefficients(&mut std::io::Cursor::new(&whole)).unwrap();
+        assert_eq!(plain, 4 * 3 * 128);
+        for between in [
+            vec![1, 2, 3, 4, 5],
+            vec![0xFF, 0x00, 0x07],
+            vec![0xFF, 0xD0, 0, 4, 9, 9],
+            vec![0xFF, 0x02, 0, 4, 9, 9],
+            vec![0xFF; 1 << 20],
+        ] {
+            // After the first segment: the format is told by the head.
+            let mut bytes = whole[..71].to_vec();
+            bytes.extend(&between);
+            bytes.extend(&whole[71..]);
+            let said = &between[..between.len().min(6)];
+            assert!(image::load_from_memory(&bytes).is_ok(), "{said:?}");
+            let mut file = std::io::BufReader::new(Sought(std::io::Cursor::new(bytes), 0));
+            assert_eq!(jpeg_coefficients(&mut file).unwrap(), plain, "{said:?}");
+            assert!(
+                file.get_ref().1 < 20,
+                "{said:?}: {} seeks",
+                file.get_ref().1
+            );
+        }
+    }
+
+    /// A HEIF's floats are counted twice when we turn them, and a small
+    /// picture's samples, which are not floats, are not.
+    #[test]
+    fn a_heif_we_turn_is_counted_with_its_floats_twice() {
+        let read = |floats, turned| HeifRead {
+            floats,
+            turned,
+            ..HeifRead::SAMPLES
+        };
+        // Four samples of 8 bits and of 16, as the Mac's are drawn.
+        for (ours, upright) in [(4, 16), (8, 20)] {
+            assert_eq!(read(true, false).a_pixel(2 * ours, ours, false), upright);
+            assert_eq!(read(true, true).a_pixel(2 * ours, ours, false), 24);
+            assert_eq!(
+                read(false, true).a_pixel(2 * ours, ours, false),
+                2 * ours + 3
+            );
+        }
+    }
+
     /// A TIFF too short a file for the frame its header claims, at the
     /// most its compression expands, is refused before the decoder sets
     /// a buffer aside for it.
@@ -2420,13 +3342,13 @@ mod tests {
         let cut = tiff_head(12735, 10552, 3, 16);
         let err = decode_picture(&cut).err().unwrap().to_string();
         assert!(
-            err.contains("too short to hold its 12735 by 10552"),
+            err.contains("too short for its 12735 by 10552 pixels"),
             "{err}"
         );
         let mut deflate = tiff_head_with(12735, 10552, 3, 16, 8, 100);
         deflate.extend([0; 100]);
         let err = decode_picture(&deflate).err().unwrap().to_string();
-        assert!(err.contains("too short to hold"), "{err}");
+        assert!(err.contains("too short for"), "{err}");
     }
 
     /// Each compression's bound holds at the byte: a file as long as
@@ -2514,6 +3436,79 @@ mod tests {
         assert_eq!(stance_of(&head).unwrap().1, Some((65000, 65000)));
     }
 
+    /// A small grey JPEG or PNG, its header made to claim `w` by `h`.
+    fn claiming(format: image::ImageFormat, w: u16, h: u16) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        DynamicImage::new_luma8(8, 8)
+            .write_to(&mut Cursor::new(&mut bytes), format)
+            .unwrap();
+        match format {
+            image::ImageFormat::Jpeg => {
+                let frame = bytes.windows(2).position(|b| b == [0xFF, 0xC0]).unwrap();
+                bytes[frame + 5..frame + 7].copy_from_slice(&h.to_be_bytes());
+                bytes[frame + 7..frame + 9].copy_from_slice(&w.to_be_bytes());
+            }
+            _ => {
+                bytes[16..20].copy_from_slice(&u32::from(w).to_be_bytes());
+                bytes[20..24].copy_from_slice(&u32::from(h).to_be_bytes());
+                let crc = crc32(&bytes[12..29]);
+                bytes[29..33].copy_from_slice(&crc.to_be_bytes());
+            }
+        }
+        bytes
+    }
+
+    /// PNG's checksum of a chunk.
+    fn crc32(bytes: &[u8]) -> u32 {
+        !bytes.iter().fold(!0u32, |crc, &b| {
+            (0..8).fold(crc ^ u32::from(b), |c, _| {
+                (c >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(c & 1))
+            })
+        })
+    }
+
+    /// A JPEG or a PNG too short for the size it claims is refused
+    /// before its frame is set aside, with the reason; its head is
+    /// still read.
+    #[test]
+    fn a_picture_too_short_for_its_frame_is_refused() {
+        for format in [image::ImageFormat::Jpeg, image::ImageFormat::Png] {
+            let bytes = claiming(format, 20_000, 20_000);
+            let err = decode_picture(&bytes).err().map(|e| e.to_string());
+            assert!(
+                err.as_deref().is_some_and(|e| e.contains("too short")),
+                "{format:?}: {err:?}"
+            );
+            assert_eq!(stance_of(&bytes).unwrap().1, Some((20_000, 20_000)));
+        }
+    }
+
+    /// The pictures that hold the most pixels a byte, one flat black
+    /// each, open: they stay inside [`JPEG_PIXELS_A_BYTE`] and
+    /// Deflate's bound.
+    #[test]
+    fn a_flat_picture_near_the_bound_opens() {
+        for format in [image::ImageFormat::Jpeg, image::ImageFormat::Png] {
+            let mut bytes = Vec::new();
+            DynamicImage::new_luma8(6000, 4000)
+                .write_to(&mut Cursor::new(&mut bytes), format)
+                .unwrap();
+            eprintln!("{format:?}: {} pixels a byte", 24_000_000 / bytes.len());
+            decode_picture(&bytes).unwrap();
+        }
+    }
+
+    /// A JPEG cut short still opens, grey from there on.
+    #[test]
+    fn a_jpeg_cut_short_still_opens() {
+        let mut bytes = Vec::new();
+        DynamicImage::new_luma8(2000, 2000)
+            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Jpeg)
+            .unwrap();
+        bytes.truncate(bytes.len() * 3 / 4);
+        decode_picture(&bytes).unwrap();
+    }
+
     fn bytemuck_bytes(v: &[u16]) -> Vec<u8> {
         v.iter().flat_map(|s| s.to_ne_bytes()).collect()
     }
@@ -2533,7 +3528,8 @@ mod tests {
         assert_eq!(is_picture_path(Path::new("IMG_0001.HEIC")), heif);
         assert_eq!(is_picture_path(Path::new("x.heif")), heif);
         assert_eq!(is_picture_path(Path::new("x.HIF")), heif);
-        assert_eq!(EXTENSIONS[5..], HEIF_EXTENSIONS);
+        assert_eq!(EXTENSIONS[6..], HEIF_EXTENSIONS);
+        assert!(is_picture_path(Path::new("x.JXL")));
         assert!(is_heif_path(Path::new("a.HeIc")));
         assert!(!is_heif_path(Path::new("a.jpg")));
         assert!(is_heif_path(Path::new("a.HIF")));
@@ -2577,7 +3573,7 @@ mod tests {
                 std::fs::write(&path, &bytes).unwrap();
                 // A picture by its name; its listing reads the head.
                 assert_eq!(is_picture_path(&path), heif_readable(), "{name}");
-                assert_eq!(is_hdr_heif_file(&path), heif_readable(), "{name}");
+                assert_eq!(is_hdr_file(&path), heif_readable(), "{name}");
                 if heif_readable() {
                     let said = |e: Error| e.to_string();
                     let wants = "PQ or HLG";
@@ -2602,7 +3598,7 @@ mod tests {
         assert!(heif_gate(&cut).is_ok());
         // A path with no file is a picture by its name, and not HDR.
         assert_eq!(is_picture_path(Path::new("none/x.hif")), heif_readable());
-        assert!(!is_hdr_heif_file(Path::new("none/x.hif")));
+        assert!(!is_hdr_file(Path::new("none/x.hif")));
     }
 
     /// A file with a HEIF's head and nothing a decoder can read is
@@ -2813,6 +3809,63 @@ mod tests {
         // Not a picture at all.
         std::fs::write(&cut, b"nothing like a picture").unwrap();
         assert!(probe_path(&cut).is_err());
+        crate::testing::remove_dir_retry(path.parent().unwrap());
+    }
+
+    /// A picture's head that is all fill bytes (an erased card's 0xFF),
+    /// or all empty chunks, is read on in steps worth a read each, not
+    /// a few bytes a time with the walk begun again at each: a file of
+    /// some MB of it would hold a worker for hours.
+    #[test]
+    fn a_head_of_nothing_but_padding_is_read_in_few_steps() {
+        /// A reader that counts what it is asked.
+        struct Counted<'a>(Cursor<&'a [u8]>, usize);
+        impl std::io::Read for Counted<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.1 += 1;
+                self.0.read(buf)
+            }
+        }
+        const LONG: usize = PROBE_HEAD + (16 << 10);
+        let mut jpeg = vec![0xFF; LONG];
+        jpeg[1] = 0xD8;
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        while png.len() < LONG {
+            png.extend_from_slice(b"\0\0\0\0teSt\0\0\0\0");
+        }
+        for (container, file) in [(Container::Jpeg, jpeg), (Container::Png, png)] {
+            let (head, rest) = file.split_at(PROBE_HEAD);
+            let mut rest = Counted(Cursor::new(rest), 0);
+            let exif = container.read_exif(&mut rest, head.to_vec()).unwrap();
+            assert!(exif.is_none());
+            assert!(rest.1 <= 64, "{} reads for 16 KB", rest.1);
+        }
+    }
+
+    /// The same head of padding, some MB of it, with a picture's own
+    /// segments after: the size and the EXIF past it are still found,
+    /// by the stance's walk and by the probe's.
+    #[test]
+    fn a_picture_after_a_long_head_of_padding_still_says_what_it_is() {
+        use image::codecs::jpeg::JpegEncoder;
+        use image::{ExtendedColorType, ImageEncoder};
+        let px = [128u8; 4 * 3 * 3];
+        let mut jpeg = Vec::new();
+        let mut enc = JpegEncoder::new_with_quality(&mut jpeg, 95);
+        enc.set_exif_metadata(exif_payload()).unwrap();
+        enc.write_image(&px, 4, 3, ExtendedColorType::Rgb8).unwrap();
+        let mut padded = vec![0xFF, 0xD8];
+        padded.resize(4 << 20, 0xFF);
+        padded.extend_from_slice(&jpeg[2..]);
+        let path = scratch("padded.jpg");
+        std::fs::write(&path, &padded).unwrap();
+        let (_, size) = head_stance(&path).unwrap().expect("a whole head");
+        assert_eq!(size, Some((4, 3)));
+        assert_eq!(probe_path(&path).unwrap().make, "Canon");
+        // Padding to the file's end: nothing said, and no error.
+        std::fs::write(&path, &padded[..4 << 20]).unwrap();
+        assert_eq!(head_stance(&path).unwrap(), None);
+        assert_eq!(probe_path(&path).unwrap(), Probe::default());
         crate::testing::remove_dir_retry(path.parent().unwrap());
     }
 }

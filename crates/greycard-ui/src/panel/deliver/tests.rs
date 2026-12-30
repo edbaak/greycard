@@ -427,6 +427,48 @@ fn a_fills_sign_asks_again_or_offers_its_model() {
     assert_eq!(missed_rows(&app), [0, 3]);
 }
 
+/// A Fill refused for the system's memory and one cut short each say so,
+/// beside one whose model failed; each has the sign that asks again.
+#[test]
+fn a_fill_short_of_memory_or_cut_short_says_so() {
+    use crate::testing::{folder, land_develop, state_for, window};
+    use crate::worker::FillReport;
+    let app = window(1);
+    let (state, _worker) = state_for(&app, folder(1));
+    with_a_fill(&app, &state);
+    let left = |why: &str| vec![("Fill 2".to_string(), why.to_string())];
+    let named = || vec!["Fill 2".to_string()];
+    for (fills, words) in [
+        (
+            FillReport {
+                failed: left("short"),
+                no_memory: named(),
+                ..FillReport::default()
+            },
+            "Fill 2 left as it was: not enough memory for the fill",
+        ),
+        (
+            FillReport {
+                failed: left("ended"),
+                cut_short: named(),
+                ..FillReport::default()
+            },
+            "Fill 2 left as it was: the fill was stopped before it finished",
+        ),
+        (
+            FillReport {
+                failed: left("bad input"),
+                ..FillReport::default()
+            },
+            "Fill 2 left as it was: the fill model failed",
+        ),
+    ] {
+        let status = land_develop(&app, &state, LearnedReport::Off, fills);
+        assert_eq!(status, words);
+        assert_eq!(missed_rows(&app), [0, 1], "{words}");
+    }
+}
+
 /// A removal waiting on its model, on a card under the remove's
 /// need, is not offered the download: the card could never run it.
 #[test]
@@ -793,6 +835,8 @@ fn the_sheet_picks_saves_marks_and_deletes_presets() {
     state.borrow_mut().window.batch = true;
     let web = Sheet {
         size: "2048".into(),
+        // Kept with the preset though this size does not read it.
+        enlarge: "1.5x".into(),
         quality: 85.0,
         mark: sheet::MARK_TEXT.into(),
         mark_text: "© me".into(),
@@ -1069,21 +1113,20 @@ fn a_pick_a_save_and_a_delete_are_written_at_once() {
     crate::testing::remove_dir_retry(&dir);
 }
 
-/// What the sheet's Folder row says, as the sheet asks it.
+/// The folder the sheet's Output folder row shows, as the sheet asks it;
+/// empty for beside each original.
 fn row(app: &App, room: i32) -> String {
-    let typed = app.get_export_subfolder();
-    app.invoke_export_folder_line(typed, "".into(), 0, app.get_export_folder_turn(), room)
+    app.invoke_export_folder_line(app.get_export_place(), app.get_export_folder_turn(), room)
         .to_string()
 }
 
-/// The Folder row shows where Export writes: the frame's own folder
-/// until one is chosen, then the folder last chosen, in this run and
-/// after a restart (the settings file). Its Choose button opens the
-/// chooser on the folder shown, and an answer is the new folder, in
-/// the row and in the file; a cancel leaves it. A preset that names
-/// a subfolder shows that beside each original and leaves the
-/// remembered folder alone; one that names none shows the remembered
-/// folder, and its chooser opens there.
+/// The Output folder row shows where Export writes: beside each original
+/// until a folder is chosen, then that folder, in this run and after a
+/// restart (the settings file). Its Choose button opens the chooser on
+/// the folder shown, or the frame's own, and an answer is the new folder,
+/// in the row and in the file; a cancel leaves it. Reset goes back to
+/// beside each original, and the chooser still opens on the folder. A
+/// preset brings its own place, and leaves the remembered folder alone.
 #[test]
 fn the_folder_row_shows_where_the_export_goes_and_choose_sets_it() {
     let app = crate::testing::window(1);
@@ -1101,11 +1144,17 @@ fn the_folder_row_shows_where_the_export_goes_and_choose_sets_it() {
     }
     let shown = |p: &Path| p.display().to_string();
 
-    // Nothing chosen yet: the frame's own folder.
-    assert_eq!(sheet_folder(&state.borrow(), &raw), dir.join("shoot"));
-    assert_eq!(row(&app, 500), shown(&dir.join("shoot")));
+    // Nothing chosen yet: beside each original, and nothing to reset.
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 1400.0));
+    app.set_export_open(true);
+    let words = || crate::testing::label_of(&app, "ExportSheet::folder-beside-text");
+    let reset = "ExportSheet::folder-reset-button";
+    assert_eq!(row(&app, 500), "");
+    assert_eq!(words(), crate::i18n::text("Beside each original"));
+    assert_eq!(crate::testing::count_id(&app, reset), 0);
 
-    // Choose: the chooser opens on the folder shown, and its
+    // Choose: the chooser opens on the frame's own folder, and its
     // answer is the row's and the file's at once.
     CHOSEN.with(|c| *c.borrow_mut() = Some(Some(out.clone())));
     app.invoke_export_folder_choose();
@@ -1140,6 +1189,16 @@ fn the_folder_row_shows_where_the_export_goes_and_choose_sets_it() {
         "{narrow}"
     );
 
+    // Reset: beside each original, and the chooser still opens where
+    // the last answer was.
+    let (at, size) = crate::testing::by_id(&app, reset);
+    crate::testing::click(&app, at.x + size.width / 2.0, at.y + size.height / 2.0);
+    assert_eq!(app.get_export_place(), sheet::BESIDE);
+    assert_eq!(row(&app, 500), "");
+    assert_eq!(words(), crate::i18n::text("Beside each original"));
+    assert_eq!(crate::testing::count_id(&app, reset), 0);
+    assert_eq!(sheet_folder(&state.borrow(), &raw), out);
+
     // A preset with a subfolder: beside each original, the
     // remembered folder kept.
     state.borrow_mut().work.export_presets = vec![
@@ -1152,33 +1211,31 @@ fn the_folder_row_shows_where_the_export_goes_and_choose_sets_it() {
         },
         ExportPreset {
             name: "Plain".into(),
-            sheet: Sheet::default(),
+            sheet: Sheet {
+                place: sheet::IN_FOLDER.into(),
+                ..Sheet::default()
+            },
         },
     ];
     app.invoke_export_preset_chosen("Beside".into());
-    assert_eq!(row(&app, 500), "web beside each original");
+    assert_eq!(row(&app, 500), "");
     assert_eq!(sheet_folder(&state.borrow(), &raw), out);
-    // Choosing a folder there clears the subfolder, which would
-    // otherwise still win, and the preset reads as edited.
+    // Choosing a folder there keeps the subfolder and makes it in the
+    // folder chosen, and the preset reads as edited.
     let other = dir.join("other");
     CHOSEN.with(|c| *c.borrow_mut() = Some(Some(other.clone())));
     app.invoke_export_folder_choose();
-    assert_eq!(app.get_export_subfolder(), "");
+    assert_eq!(app.get_export_subfolder(), "web");
+    assert_eq!(app.get_export_place(), sheet::IN_FOLDER);
     assert!(app.get_export_preset_edited());
     assert_eq!(row(&app, 500), shown(&other));
 
-    // A preset with none: the remembered folder, and Choose opens
-    // the chooser there.
+    // One kept in the Output folder: the remembered folder, and Choose
+    // opens the chooser there.
     app.invoke_export_preset_chosen("Plain".into());
     assert_eq!(row(&app, 500), shown(&other));
     app.invoke_export_folder_choose();
     assert_eq!(ASKED.with(|a| a.borrow_mut().take()), Some(other.clone()));
-
-    // A subfolder the export refuses: the row says nothing, the line
-    // under the field says why.
-    app.set_export_subfolder("../out".into());
-    assert_eq!(row(&app, 500), "");
-    app.set_export_subfolder("".into());
 
     // After a restart, last, since a second window's state is the
     // one this thread's callbacks find from then on: the close
@@ -1194,6 +1251,7 @@ fn the_folder_row_shows_where_the_export_goes_and_choose_sets_it() {
     {
         let mut st = second.borrow_mut();
         st.work.export_last_folder = crate::panel::startup::remembered_folder(&kept);
+        show_sheet(&app2, &kept.shared.export);
         st.current = Some(0);
     }
     assert_eq!(row(&app2, 500), shown(&other));
@@ -1224,6 +1282,7 @@ fn the_name_line_is_the_first_frame_s_file_under_the_pattern() {
         st.current = Some(4);
         st.views.picked = (2..12).collect();
         st.work.export_last_folder = Some(PathBuf::from("/out"));
+        app.set_export_place(crate::sheet::IN_FOLDER.into());
     }
     app.set_set_count(10);
     // Tall enough that the name line is not scrolled out of view.
@@ -1234,7 +1293,9 @@ fn the_name_line_is_the_first_frame_s_file_under_the_pattern() {
         app.invoke_export_name_example(
             app.get_export_name(),
             app.get_export_subfolder(),
+            app.get_export_place(),
             app.get_export_format(),
+            app.get_export_metadata(),
             "".into(),
             0,
             10,
@@ -1260,19 +1321,85 @@ fn the_name_line_is_the_first_frame_s_file_under_the_pattern() {
     // Beside the frame, the name the editor writes there.
     app.set_export_subfolder("web".into());
     assert_eq!(line(), "101.png");
+    app.set_export_place(sheet::BESIDE.into());
+    assert_eq!(line(), "101.png");
     app.set_export_subfolder("".into());
-    state.borrow_mut().work.export_last_folder = None;
-    assert_eq!(line(), "101.greycard.png");
+    assert_eq!(line(), "101.png");
+
+    // Under Metadata None too: only a JPEG of a raw's own name is told
+    // from the camera's by it.
+    app.set_export_metadata("None".into());
+    assert_eq!(line(), "101.png");
+    assert_eq!(shown(), "101.png");
+    app.set_export_metadata("All".into());
+
+    // The frame's title, and the file's name for one it has not got.
+    app.set_export_name("{title}".into());
+    assert_eq!(line(), "IMG_0002.png");
+    assert!(!app.invoke_export_name_refused(app.get_export_name()));
+    state.borrow_mut().sidecars[2].meta.title = "Dusk".into();
+    assert_eq!(line(), "Dusk.png");
 
     // A pattern that names no file: the frame's own name, flagged.
     app.set_export_name("{name}-{lens}".into());
-    assert_eq!(line(), "IMG_0002.greycard.png");
+    assert_eq!(line(), "IMG_0002.png");
     assert!(app.invoke_export_name_refused(app.get_export_name()));
 
     // Kept with the last settings.
     app.set_export_name("{date}_{seq}".into());
     let kept = crate::panel::startup::remember(&app);
     assert_eq!(kept.shared.export.name, "{date}_{seq}");
+}
+
+/// A subfolder in the Output folder: made there as the set's first
+/// frame goes in, frames of two folders into the one, and nothing made
+/// beside either. After a Reset, each frame goes beside its own, the
+/// folder and the subfolder alike left out of it.
+#[test]
+fn a_subfolder_in_the_output_folder_takes_every_frame() {
+    let app = crate::testing::window(2);
+    let dir = crate::testing::scratch_dir("export-sub-in-folder");
+    let sources = vec![dir.join("one").join("a.png"), dir.join("two").join("b.png")];
+    for s in &sources {
+        picture(s);
+    }
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let (state, _worker) = crate::testing::state_for(&app, sources.clone());
+    {
+        let mut st = state.borrow_mut();
+        st.current = Some(0);
+        st.views.picked = vec![0, 1];
+        st.work.export_last_folder = Some(out.clone());
+        app.set_export_place(crate::sheet::IN_FOLDER.into());
+    }
+    app.set_export_subfolder("web/small".into());
+    let into = out.join("web").join("small");
+    assert_eq!(row(&app, 500), out.display().to_string());
+    let kept = crate::panel::startup::remember(&app).shared.export;
+    assert_eq!(kept.place(), sheet::IN_FOLDER);
+    assert_eq!(kept.subfolder, "web/small");
+
+    let written = |paths: [PathBuf; 2]| {
+        app.invoke_export();
+        for path in paths {
+            let start = Instant::now();
+            while !path.exists() {
+                assert!(start.elapsed() < Duration::from_secs(60), "{path:?}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        state.borrow_mut().work.exporting = None;
+    };
+    written([into.join("a.jpg"), into.join("b.jpg")]);
+    assert!(!dir.join("one").join("web").exists());
+    assert!(!dir.join("two").join("web").exists());
+
+    app.set_export_place(sheet::BESIDE.into());
+    app.set_export_subfolder("".into());
+    written(["one/a.jpg", "two/b.jpg"].map(|p| dir.join(p)));
+    assert!(!out.join("a.jpg").exists() && !out.join("b.jpg").exists());
+    crate::testing::remove_scratch(state, &dir);
 }
 
 /// A set is written under the pattern, each frame its number; two
@@ -1297,6 +1424,7 @@ fn a_set_is_written_under_the_name_pattern() {
         st.current = Some(0);
         st.views.picked = vec![0, 1];
         st.work.export_last_folder = Some(out.clone());
+        app.set_export_place(crate::sheet::IN_FOLDER.into());
     }
     let written = |name: &str| {
         let file = out.join(name);
@@ -1319,6 +1447,10 @@ fn a_set_is_written_under_the_name_pattern() {
     send("shoot {seq:7}-{name}", &["shoot 7-a.jpg", "shoot 8-b.jpg"]);
     send("shoot", &["shoot.jpg", "shoot-1.jpg"]);
     send("{nmae}", &["a.jpg", "b.jpg"]);
+    // Neither has a title, then one does.
+    send("{title}", &["a.jpg", "b.jpg"]);
+    state.borrow_mut().sidecars[1].meta.title = "Dusk".into();
+    send("{title} {seq:40}", &["a 40.jpg", "Dusk 41.jpg"]);
     crate::testing::remove_scratch(state, &dir);
 }
 
@@ -1342,6 +1474,7 @@ fn ctrl_e_sends_the_selection_again_once_an_export_has_set_the_sheet() {
         let mut st = state.borrow_mut();
         st.current = Some(0);
         st.work.export_last_folder = Some(out.clone());
+        app.set_export_place(crate::sheet::IN_FOLDER.into());
         st.window.settings_file = Some(file.clone());
     }
     app.set_selected(0);
@@ -1410,6 +1543,7 @@ fn export_writes_into_the_shown_folder_with_no_dialog() {
         let mut st = state.borrow_mut();
         st.current = Some(0);
         st.work.export_last_folder = Some(out.clone());
+        app.set_export_place(crate::sheet::IN_FOLDER.into());
     }
     ASKED.with(|a| a.borrow_mut().take());
 
@@ -1477,6 +1611,7 @@ fn export_writes_into_the_shown_folder_with_no_dialog() {
     // Gone since it was chosen: said, and the chooser asked on it.
     let gone = dir.join("unplugged");
     state.borrow_mut().work.export_last_folder = Some(gone.clone());
+    app.set_export_place(crate::sheet::IN_FOLDER.into());
     app.invoke_export();
     assert_eq!(ASKED.with(|a| a.borrow_mut().take()), Some(gone.clone()));
     assert_eq!(
@@ -1514,6 +1649,7 @@ fn export_writes_into_the_shown_folder_with_no_dialog() {
         // Not where permissions are not kept (root).
         if folder_problem(&locked).is_some() {
             state.borrow_mut().work.export_last_folder = Some(locked.clone());
+            app.set_export_place(crate::sheet::IN_FOLDER.into());
             app.invoke_export();
             assert_eq!(ASKED.with(|a| a.borrow_mut().take()), Some(locked.clone()));
             assert_eq!(
@@ -1715,13 +1851,16 @@ fn a_subfolder_exports_beside_each_frame_without_a_chooser() {
 
 /// The sheet's primary button reads Export, for one frame and for a
 /// set alike, since no dialog follows; the chooser is the Folder
-/// row's Choose button, and there is no Choose file. The row names a
-/// typed subfolder by the reading the export goes by, cut at the
-/// front; one the export refuses stops the click.
+/// row's Choose button, and there is no Choose file. The line under a
+/// typed subfolder names it by the reading the export goes by, and where
+/// it is; one the export refuses stops the click.
 #[test]
-fn the_primary_button_reads_export_and_the_row_names_the_subfolder() {
+fn the_primary_button_reads_export_and_a_line_names_the_subfolder() {
     let app = crate::testing::window(2);
-    let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(2));
+    // Tall enough that the line is not scrolled out of view.
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 1400.0));
+    let (first, _worker) = crate::testing::state_for(&app, crate::testing::folder(2));
     app.invoke_select(0);
     use crate::testing::{count_id, label_of};
     let (title, button) = ("ExportSheet::title", "ExportSheet::export-button");
@@ -1737,11 +1876,6 @@ fn the_primary_button_reads_export_and_the_row_names_the_subfolder() {
         "the Folder row's"
     );
     assert_eq!(count_id(&app, "ExportSheet::queue-add-button"), 1);
-    assert_eq!(
-        label_of(&app, "ExportSheet::folder-line-text"),
-        "/nowhere",
-        "the frame's own folder"
-    );
     // A set: the title counts the frames, the button is the same.
     app.set_set_count(3);
     assert_eq!(
@@ -1752,8 +1886,12 @@ fn the_primary_button_reads_export_and_the_row_names_the_subfolder() {
 
     let long = "a-very-long-subfolder/for-the-web-gallery";
     app.set_export_subfolder(long.into());
-    assert_eq!(row(&app, 500), format!("{long} beside each original"));
-    assert_eq!(row(&app, 30), "\u{2026}-gallery beside each original");
+    let line = || label_of(&app, "ExportSheet::subfolder-line-text");
+    assert_eq!(line(), format!("Saved in {long} beside each original."));
+    first.borrow_mut().work.export_last_folder = Some(PathBuf::from("/out"));
+    app.set_export_place(sheet::IN_FOLDER.into());
+    assert_eq!(line(), format!("Saved in {long} in the Output folder."));
+    app.set_export_place(sheet::BESIDE.into());
     assert_eq!(app.invoke_export_subfolder_name(long.into()), long);
     for typed in ["../out", "/tmp/x", ".", "{yyyy}", "a/{name}", "}"] {
         assert!(!app.invoke_export_subfolder_problem(typed.into()).is_empty());
@@ -1761,7 +1899,6 @@ fn the_primary_button_reads_export_and_the_row_names_the_subfolder() {
         let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(2));
         state.borrow_mut().current = Some(0);
         app.set_export_subfolder(typed.into());
-        assert_eq!(row(&app, 500), "", "{typed}");
         app.set_export_open(false);
         app.invoke_export();
         assert!(app.get_export_open(), "{typed}");
@@ -1859,6 +1996,56 @@ fn overwrite_names_every_file_there_and_waits_for_an_answer() {
     // run on past the removal.
     assert!(worker.stop_all(Duration::from_secs(20)), "the worker stops");
     crate::testing::remove_dir_retry(&dir);
+}
+
+/// Into the frames' own folder: a file there greycard did not write is
+/// not even asked about, and one that was ours and has other bytes of
+/// the same size now stays though the question is answered Overwrite.
+/// Each export goes beside.
+#[test]
+fn in_the_own_folder_overwrite_answered_leaves_what_we_did_not_write() {
+    let app = crate::testing::window(2);
+    let dir = crate::testing::scratch_dir("overwrite-own");
+    let sources = vec![dir.join("a.png"), dir.join("b.png")];
+    for s in &sources {
+        picture(s);
+    }
+    let (theirs, retouched) = (dir.join("a.jpg"), dir.join("b.jpg"));
+    std::fs::write(&theirs, b"camera").unwrap();
+    std::fs::write(&retouched, b"ours, at first").unwrap();
+    let (state, worker) = crate::testing::state_for(&app, sources);
+    {
+        let mut st = state.borrow_mut();
+        st.current = Some(0);
+        st.views.picked = vec![0, 1];
+        st.work.export_last_folder = Some(dir.to_path_buf());
+        app.set_export_place(crate::sheet::IN_FOLDER.into());
+        let (bytes, hash) = queue::hash_file(&retouched).unwrap();
+        let proof = queue::Proof {
+            fingerprint: None,
+            bytes: Some(bytes),
+            hash: Some(hash),
+        };
+        let edit = st.sidecars[1].current().clone();
+        assert!(st.sidecars[1].record_export(&edit, proof.record(&retouched, None, 1)));
+    }
+    std::fs::write(&retouched, b"theirs by now!").unwrap();
+    app.set_export_on_exists("Overwrite".into());
+    app.invoke_export();
+    assert!(app.get_overwrite_open());
+    assert_eq!(app.get_overwrite_title(), "b.jpg is there already");
+    app.invoke_overwrite_answered(2);
+    let start = Instant::now();
+    for name in ["a-1.jpg", "b-1.jpg"] {
+        while !dir.join(name).exists() {
+            assert!(start.elapsed() < Duration::from_secs(60), "{name} written");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"camera");
+    assert_eq!(std::fs::read(&retouched).unwrap(), b"theirs by now!");
+    assert!(worker.stop_all(Duration::from_secs(20)), "the worker stops");
+    crate::testing::remove_scratch(state, &dir);
 }
 
 /// Overwrite asks about the files the set will write, a version's
@@ -1974,8 +2161,86 @@ fn overwrite_if_changed_asks_about_every_file_not_proved_ours() {
         .clone()
         .expect("export started after confirmation");
     assert_eq!(confirmed.on_exists, export::OnExists::OverwriteIfChanged);
+    // The files it named go with the set, or the worker would write
+    // beside them.
+    assert_eq!(confirmed.over, outs[1..]);
+    assert!(confirmed.beside.is_empty());
     // The set the worker took makes its folder again if it runs on
     // past the removal.
+    assert!(worker.stop_all(Duration::from_secs(20)), "the worker stops");
+    crate::testing::remove_scratch(state, &dir);
+}
+
+/// The sheet's Overwrite under Overwrite if changed reaches the disk:
+/// the file it named is written over, and nothing goes beside it.
+#[test]
+fn overwrite_answered_under_overwrite_if_changed_writes_over_the_file() {
+    let dir = crate::testing::scratch_dir("overwrite-if-changed-bytes");
+    let source = dir.join("frame.png");
+    picture(&source);
+    let out = dir.join("export");
+    std::fs::create_dir_all(&out).unwrap();
+    let theirs = out.join("frame.jpg");
+    std::fs::write(&theirs, b"someone's own").unwrap();
+    let app = crate::testing::window(1);
+    let (state, worker) = crate::testing::state_for(&app, vec![source]);
+    app.set_export_subfolder("export".into());
+    app.set_export_on_exists("Overwrite if changed".into());
+    app.invoke_select(0);
+    app.invoke_export();
+    assert!(app.get_overwrite_open());
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"someone's own");
+    app.invoke_overwrite_answered(2);
+    let set = state.borrow().work.exporting.clone().expect("the set runs");
+    let start = Instant::now();
+    while set.tally() == queue::Tally::default() {
+        assert!(start.elapsed() < Duration::from_secs(60), "it is written");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(set.tally().exported, 1, "{:?}", set.tally());
+    assert!(std::fs::read(&theirs).unwrap().starts_with(&[0xFF, 0xD8]));
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+    assert!(worker.stop_all(Duration::from_secs(20)), "the worker stops");
+    crate::testing::remove_scratch(state, &dir);
+}
+
+/// Keep both answered twice under Overwrite if changed, the settings
+/// changed between: two new files, the first as it was, though a record
+/// proves it the frame's own and stale.
+#[test]
+fn keep_both_answered_again_takes_another_name() {
+    let dir = crate::testing::scratch_dir("keep-both-twice");
+    let source = dir.join("frame.png");
+    picture(&source);
+    let out = dir.join("export");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("frame.jpg"), b"someone's own").unwrap();
+    let app = crate::testing::window(1);
+    let (worker, heard) = crate::testing::heard_worker();
+    let state = crate::testing::state_with(&app, vec![source], worker.clone());
+    app.set_export_subfolder("export".into());
+    app.set_export_on_exists("Overwrite if changed".into());
+    app.invoke_select(0);
+    let mut first = Vec::new();
+    for (quality, name) in [(90.0, "frame-1.jpg"), (40.0, "frame-2.jpg")] {
+        app.set_export_quality(quality);
+        app.invoke_export();
+        assert!(app.get_overwrite_open());
+        app.invoke_overwrite_answered(1);
+        assert_eq!(crate::testing::run_set(&app, &heard).exported, 1);
+        assert!(out.join(name).is_file(), "{name}");
+        let made = std::fs::read(out.join("frame-1.jpg")).unwrap();
+        if first.is_empty() {
+            first = made;
+        } else {
+            assert!(first == made, "the first is as it was");
+        }
+    }
+    assert_eq!(
+        std::fs::read(out.join("frame.jpg")).unwrap(),
+        b"someone's own"
+    );
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 3);
     assert!(worker.stop_all(Duration::from_secs(20)), "the worker stops");
     crate::testing::remove_scratch(state, &dir);
 }
@@ -2068,11 +2333,13 @@ fn the_name_line_reads_a_file_only_when_the_index_has_no_row() {
         st.views.index_reader = Some(lib);
         st.sidecars[0].meta.time_shift = 9 * 3600;
         st.work.export_last_folder = Some(dir.join("out"));
+        app.set_export_place(crate::sheet::IN_FOLDER.into());
     }
     forget_shots();
     let read = || SHOTS_READ.with(|n| *n.borrow());
     let before = read();
-    let line = |pattern: &str| name_example(&state.borrow(), pattern, "", "JPEG");
+    let line =
+        |pattern: &str| name_example(&state.borrow(), pattern, "", sheet::BESIDE, "JPEG", "All");
     assert_eq!(line("{date} {camera}"), "2024-08-25 Canon EOS R5.jpg");
     // The line shows the path as the system writes it.
     assert_eq!(
@@ -2119,11 +2386,21 @@ fn an_offline_frames_name_with_ms_keeps_the_index_rows_date() {
         st.views.index_reader = Some(lib);
         st.sidecars[0].meta.time_shift = 9 * 3600;
         st.work.export_last_folder = Some(dir.join("out"));
+        app.set_export_place(crate::sheet::IN_FOLDER.into());
     }
     forget_shots();
     let read = || SHOTS_READ.with(|n| *n.borrow());
     let before = read();
-    let line = || name_example(&state.borrow(), "{date}-{ms}", "", "JPEG");
+    let line = || {
+        name_example(
+            &state.borrow(),
+            "{date}-{ms}",
+            "",
+            sheet::BESIDE,
+            "JPEG",
+            "All",
+        )
+    };
     assert_eq!(line(), "2024-08-25-000.jpg");
     assert_eq!(line(), "2024-08-25-000.jpg");
     assert_eq!(read(), before + 1, "the offline frame is read once");
@@ -2151,10 +2428,11 @@ fn time_tokens_read_milliseconds_for_indexed_and_unindexed_frames() {
         st.sidecars[0].meta.time_shift = 9 * 3600;
         st.sidecars[1].meta.time_shift = 9 * 3600;
         st.work.export_last_folder = Some(dir.join("out"));
+        app.set_export_place(crate::sheet::IN_FOLDER.into());
     }
     forget_shots();
     let pattern = "{yyyy}{mm}{dd}-{hours}{mins}{secs}-{ms}";
-    let line = || name_example(&state.borrow(), pattern, "", "JPEG");
+    let line = || name_example(&state.borrow(), pattern, "", sheet::BESIDE, "JPEG", "All");
     assert_eq!(line(), "20240825-003239-007.jpg");
     state.borrow_mut().current = Some(1);
     assert_eq!(line(), "20240825-003239-007.jpg");
@@ -2386,13 +2664,15 @@ fn the_export_sheet_fits_a_short_window_and_its_choices_scroll() {
     let height = 520.0;
     app.window()
         .set_size(slint::LogicalSize::new(1500.0, height));
-    let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
     app.invoke_select(0);
     // Everything that makes it tall: a watermark's block and the
     // queue's row.
     app.set_export_mark("Text".into());
     app.set_export_queue_sets(2);
     app.set_export_queue_line("2 sets waiting".into());
+    state.borrow_mut().work.export_last_folder = Some(PathBuf::from("/out"));
+    app.set_export_place(sheet::IN_FOLDER.into());
     app.set_export_open(true);
 
     let bottom = |id: &str| {
@@ -2403,6 +2683,7 @@ fn the_export_sheet_fits_a_short_window_and_its_choices_scroll() {
     // Folder row with them: its folder by the path it shows.
     for id in [
         "ExportSheet::folder-line-text",
+        "ExportSheet::folder-reset-button",
         "ExportSheet::folder-choose-button",
         "ExportSheet::cancel-button",
         "ExportSheet::queue-add-button",
@@ -2465,6 +2746,7 @@ fn a_set_of_one_ends_on_the_file_s_own_line() {
         let mut st = state.borrow_mut();
         st.current = Some(0);
         st.work.export_last_folder = Some(dir.to_path_buf());
+        app.set_export_place(crate::sheet::IN_FOLDER.into());
     }
     app.invoke_export();
     let set = state.borrow().work.exporting.clone().expect("the set");
@@ -2570,12 +2852,13 @@ fn a_set_of_one_ends_on_the_file_s_own_line() {
     crate::testing::remove_dir_retry(&dir);
 }
 
-/// The card goes by itself only after a plain success. An end that
-/// says more (a rename, something the edit went without, a person's
-/// part left out, a frame skipped or failed, nothing exported) is
-/// held until Close, so what it says is not missed.
+/// The card goes by itself only after a plain success, a new name
+/// beside the earlier file and a write over it among them. An end that
+/// tells of a problem (something the edit went without, a person's part
+/// left out, a frame skipped or failed, nothing exported) is held until
+/// Close, so what it says is not missed.
 #[test]
-fn an_end_that_says_more_than_success_holds_the_card() {
+fn an_end_that_tells_of_a_problem_holds_the_card() {
     let app = crate::testing::window(2);
     let dir = crate::testing::scratch_dir("export-held-notes");
     std::fs::create_dir_all(&dir).unwrap();
@@ -2584,6 +2867,7 @@ fn an_end_that_says_more_than_success_holds_the_card() {
         let mut st = state.borrow_mut();
         st.current = Some(0);
         st.work.export_last_folder = Some(dir.to_path_buf());
+        app.set_export_place(crate::sheet::IN_FOLDER.into());
     }
     let source = state.borrow().files[0].clone();
     // One set run to its end: `done` for each frame, then `tally`.
@@ -2630,14 +2914,33 @@ fn an_end_that_says_more_than_success_holds_the_card() {
         vec![exported(None, &[])],
         tally(1, 0, 0, (0, 0))
     ));
-    assert!(
-        end(
-            vec![],
-            vec![exported(Some("IMG_0000.jpg was there already"), &[])],
-            tally(1, 0, 0, (0, 0))
-        ),
-        "a rename"
-    );
+    // The notes in the policy's own words, still said on the card.
+    use greycard_core::output::Resolved;
+    let asked = dir.join("IMG_0000.jpg");
+    let renamed = Resolved::Renamed {
+        path: dir.join("IMG_0000-1.jpg"),
+        asked: asked.clone(),
+    };
+    for resolved in [renamed, Resolved::Replaced(asked)] {
+        let note = resolved.note().expect("a note");
+        assert!(
+            !end(
+                vec![],
+                vec![exported(Some(&note), &[])],
+                tally(1, 0, 0, (0, 0))
+            ),
+            "{note}"
+        );
+        assert!(app.get_export_line().contains(&note), "{note}");
+        assert!(
+            end(
+                vec![],
+                vec![exported(Some(&note), &["look Faded: not on this machine"])],
+                tally(1, 0, 0, (0, 0))
+            ),
+            "{note}, and something left out"
+        );
+    }
     assert!(
         end(
             vec![],
@@ -2655,6 +2958,16 @@ fn an_end_that_says_more_than_success_holds_the_card() {
             tally(0, 1, 0, (0, 0))
         ),
         "nothing exported"
+    );
+    assert!(
+        end(
+            vec![],
+            vec![queue::Done::Failed {
+                message: "no".into()
+            }],
+            tally(0, 0, 1, (0, 0))
+        ),
+        "failed"
     );
     // A set of two, on its count.
     let two = || vec![0, 1];
@@ -2682,6 +2995,7 @@ fn a_look_at_the_folder_that_is_slow_to_answer_holds_nothing_up() {
         let mut st = state.borrow_mut();
         st.current = Some(0);
         st.work.export_last_folder = Some(first.clone());
+        app.set_export_place(crate::sheet::IN_FOLDER.into());
     }
     HELD.with(|h| *h.borrow_mut() = Some(Vec::new()));
     app.invoke_export();
@@ -2735,25 +3049,6 @@ fn a_look_at_the_folder_that_is_slow_to_answer_holds_nothing_up() {
         "not exported: another export is under way"
     );
     crate::testing::remove_dir_retry(&dir);
-}
-
-/// The Folder row follows the frame, not its name: two frames of one
-/// name in two folders show two folders.
-#[test]
-fn the_folder_row_follows_the_frame_not_its_name() {
-    let app = crate::testing::window(2);
-    let files = vec![
-        PathBuf::from("/nowhere/card-one/IMG_0001.CR3"),
-        PathBuf::from("/nowhere/card-two/IMG_0001.CR3"),
-    ];
-    let (_state, _worker) = crate::testing::state_for(&app, files);
-    app.invoke_select(0);
-    app.set_export_open(true);
-    let folder = || crate::testing::label_of(&app, "ExportSheet::folder-line-text");
-    assert_eq!(folder(), "/nowhere/card-one");
-    app.invoke_select(1);
-    assert_eq!(app.get_file_name(), "IMG_0001.CR3");
-    assert_eq!(folder(), "/nowhere/card-two");
 }
 
 /// A probe name taken already is passed over, never read as the
@@ -2862,8 +3157,8 @@ fn enter_exports_and_escape_cancels_unless_a_field_has_it() {
 }
 
 /// The sheet says, under its Sharpen row, that a frame with an Output
-/// sharpen goes by it instead: only when the export is made smaller,
-/// the row is not Off, and a frame to be exported has one that acts.
+/// sharpen goes by it instead: only when the export is made smaller or
+/// enlarged, the row is not Off, and a frame to be exported has one that acts.
 #[test]
 fn the_sheet_says_an_output_sharpen_takes_its_sharpens_place() {
     use i_slint_backend_testing::ElementHandle;
@@ -2893,6 +3188,9 @@ fn the_sheet_says_an_output_sharpen_takes_its_sharpens_place() {
     app.set_export_sharpen("Standard".into());
     app.set_export_size("Full".into());
     assert_eq!(said(&app), 0, "the export at full size");
+    app.set_export_enlarge("2x".into());
+    assert_eq!(said(&app), 1, "the export enlarged");
+    app.set_export_enlarge("Off".into());
     app.set_export_size("1024".into());
     app.set_output_sharpen_enabled(false);
     reopen(&app);
@@ -2966,9 +3264,10 @@ fn the_embed_switch_shows_what_is_written() {
         }
     }
     // Four wide spaces in every format, grey in all but a WebP, the
-    // file in every format, and the one that does not serve: a stale
-    // name is sRGB's, and free.
-    assert_eq!(forced, 4 * 5 + 4 + 5 + 5);
+    // file in every format, and the one that does not serve; a stale
+    // name is sRGB's, and both are free but in a JPEG XL, which names
+    // its color always.
+    assert_eq!(forced, 4 * 6 + 5 + 6 + 6 + 2);
     app.set_export_format("JPEG".into());
     app.set_export_space("sRGB".into());
     app.invoke_export_sheet_changed();
@@ -3075,14 +3374,14 @@ fn the_sheets_fields_and_sliders_hand_enter_back_to_the_sheet() {
     assert_eq!(*exports.borrow(), 2);
 
     // Tab and Space keep their places: from the slider, Tab past
-    // the size, sharpening, the color space choice, and the button
+    // the size, Enlarge, sharpening, the color space choice, and the button
     // that loads a profile from a file to the toggle, Space flips it,
     // and Tab goes on past the metadata choice to Subfolder.
     app.set_export_open(true);
     let embed = app.get_export_embed();
     let (p, s) = quality();
     click(&app, p.x + 90.0, p.y + s.height / 2.0);
-    for _ in 0..5 {
+    for _ in 0..6 {
         press(&app, Key::Tab);
     }
     press(&app, " ");
@@ -4051,6 +4350,8 @@ fn a_failed_learned_mask_is_asked_again_after_a_develop_lands() {
     };
     let failed = || Outcome::MaskFailed {
         key,
+        shape: Shape::Subject {},
+        file: None,
         message: "nothing developed yet".into(),
     };
     let first_round = || {
@@ -4452,6 +4753,8 @@ fn a_mask_failed_on_every_try_is_flagged_in_its_row_and_asked_again_from_it() {
     };
     let failed = || Outcome::MaskFailed {
         key,
+        shape: Shape::Subject {},
+        file: None,
         message: "out of memory on the card".into(),
     };
     // The flag as the state has it, and the rows as a draw sets them.
@@ -4549,6 +4852,8 @@ fn a_raster_landing_clears_a_mask_failed_for_good() {
         &app,
         Outcome::MaskFailed {
             key,
+            shape: Shape::Subject {},
+            file: None,
             message: "out of memory on the card".into(),
         },
     );
@@ -4605,6 +4910,8 @@ fn a_mask_asked_again_from_its_row_that_fails_is_flagged_at_once() {
     }
     let failed = || Outcome::MaskFailed {
         key,
+        shape: Shape::Subject {},
+        file: None,
         message: "out of memory on the card".into(),
     };
     deliver(&app, failed());
@@ -4633,6 +4940,284 @@ fn a_mask_asked_again_from_its_row_that_fails_is_flagged_at_once() {
     deliver(&app, developed(generation, (60, 40)));
     assert!(state.borrow().develop.asked.contains_key(&key), "not asked");
     assert_eq!(rows(&state), vec![false, true]);
+}
+
+/// Of two learned shapes just added, the first finds nothing and is
+/// taken out while the second is still being made. The answer to the row
+/// the second was asked from finds it a row up, and ends its wait.
+#[test]
+fn a_shape_still_waiting_lands_after_the_one_above_is_taken_out() {
+    use crate::panel::mask::finding;
+    use greycard_edit::brush::Raster;
+    let app = crate::testing::window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    let generation = state.borrow().develop.generation;
+    deliver(&app, opened_raw(generation, "Zero", 2, (5000.0, 0.0)));
+    app.set_panel_tab("Masks".into());
+    app.invoke_new_mask();
+    app.invoke_add_shape("Sky".into(), "Add".into());
+    app.invoke_add_shape("Subject".into(), "Add".into());
+    let (id, sky) = {
+        let st = state.borrow();
+        let a = &st.develop.edit.adjustments[0];
+        (a.id, a.mask.components[0].shape.clone())
+    };
+    let subject = Shape::Subject {};
+    {
+        let mut st = state.borrow_mut();
+        st.develop.asked = [((id, 0), sky.clone()), ((id, 1), subject.clone())].into();
+    }
+    let made = |row: usize, shape: &Shape, v: u8, note: Option<&str>| Outcome::Mask {
+        key: (id, row),
+        shape: shape.clone(),
+        file: state.borrow().develop.learned_of.clone(),
+        raster: Arc::new(Raster::from_data(1.5, 16, vec![v; 16 * 11])),
+        provider: Some("CPU"),
+        seconds: 0.1,
+        note: note.map(str::to_string),
+        part: None,
+    };
+    let answer = made(0, &sky, 0, Some("no sky found"));
+    deliver(&app, answer);
+    {
+        let st = state.borrow();
+        let shapes = &st.develop.edit.adjustments[0].mask.components;
+        assert_eq!(shapes.len(), 1, "the sky taken out");
+        assert!(finding(&st), "the Subject still waits");
+    }
+    app.set_show_mask(false);
+    let answer = made(1, &subject, 9, None);
+    deliver(&app, answer);
+    let st = state.borrow();
+    assert!(st.develop.learned.contains_key(&(id, 0)));
+    assert!(!finding(&st));
+    assert!(!app.get_show_mask(), "turned off, it stays off");
+}
+
+/// A new shape that finds nothing goes without a change of view: the
+/// Original on show stays, and so does a shape found once, whatever a
+/// later answer finds.
+#[test]
+fn an_empty_answer_takes_out_only_a_shape_not_yet_found() {
+    use greycard_edit::brush::Raster;
+    let app = crate::testing::window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    let generation = state.borrow().develop.generation;
+    deliver(&app, opened_raw(generation, "Zero", 2, (5000.0, 0.0)));
+    app.set_panel_tab("Masks".into());
+    app.invoke_new_mask();
+    let views = std::rc::Rc::new(std::cell::Cell::new(0));
+    let answer = |v: u8| {
+        let (id, file) = {
+            let st = state.borrow();
+            let id = st.develop.edit.adjustments[0].id;
+            (id, st.develop.learned_of.clone())
+        };
+        deliver(
+            &app,
+            Outcome::Mask {
+                key: (id, 0),
+                shape: Shape::Subject {},
+                file,
+                raster: Arc::new(Raster::from_data(1.5, 16, vec![v; 16 * 11])),
+                provider: Some("CPU"),
+                seconds: 0.1,
+                note: (v == 0).then(|| "no subject found".to_string()),
+                part: None,
+            },
+        );
+        state.borrow().develop.edit.adjustments.len()
+    };
+    app.invoke_add_shape("Subject".into(), "Add".into());
+    assert_eq!(answer(9), 1);
+    let ask_again = || {
+        let mut st = state.borrow_mut();
+        let key = (st.develop.edit.adjustments[0].id, 0);
+        st.develop.asked.insert(key, Shape::Subject {});
+        key
+    };
+    ask_again();
+    assert_eq!(answer(0), 1, "found once, it stays");
+    assert_eq!(crate::testing::toast(&app), "no subject found");
+    let newest = |state: &crate::Shared| state.borrow().window.toasts.texts();
+    // The same shape as the frame's own, not asked for since it opened.
+    let key = ask_again();
+    {
+        let mut st = state.borrow_mut();
+        st.develop.opened_shapes = [(key, Shape::Subject {})].into();
+        st.develop.sought.clear();
+        st.window.toasts = Default::default();
+    }
+    assert_eq!(answer(0), 1);
+    assert_eq!(newest(&state), [""; 0], "no toast as a frame opens");
+    assert_eq!(app.get_status(), "no subject found");
+
+    app.invoke_new_mask();
+    app.invoke_delete_adjustment();
+    app.invoke_target_changed(1);
+    app.invoke_delete_adjustment();
+    app.invoke_new_mask();
+    app.invoke_add_shape("Subject".into(), "Add".into());
+    {
+        let views = views.clone();
+        app.on_view_changed(move || views.set(views.get() + 1));
+    }
+    assert_eq!(answer(0), 0, "taken out with its mask");
+    assert_eq!(newest(&state), ["no subject found"]);
+    assert_eq!(
+        crate::testing::toast_kind(&app),
+        Some(crate::ToastKind::Warning)
+    );
+    assert_eq!(app.get_status(), "", "the finding line goes");
+    assert_eq!(views.get(), 0);
+}
+
+/// A single depth map resolves every pending Depth shape, including one that
+/// moved rows.
+#[test]
+fn a_depth_map_answers_every_depth_shapes_ask() {
+    let app = crate::testing::window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    let generation = state.borrow().develop.generation;
+    deliver(&app, opened_raw(generation, "Zero", 2, (5000.0, 0.0)));
+    app.set_panel_tab("Masks".into());
+    app.invoke_new_mask();
+    app.invoke_add_shape("Depth".into(), "Add".into());
+    let answer = {
+        let mut st = state.borrow_mut();
+        let id = st.develop.edit.adjustments[0].id;
+        st.develop.asked = [((id, 0), Shape::DEPTH), ((id, 1), Shape::Subject {})].into();
+        Outcome::Depth {
+            key: (id, 1),
+            file: st.develop.learned_of.clone(),
+            map: Arc::new(greycard_edit::brush::Raster16::from_data(
+                1.5,
+                16,
+                vec![30000; 16 * 11],
+            )),
+            made_for: crate::panel::mask::depth_wanted(&st, &st.develop.edit),
+            provider: Some("CPU"),
+            seconds: 0.1,
+        }
+    };
+    deliver(&app, answer);
+    let st = state.borrow();
+    assert!(st.develop.depth.is_some());
+    assert_eq!(
+        st.develop.asked.values().collect::<Vec<_>>(),
+        [&Shape::Subject {}],
+        "the Subject's ask alone is still out"
+    );
+}
+
+/// A depth map answers no other shape's failure: a Subject that failed
+/// and took the row the map was asked from keeps its warning.
+#[test]
+fn a_depth_map_leaves_another_shapes_failure_at_its_row() {
+    use crate::panel::mask::finding;
+    let app = crate::testing::window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    let generation = state.borrow().develop.generation;
+    deliver(&app, opened_raw(generation, "Zero", 2, (5000.0, 0.0)));
+    app.set_panel_tab("Masks".into());
+    app.invoke_new_mask();
+    app.invoke_add_shape("Subject".into(), "Add".into());
+    app.invoke_add_shape("Depth".into(), "Add".into());
+    let (id, answer) = {
+        let mut st = state.borrow_mut();
+        let id = st.develop.edit.adjustments[0].id;
+        let subject = Shape::Subject {};
+        st.develop.asked = [((id, 0), subject.clone()), ((id, 1), Shape::DEPTH)].into();
+        st.develop.sent_from = [((id, 1), (id, 0))].into();
+        st.develop.masks_failed = [((id, 0), (subject, None))].into();
+        st.develop.mask_tries = [((id, 0), (1, String::new()))].into();
+        let answer = Outcome::Depth {
+            key: (id, 0),
+            file: st.develop.learned_of.clone(),
+            map: Arc::new(greycard_edit::brush::Raster16::from_data(
+                1.5,
+                16,
+                vec![30000; 16 * 11],
+            )),
+            made_for: crate::panel::mask::depth_wanted(&st, &st.develop.edit),
+            provider: Some("CPU"),
+            seconds: 0.1,
+        };
+        (id, answer)
+    };
+    deliver(&app, answer);
+    let st = state.borrow();
+    assert!(st.develop.masks_failed.contains_key(&(id, 0)));
+    assert!(st.develop.mask_tries.contains_key(&(id, 0)));
+    assert!(!finding(&st), "nothing waits");
+}
+
+/// A MaskFailed outcome only marks the matching shape (at its current row) on
+/// the matching frame.
+#[test]
+fn a_failure_marks_the_shape_and_the_frame_it_was_asked_for() {
+    let app = crate::testing::window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    let generation = state.borrow().develop.generation;
+    deliver(&app, opened_raw(generation, "Zero", 2, (5000.0, 0.0)));
+    app.set_panel_tab("Masks".into());
+    app.invoke_new_mask();
+    app.invoke_add_shape("Sky".into(), "Add".into());
+    app.invoke_add_shape("Subject".into(), "Add".into());
+    let (id, sky, file) = {
+        let mut st = state.borrow_mut();
+        let a = &st.develop.edit.adjustments[0];
+        let (id, sky) = (a.id, a.mask.components[0].shape.clone());
+        // The two changed places while both waited.
+        st.develop.asked = [((id, 0), sky.clone()), ((id, 1), Shape::Subject {})].into();
+        st.develop.sent_from = [((id, 0), (id, 1)), ((id, 1), (id, 0))].into();
+        (id, sky, st.develop.learned_of.clone())
+    };
+    let fail = |key, shape: &Shape, file: Option<PathBuf>| {
+        deliver(
+            &app,
+            Outcome::MaskFailed {
+                key,
+                shape: shape.clone(),
+                file,
+                message: "out of memory on the card".into(),
+            },
+        );
+        let st = state.borrow();
+        st.develop.masks_failed.keys().copied().collect::<Vec<_>>()
+    };
+    let other = Some(PathBuf::from("/another/frame.CR3"));
+    assert!(fail((id, 1), &sky, other).is_empty(), "another frame's");
+    assert!(fail((id, 0), &Shape::Background {}, file.clone()).is_empty());
+    assert_eq!(fail((id, 1), &sky, file.clone()), [(id, 0)]);
+
+    // A Subject taken out above another: its failure is not the one's
+    // that took its row and waits on an answer to its own.
+    let subject = Shape::Subject {};
+    {
+        let mut st = state.borrow_mut();
+        st.develop.masks_failed.clear();
+        st.develop.edit.adjustments[0].mask.components[0].shape = subject.clone();
+        st.develop.asked = [((id, 0), subject.clone())].into();
+        st.develop.sent_from = [((id, 0), (id, 1))].into();
+    }
+    assert!(fail((id, 0), &subject, file.clone()).is_empty());
+    assert_eq!(fail((id, 1), &subject, file.clone()), [(id, 0)]);
+
+    // One undone while it was made: nothing failed, and nothing waits.
+    {
+        let mut st = state.borrow_mut();
+        st.develop.masks_failed.clear();
+        st.develop.edit.adjustments[0].mask.components.truncate(1);
+        st.develop.asked = [((id, 1), subject.clone())].into();
+    }
+    assert!(fail((id, 1), &subject, file).is_empty());
+    assert!(state.borrow().develop.asked.is_empty());
 }
 
 /// A shape row removed: what is kept by row follows the shapes after
@@ -4668,6 +5253,8 @@ fn a_removed_shape_row_takes_its_records_and_the_rows_after_keep_theirs() {
         &app,
         Outcome::MaskFailed {
             key: (id, 0),
+            shape: Shape::Subject {},
+            file: None,
             message: "out of memory on the card".into(),
         },
     );
@@ -4792,6 +5379,7 @@ fn export_three(
         st.current = Some(0);
         st.views.picked = vec![0, 1, 2];
         st.work.export_last_folder = Some(dir.to_path_buf());
+        app.set_export_place(crate::sheet::IN_FOLDER.into());
     }
     app.set_set_count(3);
     app.invoke_export();
@@ -5406,6 +5994,7 @@ fn the_cards_states_are_drawn_in_their_views() {
     app.set_archive_running(false);
     // Finished with a failure, in the Loupe.
     app.set_grid_open(false);
+    frame_back(&app, &state, &set, 0, written(0));
     let tally = queue::Tally {
         exported: 2,
         failed: vec![("IMG_0001.CR3".into(), "the disk is full".into())],
@@ -5414,6 +6003,11 @@ fn the_cards_states_are_drawn_in_their_views() {
     deliver(&app, Outcome::SetDone { set, tally });
     assert!(card_line(&app).contains("1 failed"), "{}", card_line(&app));
     shoot("finished-with-failures");
+    // The Export menu, its switch that shows what was written among
+    // the name and path's rows.
+    app.window().set_size(slint::PhysicalSize::new(1200, 1300));
+    app.set_export_open(true);
+    shoot("export-menu");
     crate::testing::remove_dir_retry(&dir);
 }
 
@@ -5470,6 +6064,8 @@ fn a_depth_map_that_failed_flags_its_rows_and_its_find_is_said_only_when_asked()
         &app,
         Outcome::MaskFailed {
             key,
+            shape: Shape::DEPTH,
+            file: None,
             message: "the frame's picture for its depth: unreadable".into(),
         },
     );
@@ -5524,7 +6120,14 @@ fn choosing_a_format_moves_no_other_option_of_the_row() {
     app.window()
         .set_size(slint::LogicalSize::new(1500.0, 1400.0));
     app.set_export_open(true);
-    let formats = ["JPEG", "PNG", "TIFF 8-bit", "TIFF 16-bit", "WebP"];
+    let formats = [
+        "JPEG",
+        "PNG",
+        "TIFF 8-bit",
+        "TIFF 16-bit",
+        "WebP",
+        "JPEG XL",
+    ];
     let places = || {
         crate::testing::settle(&app);
         formats.map(|f| {
@@ -5951,7 +6554,7 @@ fn an_unlisted_frame_exports_the_words_an_open_of_it_shows() {
     let (opened, _) = greycard_edit_io::on_disk::load_sidecar_said(
         &source,
         Some(greycard_edit::Placement::Beside),
-        Default::default(),
+        &Default::default(),
         greycard_edit_io::on_disk::frame_shape,
         greycard_edit_io::on_disk::Lift::Read,
     );
@@ -6017,7 +6620,7 @@ fn an_unlisted_frames_read_for_its_words_never_opens_the_raw() {
     let before = reads_of(&raw);
     let (opened, _) = greycard_edit_io::on_disk::read_sidecar_fresh(
         &raw,
-        Default::default(),
+        &Default::default(),
         greycard_edit_io::on_disk::frame_shape,
         greycard_edit_io::on_disk::Lift::Left,
     );
@@ -6143,7 +6746,7 @@ fn an_unread_frame_exports_the_words_inside_its_file() {
     {
         let mut st = state.borrow_mut();
         st.window.write_sidecars = true;
-        let held = crate::rows::from_row(&source, &row, true, Default::default());
+        let held = crate::rows::from_row(&source, &row, true, &Default::default());
         st.sidecars[0] = held.sidecar;
         st.from_row[0] = held.from_row;
     }
@@ -6268,6 +6871,115 @@ fn a_failed_frame_makes_the_export_job_fail_until_dismissed() {
     crate::testing::remove_dir_retry(&dir);
 }
 
+/// The set done, frame by frame as `each` came back, with their tally.
+/// Counted here and not in the set, which the state's own worker is
+/// failing meanwhile: the frames have no files.
+fn set_through(app: &App, state: &Rc<Shared>, set: &Arc<queue::Set>, each: Vec<queue::Done>) {
+    let counted = queue::Set::new(3, None, set.settings.clone(), set.on_exists);
+    for (i, done) in each.into_iter().enumerate() {
+        if !matches!(done, queue::Done::Canceled) {
+            frame_started(app, set, i);
+        }
+        counted.record(&format!("IMG_000{i}.CR3"), &done);
+        frame_back(app, state, set, i, done);
+    }
+    let tally = counted.tally();
+    let set = set.clone();
+    deliver(app, Outcome::SetDone { set, tally });
+}
+
+fn failed_for(why: &str) -> queue::Done {
+    queue::Done::Failed {
+        message: why.into(),
+    }
+}
+
+/// Every frame an export could not write is on its row of the open jobs
+/// list with its reason, after the next export has ended and until its
+/// own × takes it off.
+#[test]
+fn the_jobs_list_keeps_which_frames_failed_and_why() {
+    use crate::testing::{all_by_id, bounds_of, settle};
+    let app = crate::testing::window(3);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(3));
+    let shown = || -> Vec<String> {
+        settle(&app);
+        all_by_id(&app, "JobLine::failures-text")
+            .iter()
+            .map(|t| t.accessible_label().unwrap().to_string())
+            .collect()
+    };
+
+    // One among many: its reason under a line that only counts.
+    let (set, one_dir) = export_three(&app, &state, "export-failures-one");
+    let went = vec![written(0), failed_for("disk full"), written(2)];
+    set_through(&app, &state, &set, went);
+    app.set_jobs_shown(true);
+    let one = "IMG_0001.CR3: disk full";
+    assert_eq!(shown(), [one]);
+    let line = app.get_jobs().row_data(0).unwrap().line;
+    assert!(line.ends_with(", 1 failed"), "{line}");
+
+    // All of them, in a second export: both rows are there to read.
+    let (set, all_dir) = export_three(&app, &state, "export-failures-all");
+    let went = vec![
+        failed_for("not a raw"),
+        failed_for("disk full"),
+        failed_for("two\nlines"),
+    ];
+    set_through(&app, &state, &set, went);
+    let all = "IMG_0000.CR3: not a raw\nIMG_0001.CR3: disk full\nIMG_0002.CR3: two lines";
+    assert_eq!(shown(), [one, all]);
+    let line = app.get_jobs().row_data(1).unwrap().line;
+    assert!(line.ends_with(", 3 failed"), "no log to see: {line}");
+    let (words, row) = (
+        bounds_of(&all_by_id(&app, "JobLine::failures-text")[1]),
+        bounds_of(&all_by_id(&app, "TopBar::job-line")[1]),
+    );
+    assert!(words.0.y + words.1.height < row.0.y + row.1.height);
+    let dismiss = bounds_of(&all_by_id(&app, "JobLine::dismiss-button")[1]);
+    assert_eq!(dismiss.0.y, row.0.y, "the × by the name");
+
+    // A third that goes whole leaves them, and goes by itself.
+    let (set, good_dir) = export_three(&app, &state, "export-failures-none");
+    set_through(&app, &state, &set, (0..3).map(written).collect());
+    i_slint_backend_testing::mock_elapsed_time(crate::jobs::LINGER * 2);
+    assert_eq!(shown(), [one, all]);
+
+    let first = app.get_jobs().row_data(0).unwrap().id;
+    app.invoke_job_dismissed(first);
+    assert_eq!(shown(), [all]);
+    for dir in [one_dir, all_dir, good_dir] {
+        crate::testing::remove_dir_retry(&dir);
+    }
+}
+
+/// The frames a Stop passed over are no failures: the row goes by
+/// itself. One that had failed before the Stop keeps the row, naming
+/// that frame alone.
+#[test]
+fn a_stopped_export_keeps_only_what_failed_before_the_stop() {
+    let app = crate::testing::window(3);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(3));
+    for (first, phase, failures) in [
+        (written(0), "stopped", ""),
+        (failed_for("disk full"), "failed", "IMG_0000.CR3: disk full"),
+    ] {
+        let (set, dir) = export_three(&app, &state, "export-failures-stop");
+        app.invoke_export_stop();
+        let went = vec![first, queue::Done::Canceled, queue::Done::Canceled];
+        set_through(&app, &state, &set, went);
+        let rows = app.get_jobs();
+        let row = rows.row_data(rows.row_count() - 1).unwrap();
+        assert_eq!(
+            (row.phase.as_str(), row.failures.as_str()),
+            (phase, failures)
+        );
+        assert!(row.line.starts_with("Export stopped: "), "{}", row.line);
+        crate::testing::remove_dir_retry(&dir);
+    }
+}
+
 /// Another kind of work's row reaches its own Stop: an import's, camera
 /// match's and an archive copy's; work that runs to its end (a catalog's
 /// write) has none, and its row stops nothing.
@@ -6316,4 +7028,207 @@ fn a_rows_stop_is_its_works_own_and_a_catalog_has_none() {
     assert!(!row.can_stop);
     app.invoke_job_stopped(catalog);
     assert_eq!(stops.borrow().len(), 3, "nothing to stop");
+}
+
+/// How many of the card's button that shows what was written are built.
+fn reveal_buttons(app: &App) -> usize {
+    crate::testing::count_id(app, "JobCard::reveal-button")
+}
+
+/// The set over, `exported` of its three frames written and the rest
+/// failed.
+fn set_over(app: &App, set: &Arc<queue::Set>, exported: usize) {
+    let failed = (exported..3)
+        .map(|i| (format!("IMG_000{i}.CR3"), "the disk is full".into()))
+        .collect();
+    let tally = queue::Tally {
+        exported,
+        failed,
+        ..queue::Tally::default()
+    };
+    deliver(
+        app,
+        Outcome::SetDone {
+            set: set.clone(),
+            tally,
+        },
+    );
+}
+
+fn written_to(path: PathBuf) -> queue::Done {
+    let mut done = written(0);
+    if let queue::Done::Exported { path: to, .. } = &mut done {
+        *to = path;
+    }
+    done
+}
+
+fn disk_full() -> queue::Done {
+    queue::Done::Failed {
+        message: "the disk is full".into(),
+    }
+}
+
+/// The card's folder button is there once the export is over and
+/// wrote something, not while it runs and not where every frame
+/// failed; pressed, it asks the file manager for the lone file, or for
+/// the folder of several. Nothing opens unasked.
+#[test]
+fn the_card_reveals_what_was_written_and_offers_nothing_where_nothing_was() {
+    use crate::panel::export_reveal::{Target, tests as reveal};
+    let app = crate::testing::window(3);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(3));
+    let asked = reveal::asked(&state);
+    let press = || click_on(&app, &card_part(&app, "JobCard::reveal-button"));
+
+    // Two of three written.
+    let (set, dir) = export_three(&app, &state, "reveal-card");
+    for i in 0..2 {
+        frame_back(
+            &app,
+            &state,
+            &set,
+            i,
+            written_to(dir.join(format!("{i}.jpg"))),
+        );
+        assert_eq!(card_action(&app), crate::tr!("Stop"));
+        assert_eq!(reveal_buttons(&app), 0, "not while it runs");
+    }
+    frame_back(&app, &state, &set, 2, disk_full());
+    set_over(&app, &set, 2);
+    assert_eq!(reveal_buttons(&app), 1);
+    press();
+    assert_eq!(reveal::next(&asked), Target::Folder(dir.to_path_buf()));
+    // The words and both buttons keep to the card, and apart.
+    let (card, size) = crate::testing::bounds_of(&export_card(&app));
+    let edges = ["line-text", "reveal-button", "action-button"].map(|id| {
+        let (at, size) = crate::testing::bounds_of(&card_part(&app, &format!("JobCard::{id}")));
+        (at.x, at.x + size.width)
+    });
+    assert!(edges[0].1 <= edges[1].0 && edges[1].1 <= edges[2].0);
+    assert!(edges[2].1 <= card.x + size.width);
+
+    // Every frame failed: no button, though the last export had one.
+    let (set, _dir) = export_three(&app, &state, "reveal-card-failed");
+    assert_eq!(reveal_buttons(&app), 0);
+    for i in 0..3 {
+        frame_back(&app, &state, &set, i, disk_full());
+    }
+    set_over(&app, &set, 0);
+    assert_eq!(crate::testing::count_id(&app, "App::export-card"), 1);
+    assert_eq!(reveal_buttons(&app), 0);
+
+    // One written: the file itself. The press is the only word, so
+    // neither end before it asked for anything.
+    let (set, dir) = export_three(&app, &state, "reveal-card-one");
+    let file = dir.join("one.jpg");
+    std::fs::write(&file, b"").unwrap();
+    frame_back(&app, &state, &set, 0, written_to(file.clone()));
+    set_over(&app, &set, 1);
+    press();
+    assert_eq!(reveal::next(&asked), Target::File(file));
+    assert!(asked.try_recv().is_err());
+}
+
+/// The Export menu's switch shows what was written with no press, but
+/// not after a Stop, and not where every frame failed. It leaves the
+/// sheet, and so a preset, as it was.
+#[test]
+fn the_switch_reveals_an_export_that_ran_to_its_end() {
+    use crate::panel::export_reveal::{Target, tests as reveal};
+    let app = crate::testing::window(3);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(3));
+    let asked = reveal::asked(&state);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 1400.0));
+    let sheet = read_sheet(&app);
+    app.set_export_open(true);
+    // On its label: the row is wider than the switch.
+    let (at, size) = crate::testing::bounds_of(&one(&app, "ExportSheet::reveal-toggle"));
+    crate::testing::click(&app, at.x + 4.0, at.y + size.height / 2.0);
+    assert!(app.get_export_reveal_done());
+    assert_eq!(read_sheet(&app), sheet);
+    app.set_export_open(false);
+
+    // Stopped with a frame written: the button alone.
+    let (set, dir) = export_three(&app, &state, "reveal-switch-stop");
+    frame_back(&app, &state, &set, 0, written_to(dir.join("0.jpg")));
+    app.invoke_export_stop();
+    set_over(&app, &set, 1);
+    assert!(app.get_export_reveals());
+    // Every frame failed.
+    let (set, _dir) = export_three(&app, &state, "reveal-switch-failed");
+    frame_back(&app, &state, &set, 0, disk_full());
+    set_over(&app, &set, 0);
+    // Run to its end: the first the file manager hears.
+    let (set, dir) = export_three(&app, &state, "reveal-switch-done");
+    for i in 0..3 {
+        let to = dir.join(format!("{i}.jpg"));
+        frame_back(&app, &state, &set, i, written_to(to));
+    }
+    set_over(&app, &set, 3);
+    assert_eq!(reveal::next(&asked), Target::Folder(dir.to_path_buf()));
+    // The next export shows its own folder, not the last one's.
+    let (set, dir) = export_three(&app, &state, "reveal-switch-next");
+    for i in 0..3 {
+        let to = dir.join(format!("{i}.jpg"));
+        frame_back(&app, &state, &set, i, written_to(to));
+    }
+    set_over(&app, &set, 3);
+    assert_eq!(reveal::next(&asked), Target::Folder(dir.to_path_buf()));
+    assert!(asked.try_recv().is_err());
+}
+
+/// A plain success's card goes by itself, but not from under the
+/// pointer, on its words or on a button; off it, the wait starts again.
+#[test]
+fn the_card_does_not_go_from_under_the_pointer() {
+    let app = crate::testing::window(3);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(3));
+    let up = || crate::testing::count_id(&app, "App::export-card") == 1;
+    let point = |x: f32, y: f32| {
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                position: slint::LogicalPosition::new(x, y),
+            });
+        slint::platform::update_timers_and_animations();
+    };
+    let after = |ms| {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(ms));
+        slint::platform::update_timers_and_animations();
+    };
+    let done = |name: &str| {
+        let (set, dir) = export_three(&app, &state, name);
+        for i in 0..3 {
+            let to = dir.join(format!("{i}.jpg"));
+            frame_back(&app, &state, &set, i, written_to(to));
+        }
+        set_over(&app, &set, 3);
+        assert!(!app.get_export_ended_held());
+        assert!(up());
+        slint::platform::update_timers_and_animations();
+        dir
+    };
+
+    // No pointer near it.
+    let _dir = done("card-goes");
+    after(4900);
+    assert!(up());
+    after(200);
+    assert!(!up(), "gone by itself");
+
+    // On each part of it in turn, long past its time.
+    let _dir = done("card-stays");
+    after(4000);
+    for id in ["line-text", "reveal-button", "action-button"] {
+        let (at, size) = crate::testing::bounds_of(&card_part(&app, &format!("JobCard::{id}")));
+        point(at.x + size.width / 2.0, at.y + size.height / 2.0);
+        after(20_000);
+        assert!(up(), "under the pointer on {id}");
+    }
+    point(1.0, 1.0);
+    after(4900);
+    assert!(up(), "the wait from the start");
+    after(200);
+    assert!(!up(), "gone once the pointer is off it");
 }

@@ -7,6 +7,7 @@
 use std::collections::VecDeque;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use greycard_library::carry::{self, Item, Parsed};
 
@@ -119,6 +120,12 @@ pub(crate) fn take(
         if turns == 0 {
             tracing::warn!("carried sets: joins did not settle; the rest left");
             break;
+        }
+        // Taken apart here, its deletion still on its way to the carrier,
+        // which takes it to every folder the stack was written to. Asked
+        // before the carrier is: the writer tells it, then forgets.
+        if stacks.going(&theirs) {
+            continue;
         }
         // A copy a deletion here has seen: passed over, and the deletion
         // carried to the folder it was found in.
@@ -238,7 +245,7 @@ pub(crate) fn attach(st: &mut State, library: &Path) {
     let carrier = crate::carried::Carrier::start(&dir, roots);
     #[cfg(test)]
     let carrier = crate::carried::Carrier::in_place(&dir, roots);
-    let carrier = Rc::new(carrier);
+    let carrier = Arc::new(carrier);
     st.views.collections.carrier = Some(carrier.clone());
     st.views.stacks.carrier = Some(carrier);
     st.views.collections.carry_all();
@@ -269,7 +276,7 @@ mod tests {
 
     fn machine_with(data: &Path, carrier: Carrier) -> Machine {
         let dir = data.join(crate::collections::DIR);
-        let carrier = Rc::new(carrier);
+        let carrier = Arc::new(carrier);
         let mut collections = crate::collections::Store::load(dir.clone());
         collections.carrier = Some(carrier.clone());
         let mut stacks = crate::stacks::Store::load(greycard_library::stacks::dir_in(&dir));
@@ -721,7 +728,6 @@ mod tests {
     /// A deletion is kept before the window goes on: a quit while the
     /// writer waits on a share that does not answer does not bring the
     /// set back at the next launch.
-    #[cfg(unix)]
     #[test]
     fn a_deletion_survives_a_quit_while_the_writer_is_held_up() {
         let dir = crate::testing::scratch_dir("carried-quit");
@@ -742,25 +748,19 @@ mod tests {
             &data,
             Carrier::start_limited(&collections, std::time::Duration::from_millis(300)),
         );
-        // A folder whose share stalls: its deletion's file a pipe no one
-        // writes to, so a read of it never returns.
+        // A folder whose share stalls: a read of its deletion's file
+        // never returns.
         let mut y = crate::collections::Collection::new("Slow");
         y.refs = vec![r(9, &other[0])];
         let yid = y.id.clone();
         std::fs::create_dir_all(carry::sets_dir(&slow)).unwrap();
-        let fifo = carry::sets_dir(&slow).join(format!("{yid}.gone.json"));
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .unwrap()
-                .success()
-        );
+        let deletion = carry::sets_dir(&slow).join(format!("{yid}.gone.json"));
+        let stalled = greycard_core::testing::stall_reads(&deletion);
         a.collections.list.push(y);
         a.collections.save(&yid);
         a.collections.delete(&id);
         drop(a);
-        std::fs::remove_file(&fifo).unwrap();
+        stalled.leave();
         let mut a = machine(&data);
         let mut lib = greycard_library::Library::open_in_memory().unwrap();
         assert!(!a.pass(&mut lib, &[&f]));
@@ -848,7 +848,6 @@ mod tests {
     /// A set deleted on its first save, while that save's write is still
     /// out on a share that does not answer: the folder already written
     /// takes the deletion, so another machine does not take the set.
-    #[cfg(unix)]
     #[test]
     fn a_deletion_while_the_first_write_is_out_reaches_the_folders_it_wrote() {
         let dir = crate::testing::scratch_dir("carried-in-flight");
@@ -864,24 +863,17 @@ mod tests {
         let mut picks = crate::collections::Collection::new("Picks");
         picks.refs = vec![r(0, &ff[0]), r(1, &sf[0])];
         let id = picks.id.clone();
-        // The slow folder's deletion file a pipe no one writes to: its
-        // read never returns.
+        // A read of the slow folder's deletion file never returns.
         std::fs::create_dir_all(carry::sets_dir(&slow)).unwrap();
-        let fifo = carry::sets_dir(&slow).join(format!("{id}.gone.json"));
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .unwrap()
-                .success()
-        );
+        let deletion = carry::sets_dir(&slow).join(format!("{id}.gone.json"));
+        let stalled = greycard_core::testing::stall_reads(&deletion);
         a.collections.list.push(picks);
         a.collections.save(&id);
         std::thread::sleep(std::time::Duration::from_millis(500));
         a.collections.delete(&id);
         let carrier = a.collections.carrier.clone().unwrap();
         assert!(carrier.wait(std::time::Duration::from_secs(10)));
-        std::fs::remove_file(&fifo).unwrap();
+        stalled.leave();
         let names: Vec<String> = carry::read_folder(&fast)
             .into_iter()
             .map(|f| f.name)
@@ -897,7 +889,6 @@ mod tests {
     /// A write that did not answer in time and finished after: the
     /// folder it reached is kept as one the set may be in, so when its
     /// frames leave that folder the copy is taken out of it.
-    #[cfg(unix)]
     #[test]
     fn a_write_that_answers_late_is_taken_out_when_its_frames_leave() {
         let dir = crate::testing::scratch_dir("carried-late");
@@ -913,24 +904,18 @@ mod tests {
         let mut picks = crate::collections::Collection::new("Picks");
         picks.refs = vec![r(0, &ff[0]), r(1, &sf[0])];
         let id = picks.id.clone();
-        // The slow folder's deletion file a pipe: its read waits until
-        // something writes to it, past the folder's limit.
+        // A read of the slow folder's deletion file waits past the
+        // folder's limit.
         std::fs::create_dir_all(carry::sets_dir(&slow)).unwrap();
-        let fifo = carry::sets_dir(&slow).join(format!("{id}.gone.json"));
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .unwrap()
-                .success()
-        );
+        let deletion = carry::sets_dir(&slow).join(format!("{id}.gone.json"));
+        let stalled = greycard_core::testing::stall_reads(&deletion);
         a.collections.list.push(picks);
         a.collections.save(&id);
         let carrier = a.collections.carrier.clone().unwrap();
         assert!(carrier.wait(std::time::Duration::from_secs(10)));
         assert!(carry::read_folder(&slow).is_empty(), "still out");
         // The share answers: the write goes on, after its time.
-        std::fs::write(&fifo, "not a deletion").unwrap();
+        drop(stalled);
         let copy = carry::sets_dir(&slow).join(format!("{id}.json"));
         let start = std::time::Instant::now();
         while !copy.exists() || carrier.out_on(&slow) {
@@ -1018,6 +1003,200 @@ mod tests {
             .clear(report.sets_stale);
         assert!(!part.exists());
         assert_eq!(carry::read_folder(&f).len(), 1);
+        crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// Unstack undone with the copies carried: the stack stays on this
+    /// machine and reaches the other, though the deletion of it is in
+    /// the folder and either machine has seen it. Made again, both lose
+    /// it.
+    #[test]
+    fn a_stack_put_back_outlives_the_deletion_carried_before_it() {
+        let dir = crate::testing::scratch_dir("carried-undo");
+        let f = dir.join("shoot");
+        let frames = shoot(&f, 3);
+        let mut a = machine(&dir.join("a"));
+        let mut b = machine(&dir.join("b"));
+        let id = a
+            .stacks
+            .make(vec![r(2, &frames[2]), r(0, &frames[0]), r(1, &frames[1])]);
+        settle(&mut a, &mut b, &[&f]);
+        assert_eq!(b.stacks().len(), 1);
+        let members = a.stacks()[0].1.clone();
+        let step = a.stacks.unstack_all([id.as_str()]);
+        settle(&mut a, &mut b, &[&f]);
+        assert!(b.stacks().is_empty(), "the deletion is carried");
+        let turned = a.stacks.step_back(&step);
+        assert_eq!(turned.renamed.len(), 1);
+        settle(&mut a, &mut b, &[&f]);
+        assert_eq!(a.stacks(), b.stacks());
+        assert_eq!(a.stacks()[0].1, members, "put back, its top first");
+        let names: Vec<String> = carry::read_folder(&f).into_iter().map(|f| f.name).collect();
+        assert!(names.contains(&format!("{}.stack.json", turned.renamed[&id])));
+        let mut again = step.reversed();
+        again.rename(&turned.renamed);
+        a.stacks.step_back(&again);
+        settle(&mut a, &mut b, &[&f]);
+        assert!(a.stacks().is_empty() && b.stacks().is_empty());
+        crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// A pass that brings a copy of a stack just taken apart, before the
+    /// writer has kept its deletion: no new stack.
+    #[test]
+    fn a_copy_met_while_the_deletion_waits_is_not_taken() {
+        let dir = crate::testing::scratch_dir("carried-going");
+        let f = dir.join("shoot");
+        let frames = shoot(&f, 4);
+        let mut a = machine(&dir.join("a"));
+        // The writer held up in its call to the window.
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let stacks = std::mem::take(&mut a.stacks);
+        let carrier = stacks.carrier.clone();
+        a.stacks = stacks.threaded(move || {
+            let _ = wait.recv();
+        });
+        a.stacks.carrier = carrier;
+        let lost = a.stacks.make(vec![r(2, &frames[2]), r(3, &frames[3])]);
+        let id = a.stacks.make(vec![r(0, &frames[0]), r(1, &frames[1])]);
+        a.stacks.wait();
+        let copies: Vec<carry::File> = carry::read_folder(&f)
+            .into_iter()
+            .filter(|c| c.name.starts_with(&id))
+            .collect();
+        assert_eq!(copies.len(), 1);
+        let own = dir.join("a").join(crate::collections::DIR);
+        let own = greycard_library::stacks::dir_in(&own);
+        std::fs::remove_file(greycard_library::stacks::file_of(&own, &lost)).unwrap();
+        a.stacks.set_open(&lost, true);
+        a.stacks.unstack(&id);
+        assert!(take(&mut a.collections, &mut a.stacks, &copies).is_empty());
+        assert!(a.stacks.stack(&id).is_none());
+        go.send(()).unwrap();
+        drop(go);
+        a.stacks.wait();
+        assert!(take(&mut a.collections, &mut a.stacks, &copies).is_empty());
+        assert!(a.stacks.stack(&id).is_none());
+        crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// More stacks taken apart at once than the deletions kept: each is
+    /// known, so no copy of one comes back.
+    #[test]
+    fn every_deletion_of_one_action_is_kept() {
+        let dir = crate::testing::scratch_dir("carried-many-gone");
+        let mut a = machine(&dir.join("a"));
+        let stacks = (0..600)
+            .map(|i| {
+                let at = |j| dir.join("shoot").join(format!("{i}-{j}.CR3"));
+                vec![r(i, &at(0)), r(i, &at(1))]
+            })
+            .collect();
+        let carrier = a.stacks.carrier.take();
+        let (ids, _) = a.stacks.make_all(stacks);
+        a.stacks.carrier = carrier;
+        a.stacks.unstack_all(ids.iter().map(String::as_str));
+        let carrier = a.stacks.carrier.clone().unwrap();
+        assert!(ids.iter().all(|id| carrier.knows_gone(id)));
+        crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// Six hundred stacks taken apart in one action with their share
+    /// away, and one more after: every deletion is kept past the bound
+    /// until it reaches the share, so none comes back from it, here or
+    /// on the other machine. Those that have reached it are bounded.
+    #[test]
+    fn deletions_a_share_has_not_had_are_kept_past_the_bound() {
+        let dir = crate::testing::scratch_dir("carried-owed");
+        let (f, away) = (dir.join("shoot"), dir.join("away"));
+        std::fs::create_dir_all(&f).unwrap();
+        let data = dir.join("a");
+        let mut a = machine(&data);
+        let refs = |i: usize| {
+            let at = |j| f.join(format!("{i}-{j}.CR3"));
+            vec![r(i, &at(0)), r(i, &at(1))]
+        };
+        let (ids, _) = a.stacks.make_all((0..600).map(refs).collect());
+        let last = a.stacks.make(refs(600));
+        let mut b = machine(&dir.join("b"));
+        let mut lib = greycard_library::Library::open_in_memory().unwrap();
+        b.pass(&mut lib, &[&f]);
+        assert_eq!(b.stacks.list.len(), 601);
+
+        greycard_core::testing::rename_retry(&f, &away);
+        a.stacks.unstack_all(ids.iter().map(String::as_str));
+        a.stacks.unstack(&last);
+        drop(a);
+        greycard_core::testing::rename_retry(&away, &f);
+        let mut a = machine(&data);
+        let knows = |a: &Machine| {
+            let carrier = a.stacks.carrier.as_ref().unwrap();
+            ids.iter().filter(|id| carrier.knows_gone(id)).count()
+        };
+        assert_eq!(knows(&a), 600);
+        let mut lib = greycard_library::Library::open_in_memory().unwrap();
+        assert!(!a.pass(&mut lib, &[&f]));
+        assert!(a.stacks.list.is_empty());
+        let mut lib = greycard_library::Library::open_in_memory().unwrap();
+        b.pass(&mut lib, &[&f]);
+        assert!(b.stacks.list.is_empty(), "{}", b.stacks.list.len());
+
+        // Each has reached the share now: the next trims them.
+        let one = a.stacks.make(refs(601));
+        a.stacks.unstack(&one);
+        assert!(knows(&a) < 512, "{}", knows(&a));
+        crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// Undo and redo with the copies carried, over and over in no order:
+    /// the other machine ends with the same stacks.
+    #[test]
+    fn two_machines_agree_after_many_undos() {
+        let dir = crate::testing::scratch_dir("carried-walk");
+        let f = dir.join("shoot");
+        let frames = shoot(&f, 9);
+        let mut a = machine(&dir.join("a"));
+        let mut b = machine(&dir.join("b"));
+        let mut tags = crate::tags::History::default();
+        let mut seed = 7u64;
+        let mut n = |most: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % most
+        };
+        for turn in 0..160 {
+            match n(5) {
+                0 | 1 => {
+                    let from = n(7);
+                    let refs = (from..from + 2 + n(2)).map(|i| r(i, &frames[i]));
+                    let (_, step) = a.stacks.make_all(vec![refs.collect()]);
+                    tags.record(step);
+                }
+                2 => {
+                    let ids: Vec<String> = a.stacks.list.iter().map(|s| s.id.clone()).collect();
+                    let step = a.stacks.unstack_all(ids.iter().map(String::as_str));
+                    tags.record(step);
+                }
+                way => {
+                    let step = if way == 3 { tags.undo() } else { tags.redo() };
+                    if let Some(crate::tags::Step::Stacks(step)) = step {
+                        let turned = a.stacks.step_back(&step);
+                        tags.renamed(&turned.renamed);
+                    }
+                }
+            }
+            if turn % 20 == 19 {
+                let ours = a.stacks();
+                settle(&mut a, &mut b, &[&f]);
+                assert_eq!(
+                    a.stacks(),
+                    ours,
+                    "turn {turn}: the pass changes nothing here"
+                );
+                assert_eq!(a.stacks(), b.stacks(), "turn {turn}");
+            }
+        }
         crate::testing::remove_dir_retry(&dir);
     }
 }

@@ -113,7 +113,7 @@ fn open(dir: PathBuf, version: &str) -> Option<(PathBuf, File)> {
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(FILE);
     rotate(&dir);
-    let mut file = File::create(&path).ok()?;
+    let mut file = private(&path).ok()?;
     writeln!(
         file,
         "greycard-ui {version} on {} {}",
@@ -122,6 +122,29 @@ fn open(dir: PathBuf, version: &str) -> Option<(PathBuf, File)> {
     )
     .ok()?;
     Some((path, file))
+}
+
+/// The log's file made empty, its user's alone to read on Unix: it
+/// names the folders and files they open. The runs kept from a build
+/// before this are made so too.
+fn private(path: &Path) -> std::io::Result<File> {
+    let mut options = File::options();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        options.mode(0o600);
+        let own = || std::fs::Permissions::from_mode(0o600);
+        for n in 1..=KEPT {
+            let _ = std::fs::set_permissions(path.with_file_name(kept(n)), own());
+        }
+        let file = options.open(path)?;
+        // One that was there keeps the mode it had: a rename that failed.
+        let _ = file.set_permissions(own());
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    options.open(path)
 }
 
 /// Each kept run moved up a place, the oldest over the edge, and the
@@ -364,6 +387,28 @@ mod tests {
         assert_eq!(read(&kept(2)), "run d");
         assert_eq!(read(&kept(3)), "run c");
         assert!(!dir.join(format!("{FILE}.1")).exists());
+        greycard_render::testing::remove_dir_retry(&dir);
+    }
+
+    /// The log is its user's alone to read, and so is each run kept,
+    /// one an earlier build left open to others among them.
+    #[cfg(unix)]
+    #[test]
+    fn the_log_is_its_users_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("greycard-log-mode-{}", std::process::id()));
+        greycard_render::testing::remove_dir_retry(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in [FILE.to_string(), kept(1)] {
+            std::fs::write(dir.join(&name), "an earlier build's").unwrap();
+            std::fs::set_permissions(dir.join(&name), std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+        }
+        open(dir.clone(), "0.0.0 (test)").unwrap();
+        for name in [FILE.to_string(), kept(1), kept(2)] {
+            let mode = std::fs::metadata(dir.join(&name)).unwrap().permissions();
+            assert_eq!(mode.mode() & 0o777, 0o600, "{name}");
+        }
         greycard_render::testing::remove_dir_retry(&dir);
     }
 

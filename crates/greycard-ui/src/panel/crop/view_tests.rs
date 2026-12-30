@@ -699,6 +699,16 @@ fn the_guides_first_stroke_is_kept_on_its_release() {
 /// lines then true on the view.
 #[test]
 fn four_guide_strokes_straighten_both_ways() {
+    // The uprights then the levels, and round the frame side by side.
+    let sets = [[0, 1, 2, 3], [0, 2, 1, 3]].map(four_strokes_drawn);
+    for (a, b) in sets[0].into_iter().zip(sets[1]) {
+        assert!((a - b).abs() < 1e-3, "{sets:?}");
+    }
+}
+
+/// Two uprights and two levels drawn in `order`, checked as they go:
+/// what they set.
+fn four_strokes_drawn(order: [usize; 4]) -> [f32; 4] {
     let (app, state, _worker) = developed();
     app.set_panel_tab("Crop".into());
     app.set_crop_mode(true);
@@ -717,20 +727,20 @@ fn four_guide_strokes_straighten_both_ways() {
             crate::panel::viewport::view_to_source(&state.borrow(), &app, x, y)
         })
     });
-    for (n, [from, to]) in strokes.into_iter().enumerate() {
+    for (n, [from, to]) in order.map(|i| strokes[i]).into_iter().enumerate() {
         assert_eq!(app.get_guide_mode(), "Four", "in hand before stroke {n}");
         app.invoke_guide_stroke(from.0, from.1, to.0, to.1);
         let kept = slint::Model::row_count(&*state.borrow().develop.guide_kept);
         assert_eq!(kept, if n < 3 { 2 * (n + 1) } else { 0 }, "stroke {n}");
     }
     assert_eq!(app.get_guide_mode(), "", "the tool let go");
-    for v in [
+    let set = [
+        app.get_geo_angle(),
         app.get_geo_vertical(),
         app.get_geo_horizontal(),
         app.get_geo_shear(),
-    ] {
-        assert!(v != 0.0);
-    }
+    ];
+    assert!(set[1..].iter().all(|&v| v != 0.0), "{set:?}");
     lay_out(&app, &state);
     for (n, ends) in source.into_iter().enumerate() {
         let [a, b] =
@@ -738,11 +748,12 @@ fn four_guide_strokes_straighten_both_ways() {
         let off = if n < 2 { a.0 - b.0 } else { a.1 - b.1 };
         assert!(off.abs() < 0.5, "line {n} is {off} px out: {a:?} {b:?}");
     }
+    set
 }
 
 /// Four lines refused: the sliders stay, the tool stays in hand, and
 /// what was good is kept. One upright edge twice is said at once, one
-/// level edge twice leaves the uprights, and lines past the limits
+/// level edge twice leaves the first two, and lines past the limits
 /// start over.
 #[test]
 fn four_guide_strokes_refused_change_nothing() {
@@ -776,9 +787,9 @@ fn four_guide_strokes_refused_change_nothing() {
     draw(upright[0]);
     assert_eq!(kept(), 0, "one upright twice");
     untouched();
-    // The pairs the wrong way round.
-    for s in [level[0], level[1], upright[0], upright[1]] {
-        draw(s);
+    // No level among them.
+    for x in [450.0, 550.0, 700.0, 800.0] {
+        draw([(x, 250.0), (x, 650.0)]);
     }
     assert_eq!(kept(), 0, "past the limits");
     untouched();

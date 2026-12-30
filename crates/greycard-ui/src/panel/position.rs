@@ -1,7 +1,8 @@
 //! A frame's position (jessolmstead/greycard#318): the frame menu's
 //! Copy position, Paste position and Clear position, over the selection
 //! as a rating is and taken back by culling's undo, and the METADATA
-//! section's read-only line.
+//! section's read-only lines, the author and the copyright (issue 892)
+//! among them.
 //!
 //! A frame's position as the window shows it is the one set here (the
 //! sidecar's meta), else the one another tool's XMP beside it gives,
@@ -23,7 +24,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use greycard_edit::meta::{Change, Place, Position};
+use greycard_edit::meta::{Change, Place, Position, Text};
+use greycard_library::Exif;
 use slint::ComponentHandle;
 
 use crate::panel::browser::{chosen_frames, chosen_keys, file_name, meta_on_selection};
@@ -45,11 +47,11 @@ pub(crate) struct Positions {
     pub(crate) geotag_asks: u64,
 }
 
-/// Each file's XMP's position and its camera's, once read, by path.
+/// Each file's XMP's position and what its row says, once read, by path.
 #[derive(Debug, Default)]
 struct Kept {
     beside: HashMap<PathBuf, Option<Position>>,
-    camera: HashMap<PathBuf, Option<Position>>,
+    camera: HashMap<PathBuf, Rc<Exif>>,
 }
 
 /// How far a position for file `file` is looked for.
@@ -69,7 +71,7 @@ pub(crate) fn shown(st: &State, file: usize, look: Look) -> Option<Position> {
     match st.sidecars.get(file)?.meta.position {
         Some(Place::At(p)) => Some(p),
         Some(Place::Withheld) => None,
-        None => beside(st, file, look).or_else(|| camera(st, file)),
+        None => beside(st, file, look).or_else(|| camera(st, file)?.gps),
     }
 }
 
@@ -107,27 +109,35 @@ pub(crate) fn keep_beside(st: &State, path: PathBuf, p: Option<Position>) {
     st.sheets.position.kept.borrow_mut().beside.insert(path, p);
 }
 
-/// File `file`'s camera's position, as the index read it from the
-/// file's head, kept once found until the index reads files again
-/// ([`reindexed`]). None for a file the index has no row for: the index
+/// What file `file`'s row says of its head, kept once found until the
+/// index reads files again ([`reindexed`]); the file itself is never
+/// opened. None for a file the index has no row for: the index
 /// is asked again later, as the time shift's camera time is.
-fn camera(st: &State, file: usize) -> Option<Position> {
+pub(crate) fn camera(st: &State, file: usize) -> Option<Rc<Exif>> {
     let path = st.files.get(file)?;
-    if let Some(p) = st.sheets.position.kept.borrow().camera.get(path) {
-        return *p;
+    if let Some(c) = st.sheets.position.kept.borrow().camera.get(path) {
+        return Some(c.clone());
     }
     let id = st.views.index_ids.get(file).copied().flatten()?;
-    let entry = st.views.index_reader.as_ref()?.by_id(id).ok().flatten()?;
+    let exif = st
+        .views
+        .index_reader
+        .as_ref()?
+        .by_id(id)
+        .ok()
+        .flatten()?
+        .exif;
+    let said = Rc::new(exif);
     st.sheets
         .position
         .kept
         .borrow_mut()
         .camera
-        .insert(path.clone(), entry.exif.gps);
-    entry.exif.gps
+        .insert(path.clone(), said.clone());
+    Some(said)
 }
 
-/// The index has read files again: every camera's position is asked of
+/// The index has read files again: every row is asked of
 /// it again when next shown. A file rewritten in place, an export over
 /// an earlier one above all, can say a place its old row did not, and
 /// the window would otherwise keep the old row's word for the session.
@@ -169,12 +179,72 @@ pub(crate) fn words(st: &State) -> String {
     }
 }
 
-/// Put the selection's position on the METADATA section.
+/// The selection's author and copyright: each the one every frame
+/// chosen has, nothing when none has one, and Mixed when two differ. A
+/// frame's own ([`Credit`]) stands before what its file's EXIF has, each
+/// of the two by itself, as in its exports. The file's is from the
+/// index's rows, no file read, and no further than the frame that makes
+/// both Mixed. A frame standing in from its row has no credit yet, so
+/// the file's stands until its sidecar is read.
+///
+/// [`Credit`]: greycard_edit::meta::Credit
+fn rights(st: &State) -> (String, String) {
+    let cells = chosen_frames(st);
+    let mut each = st.files_of(&cells).into_iter().map(|f| {
+        let own = |field| {
+            st.sidecars
+                .get(f)
+                .map(|s| s.meta.text(field).into_owned())
+                .filter(|t| !t.is_empty())
+        };
+        let (by, notice) = (own(Text::Author), own(Text::Copyright));
+        if by.is_some() && notice.is_some() {
+            return (by, notice);
+        }
+        let file = camera(st, f);
+        let file = file.as_deref();
+        (
+            by.or_else(|| file?.artist.clone()),
+            notice.or_else(|| file?.copyright.clone()),
+        )
+    });
+    let Some((by, notice)) = each.next() else {
+        return Default::default();
+    };
+    let (mut one_by, mut one_notice) = (true, true);
+    for (b, n) in each {
+        one_by = one_by && b == by;
+        one_notice = one_notice && n == notice;
+        if !one_by && !one_notice {
+            break;
+        }
+    }
+    let said = |one: bool, text: Option<String>| {
+        if one {
+            text.unwrap_or_default()
+        } else {
+            // Metadata: the Author or Copyright line when the chosen frames' differ
+            tr!("Mixed")
+        }
+    };
+    (said(one_by, by), said(one_notice, notice))
+}
+
+/// Put the selection's position, its author and copyright, and its
+/// files' EXIF on the METADATA section.
 pub(crate) fn show(st: &State, app: &App) {
     let words = words(st);
     if app.get_frame_position() != words.as_str() {
         app.set_frame_position(words.into());
     }
+    let (author, copyright) = rights(st);
+    if app.get_frame_author() != author.as_str() {
+        app.set_frame_author(author.into());
+    }
+    if app.get_frame_copyright() != copyright.as_str() {
+        app.set_frame_copyright(copyright.into());
+    }
+    crate::panel::fields::show(st, app);
 }
 
 /// The frame menu's items for a right-click on cell `cell`, over the
@@ -386,7 +456,13 @@ mod tests {
             .kept
             .borrow_mut()
             .camera
-            .insert(path, camera);
+            .insert(
+                path,
+                Rc::new(Exif {
+                    gps: camera,
+                    ..Default::default()
+                }),
+            );
         enter_cull(&mut state.borrow_mut(), &app, 0);
         assert_eq!(shown(&state.borrow(), 0, Look::Kept), camera);
         menu_asked(&state.borrow(), &app, 0, &[0]);
@@ -403,6 +479,83 @@ mod tests {
         app.invoke_undo();
         assert_eq!(positions(&state.borrow()), [None]);
         assert_eq!(shown(&state.borrow(), 0, Look::Kept), camera);
+    }
+
+    /// METADATA says the artist and the copyright the files hold, from
+    /// the index: Mixed over frames that differ, one of them with none
+    /// included, and nothing for a frame with none. The files are not
+    /// opened: they are gone by the time the lines are asked for.
+    #[test]
+    fn the_files_author_and_copyright_follow_the_selection() {
+        use greycard_library::fixture::{R5, write_frame, write_frame_by};
+        let dir = crate::testing::scratch_dir("meta-rights");
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dunce::canonicalize(&dir).unwrap();
+        let files: Vec<PathBuf> = ["a.tif", "b.tif", "c.tif", "d.tif"]
+            .iter()
+            .map(|n| dir.join(n))
+            .collect();
+        write_frame_by(&files[0], &R5, 1, "Zoë", "© Zoë");
+        write_frame_by(&files[1], &R5, 2, "Zoë", "© Jo");
+        write_frame(&files[2], &R5, 3);
+        write_frame(&files[3], &R5, 4);
+        let db = dir.join("index").join("library.sqlite");
+        let mut writer = greycard_library::Library::open(&db).unwrap();
+        writer.index_folder(&dir, &mut |_| {}).unwrap();
+        drop(writer);
+        let app = window(files.len());
+        let (state, _worker) = state_for(&app, files.clone());
+        state.borrow_mut().views.index_reader =
+            Some(greycard_library::Library::open_read_only(&db).unwrap());
+        app.invoke_select(0);
+        crate::library::refresh_ids(&mut state.borrow_mut());
+        enter_cull(&mut state.borrow_mut(), &app, 0);
+        for f in &files {
+            std::fs::remove_file(f).unwrap();
+        }
+        // The first is the frame on screen.
+        let said = |picked: &[usize]| {
+            crate::panel::cull::cull_select(&mut state.borrow_mut(), &app, picked[0]);
+            state.borrow_mut().views.picked = picked.to_vec();
+            show(&state.borrow(), &app);
+            (
+                app.get_frame_author().to_string(),
+                app.get_frame_copyright().to_string(),
+            )
+        };
+        let pair = |a: &str, c: &str| (a.to_string(), c.to_string());
+        assert_eq!(said(&[0]), pair("Zoë", "© Zoë"));
+        assert_eq!(said(&[0, 1]), pair("Zoë", "Mixed"));
+        assert_eq!(said(&[0, 1, 2]), pair("Mixed", "Mixed"));
+        assert_eq!(said(&[2, 3]), pair("", ""));
+
+        state.borrow_mut().views.index_reader = None;
+        drop(state);
+        crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// Each of the two lines is there only with something to say.
+    #[test]
+    fn the_author_and_copyright_lines_are_there_only_with_words() {
+        let app = window(1);
+        let (_state, _worker) = state_for(&app, Vec::new());
+        app.set_culling(false);
+        app.set_panel_tab("Info".into());
+        for (author, copyright) in [("", ""), ("Zoë", ""), ("", "© Zoë"), ("Zoë", "Mixed")] {
+            app.set_frame_author(author.into());
+            app.set_frame_copyright(copyright.into());
+            crate::testing::settle(&app);
+            for (id, words) in [
+                ("MetaSection::author-text", author),
+                ("MetaSection::copyright-text", copyright),
+            ] {
+                let there = usize::from(!words.is_empty());
+                assert_eq!(crate::testing::count_id(&app, id), there, "{id} {words:?}");
+                if there == 1 {
+                    assert_eq!(crate::testing::label_of(&app, id), words);
+                }
+            }
+        }
     }
 
     /// A paste says where the position came from and how many frames
@@ -433,7 +586,7 @@ mod tests {
             .kept
             .borrow_mut()
             .camera
-            .insert(path.clone(), None);
+            .insert(path.clone(), Default::default());
         reindexed(&st);
         assert!(!st.sheets.position.kept.borrow().camera.contains_key(&path));
     }

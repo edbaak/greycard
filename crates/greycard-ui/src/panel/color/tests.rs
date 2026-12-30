@@ -207,6 +207,48 @@ fn the_sliders_follow_the_chosen_wheel(app: &App, state: &Rc<Shared>, prefix: &s
     assert_eq!(sliders(app), enlarged[1]);
 }
 
+/// A wheel chosen by its name closes the number being typed for the
+/// last one: left open, it kept that wheel's number, and Enter or an
+/// arrow wrote it to the wheel chosen (issue 974).
+#[test]
+fn a_wheel_chosen_by_its_name_closes_the_number_typed_for_the_last() {
+    use crate::testing;
+    use slint::platform::Key;
+    for key in [Key::Return, Key::UpArrow] {
+        let app = testing::window(1);
+        app.window()
+            .set_size(slint::LogicalSize::new(1500.0, 950.0));
+        let (_state, _worker) = testing::state_for(&app, testing::folder(1));
+        app.invoke_select(0);
+        app.set_panel_tab("Develop".into());
+        app.set_grade_hues(grade_model(&[10.0, 100.0, 200.0]));
+        app.set_grade_saturations(grade_model(&[0.1, 0.5, 0.9]));
+        choose_grade_range(&app, 0);
+        let hues = || grade_values(app.get_grade_hues());
+        let typing = || app.global::<greycard_slint::Typing>().get_editing();
+
+        let (at, size) = testing::slider_field(&app, "GradingSection::hue-slider");
+        testing::click(&app, at.x + size.width / 2.0, at.y + size.height / 2.0);
+        testing::press(&app, Key::UpArrow);
+        assert_eq!(hues(), [11.0, 100.0, 200.0]);
+        assert!(typing(), "an arrow leaves the field open");
+
+        let (x, y) = wheel_name(&app, 1);
+        testing::click(&app, x, y);
+        assert_eq!((app.get_grade_range(), app.get_grade_hue()), (1, 100.0));
+        assert!(!typing(), "closed with its wheel");
+        // The enlarged wheel's animation, run out.
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+        slint::platform::update_timers_and_animations();
+        testing::press(&app, key);
+        assert_eq!(
+            hues(),
+            [11.0, 100.0, 200.0],
+            "the wheel chosen keeps its own"
+        );
+    }
+}
+
 #[test]
 fn the_global_gradings_sliders_follow_the_chosen_wheel() {
     use crate::testing;
@@ -2178,4 +2220,669 @@ fn a_switched_off_marker_keeps_its_rim() {
         dark as f32 >= 0.8 * old,
         "{dark} dark pixels against the bitmap's {old}"
     );
+}
+
+// The harmony that links the wheels.
+
+/// A frame on the Develop tab in a window tall enough for the whole
+/// section, the wheels at `hues` and `strengths`, saved and at rest.
+fn harmony_panel(hues: [f32; 3], strengths: [f32; 3]) -> (App, Rc<Shared>, Rc<Worker>) {
+    let app = crate::testing::window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 3000.0));
+    let (state, worker) = develop_panel(&app);
+    set_wheels(&app, hues, strengths);
+    app.invoke_view_changed();
+    save_rest();
+    (app, state, worker)
+}
+
+fn set_wheels(app: &App, hues: [f32; 3], strengths: [f32; 3]) {
+    app.set_grade_hues(grade_model(&hues));
+    app.set_grade_saturations(grade_model(&strengths));
+    show_grade_range(app);
+    draw_wheels(app);
+}
+
+/// Past the save's wait, so what changed is its own step.
+fn save_rest() {
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(
+        crate::panel::edit::SAVE_MS + 100,
+    ));
+    slint::platform::update_timers_and_animations();
+}
+
+fn hues(app: &App) -> [f32; 3] {
+    read_grading(app).hues()
+}
+
+fn strengths(app: &App) -> [f32; 3] {
+    wheels(app).map(|w| w.saturation)
+}
+
+/// Each hue within a thousandth of a degree of `want`'s, round the
+/// circle.
+fn assert_hues(app: &App, want: [f32; 3], what: &str) {
+    let got = hues(app);
+    for (g, w) in got.iter().zip(want) {
+        let apart = (g - w).rem_euclid(360.0);
+        assert!(
+            apart.min(360.0 - apart) < 1e-3,
+            "{what}: {got:?}, not {want:?}"
+        );
+    }
+}
+
+/// The steps the history holds, once at rest, and the newest's name.
+fn newest_step(app: &App) -> (usize, String) {
+    save_rest();
+    let rows = app.get_history_rows();
+    let names: Vec<String> = rows.iter().map(|r| r.name.to_string()).collect();
+    let newest = names
+        .iter()
+        .find(|n| n.contains("Color grading"))
+        .cloned()
+        .unwrap_or_default();
+    (names.len(), newest)
+}
+
+/// A rule picked in the Harmony menu by the keys, its words as the
+/// window shows them.
+fn choose_rule(app: &App, msgid: &str) {
+    use slint::platform::Key;
+    crate::testing::by_id(app, "GradingSection::harmony-menu");
+    i_slint_backend_testing::ElementHandle::find_by_element_id(app, "GradingSection::harmony-menu")
+        .next()
+        .expect("the Harmony menu")
+        .invoke_accessible_default_action();
+    crate::testing::settle(app);
+    let title = crate::i18n::text(msgid);
+    for _ in 0..crate::testing::downs_to(app, &title, "the Harmony menu") {
+        crate::testing::press(app, Key::DownArrow);
+    }
+    crate::testing::press(app, Key::Return);
+    crate::testing::settle(app);
+}
+
+const SWAP: &str = "GradingSection::swap-button";
+
+/// What the swap button says it will do; none while it is not there.
+fn swap_says(app: &App) -> Option<String> {
+    crate::testing::by_id(app, "GradingSection::harmony-menu");
+    crate::testing::all_by_id(app, SWAP)
+        .first()
+        .map(|e| e.accessible_label().unwrap_or_default().to_string())
+}
+
+/// Each wheel's line under its name, and whether it is drawn as linked,
+/// a tick at its rim.
+fn under_names(app: &App) -> [(String, bool); 3] {
+    [0, 1, 2].map(|i| {
+        crate::testing::by_key(app, "GradingSection::wheel-name", i);
+        (
+            crate::testing::keyed(app, "GradingSection::offset-line", i)
+                .and_then(|e| e.accessible_label())
+                .unwrap_or_default()
+                .to_string(),
+            app.get_grade_links().row_data(i).unwrap().linked,
+        )
+    })
+}
+
+/// The window's words for `msgid`, `args` in its numbered places.
+fn worded(msgid: &str, args: &[&str]) -> String {
+    args.iter()
+        .enumerate()
+        .fold(crate::i18n::text(msgid).to_string(), |s, (i, a)| {
+            s.replace(&format!("{{{i}}}"), a)
+        })
+}
+
+fn line(words: &str, linked: bool) -> (String, bool) {
+    (words.to_string(), linked)
+}
+
+/// The menu has Off over the five rules; one chosen sets the other two
+/// from the chosen wheel, their strengths left, a wheel at nothing too;
+/// the wheels say their place; and Off leaves every hue. Each is one
+/// step of the history with its own name.
+#[test]
+fn a_rule_chosen_in_the_menu_links_the_wheels_and_off_lets_them_go() {
+    let (app, state, _worker) = harmony_panel([10.0, 20.0, 60.0], [0.0, 0.3, 0.5]);
+    app.invoke_grade_chose(2);
+    assert_eq!(app.get_grade_harmony().rule, "off");
+    assert_eq!(
+        under_names(&app),
+        [line("", false), line("", false), line("", false)]
+    );
+    let (steps, _) = newest_step(&app);
+
+    choose_rule(&app, "Split complementary");
+    assert_hues(&app, [210.0, 270.0, 60.0], "set from the highlights");
+    assert_eq!(strengths(&app), [0.0, 0.3, 0.5]);
+    assert_eq!(
+        read_grading(&app).harmony,
+        Some(Harmony::new(Rule::SplitComplementary, Range::Highlights))
+    );
+    assert_eq!(
+        newest_step(&app),
+        (
+            steps + 1,
+            "Color grading harmony Split complementary".into()
+        )
+    );
+    assert_eq!(
+        under_names(&app),
+        [
+            line("+150\u{b0}", true),
+            line("+210\u{b0}", true),
+            line(&crate::i18n::text("Anchor"), true)
+        ]
+    );
+    let menu = crate::testing::all_by_id(&app, "GradingSection::harmony-menu");
+    assert_eq!(
+        menu[0].accessible_label().as_deref(),
+        Some(crate::i18n::text("Harmony").as_str())
+    );
+    assert_eq!(
+        menu[0].accessible_value().as_deref(),
+        Some(crate::i18n::text("Split complementary").as_str()),
+        "the words, not the key"
+    );
+    // The saved edit has it, and its file the level.
+    {
+        let st = state.borrow();
+        let edit = st.line(0).unwrap().current().clone();
+        assert_eq!(edit.grading, read_grading(&app));
+        assert_eq!(
+            greycard_edit::levels::write_floor([&edit]),
+            greycard_edit::levels::HARMONY_LEVEL
+        );
+    }
+
+    choose_rule(&app, "Analogous");
+    assert_hues(&app, [30.0, 90.0, 60.0], "analogous");
+    assert_eq!(under_names(&app)[0], line("\u{2212}30\u{b0}", true));
+    save_rest();
+    choose_rule(&app, "Off");
+    assert_hues(&app, [30.0, 90.0, 60.0], "off leaves them");
+    assert_eq!(read_grading(&app).harmony, None);
+    assert_eq!(
+        newest_step(&app),
+        (steps + 3, "Color grading harmony off".into())
+    );
+    assert_eq!(under_names(&app)[2], line("", false));
+}
+
+/// The anchor stays through a choice of another wheel, and moves only
+/// when a rule is chosen again, the one in force too.
+#[test]
+fn the_anchor_stays_until_a_rule_is_chosen_again() {
+    let (app, _state, _worker) = harmony_panel([10.0, 20.0, 60.0], [0.3; 3]);
+    app.invoke_grade_chose(2);
+    choose_rule(&app, "Triad");
+    app.invoke_grade_swap();
+    assert_hues(&app, [300.0, 180.0, 60.0], "swapped");
+    app.invoke_grade_chose(0);
+    let h = read_grading(&app).harmony.unwrap();
+    assert_eq!((h.anchor, h.swapped), (Range::Highlights, true));
+    choose_rule(&app, "Triad");
+    assert_eq!(
+        read_grading(&app).harmony,
+        Some(Harmony::new(Rule::Triad, Range::Shadows)),
+        "the right way round again"
+    );
+    assert_hues(&app, [300.0, 60.0, 180.0], "from the shadows");
+}
+
+/// A drag in a linked wheel turns the rest with it, one step named by
+/// the anchor's hue; Shift's hold keeps every hue; Ctrl's keeps the
+/// strength and still turns them.
+#[test]
+fn a_drag_on_a_linked_wheel_turns_the_others() {
+    use slint::platform::Key;
+    let (app, _state, _worker) = harmony_panel([0.0, 0.0, 60.0], [0.3; 3]);
+    app.invoke_grade_chose(2);
+    choose_rule(&app, "Triad");
+    let (steps, _) = newest_step(&app);
+    let (x, y) = wheel(&app, 0);
+    let path = [(x - 20.0, y), (x - 22.0, y - 8.0), (x - 20.0, y - 20.0)];
+    crate::testing::drag(&app, &path);
+    let now = hues(&app);
+    assert!((now[0] - 135.0).abs() < 2.0, "{now:?}");
+    assert_hues(&app, [now[0], now[0] + 120.0, now[0] - 120.0], "turned");
+    assert_eq!(strengths(&app)[1..], [0.3, 0.3], "their strengths left");
+    assert_eq!(
+        newest_step(&app),
+        (
+            steps + 1,
+            format!("Color grading harmony {:.0}\u{b0}", now[2])
+        )
+    );
+
+    let strength = strengths(&app)[0];
+    key_event(&app, Key::Shift, true);
+    crate::testing::drag(&app, &[(x - 20.0, y - 20.0), (x - 12.0, y - 25.0)]);
+    key_event(&app, Key::Shift, false);
+    assert_eq!(hues(&app), now, "Shift holds them all");
+    assert_ne!(strengths(&app)[0], strength);
+
+    let strength = strengths(&app)[0];
+    // Past a double click, which a press on the last release's place
+    // would be.
+    save_rest();
+    key_event(&app, Key::Control, true);
+    crate::testing::drag(&app, &[(x - 12.0, y - 25.0), (x, y - 25.0)]);
+    key_event(&app, Key::Control, false);
+    let turned = hues(&app);
+    assert!((turned[0] - 90.0).abs() < 2.0, "{turned:?}");
+    assert_hues(
+        &app,
+        [turned[0], turned[0] + 120.0, turned[0] - 120.0],
+        "Ctrl turns",
+    );
+    assert_eq!(strengths(&app)[0], strength);
+}
+
+/// The Hue slider and a pick from the picture turn the linked wheels;
+/// the Strength slider and the Balance turn none.
+#[test]
+fn the_sliders_and_a_pick_turn_the_linked_wheels() {
+    let (app, _state, _worker) = harmony_panel([0.0, 0.0, 60.0], [0.3, 0.0, 0.3]);
+    app.invoke_grade_chose(2);
+    choose_rule(&app, "Split complementary");
+    app.invoke_grade_chose(0);
+    app.set_grade_hue(200.0);
+    app.invoke_grade_changed();
+    assert_hues(&app, [200.0, 260.0, 50.0], "the slider");
+    assert_eq!(app.get_grade_hue(), 200.0);
+    let now = hues(&app);
+    app.set_grade_saturation(0.8);
+    app.invoke_grade_changed();
+    app.set_grade_balance(0.4);
+    app.invoke_view_changed();
+    assert_eq!(hues(&app), now, "no strength turns a wheel");
+    assert_eq!(strengths(&app), [0.8, 0.0, 0.3]);
+    set_hand_hue(&app, 1, 100.0, 0.05);
+    assert_hues(&app, [40.0, 100.0, 250.0], "a pick");
+    assert_eq!(
+        strengths(&app),
+        [0.8, 0.5, 0.3],
+        "only its own from the color"
+    );
+}
+
+/// The swap button trades the two wheels beside the anchor and says so;
+/// under Complementary it pairs the free one, the freed keeping its
+/// hue; with one way round, or no rule, it is not there and the menu
+/// has its room.
+#[test]
+fn the_swap_button_says_what_it_does_and_does_it() {
+    let (app, _state, _worker) = harmony_panel([10.0, 20.0, 60.0], [0.3; 3]);
+    let menu_width = || {
+        crate::testing::by_id(&app, "GradingSection::harmony-menu")
+            .1
+            .width
+    };
+    let name = |s: &str| crate::i18n::text(s);
+    assert_eq!(swap_says(&app), None, "Off");
+    let whole = menu_width();
+    app.invoke_grade_chose(2);
+    choose_rule(&app, "Monochromatic");
+    assert_eq!(swap_says(&app), None, "Monochromatic");
+    assert_eq!(menu_width(), whole);
+    assert_hues(&app, [60.0; 3], "monochromatic");
+    assert_eq!(under_names(&app)[0], line("0\u{b0}", true));
+
+    choose_rule(&app, "Split complementary");
+    assert_eq!(
+        swap_says(&app),
+        Some(worded(
+            "Swap {0} and {1}",
+            &[&name("Shadows"), &name("Midtones")]
+        ))
+    );
+    let (at, size) = crate::testing::by_id(&app, SWAP);
+    assert_eq!(size.width, size.height, "square");
+    assert_eq!(
+        size.height,
+        crate::testing::by_id(&app, "GradingSection::harmony-menu")
+            .1
+            .height
+    );
+    assert!(menu_width() < whole);
+    let (steps, _) = newest_step(&app);
+    crate::testing::click(&app, at.x + size.width / 2.0, at.y + size.height / 2.0);
+    assert_hues(&app, [270.0, 210.0, 60.0], "swapped");
+    assert_eq!(
+        newest_step(&app),
+        (steps + 1, "Color grading harmony swapped".into())
+    );
+    assert_eq!(under_names(&app)[0], line("+210\u{b0}", true));
+
+    choose_rule(&app, "Complementary");
+    assert_hues(&app, [240.0, 210.0, 60.0], "the midtones free");
+    assert_eq!(under_names(&app)[1], line("", false));
+    assert_eq!(
+        swap_says(&app),
+        Some(crate::tr!("Pair {} instead", name("Midtones")))
+    );
+    crate::testing::click_id(&app, SWAP);
+    assert_hues(
+        &app,
+        [240.0, 240.0, 60.0],
+        "the shadows freed, its hue kept",
+    );
+    assert_eq!(under_names(&app)[0], line("", false));
+    assert_eq!(
+        swap_says(&app),
+        Some(crate::tr!("Pair {} instead", name("Shadows")))
+    );
+    // The free wheel on its own, by a drag.
+    let (x, y) = wheel(&app, 0);
+    crate::testing::drag(&app, &[(x + 20.0, y), (x + 20.0, y - 20.0)]);
+    let now = hues(&app);
+    assert!((now[0] - 45.0).abs() < 2.0, "{now:?}");
+    assert_eq!(now[1..], [240.0, 60.0], "the pair stays");
+}
+
+/// A double click on a linked wheel puts its strength to nothing and
+/// leaves every hue as it was before its first press, which turned them
+/// to the pointer: one step. A free wheel, or any with no rule, is put
+/// back whole, as ever.
+#[test]
+fn a_double_click_on_a_linked_wheel_turns_nothing() {
+    let (app, _state, _worker) = harmony_panel([0.0, 25.0, 60.0], [0.3; 3]);
+    app.invoke_grade_chose(2);
+    choose_rule(&app, "Complementary");
+    let before = hues(&app);
+    let (steps, _) = newest_step(&app);
+    let double = |range: usize| {
+        let (x, y) = wheel(&app, range);
+        // Clicks apart from any before them.
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(2));
+        crate::testing::click(&app, x + 20.0, y - 20.0);
+        let pressed = hues(&app);
+        crate::testing::click(&app, x + 20.0, y - 20.0);
+        pressed
+    };
+    let pressed = double(0);
+    assert_ne!(pressed, before, "the first press turned them");
+    assert_eq!(hues(&app), before);
+    assert_eq!(strengths(&app), [0.0, 0.3, 0.3]);
+    assert_eq!(sliders(&app).saturation, 0.0);
+    assert_eq!(
+        newest_step(&app),
+        (steps + 1, "Color grading shadows 0%".into())
+    );
+    double(1);
+    assert_eq!(wheels(&app)[1], Wheel::default(), "the free wheel");
+    assert_eq!(hues(&app), [before[0], 0.0, before[2]]);
+    save_rest();
+    choose_rule(&app, "Off");
+    double(2);
+    assert_eq!(wheels(&app)[2], Wheel::default(), "no rule");
+}
+
+/// The section's own Reset puts back the wheels, the balance, and Off;
+/// its switch keeps the rule. The header's reset is `section_reset`'s.
+#[test]
+fn reset_lets_the_wheels_go_and_the_switch_keeps_them() {
+    let (app, _state, _worker) = harmony_panel([10.0, 20.0, 60.0], [0.3; 3]);
+    choose_rule(&app, "Triad");
+    let linked = read_grading(&app);
+    app.set_grading_enabled(false);
+    app.invoke_view_changed();
+    assert_eq!(read_grading(&app).harmony, linked.harmony);
+    crate::testing::click_id(&app, "GradingSection::own-reset");
+    assert_eq!(
+        read_grading(&app),
+        Grading {
+            enabled: false,
+            ..Grading::default()
+        }
+    );
+    assert_eq!(app.get_grade_harmony().rule, "off");
+}
+
+/// A mask's rule is its own: the panel shows each target's, and the
+/// global's wheels do not turn with it.
+#[test]
+fn a_mask_has_its_own_harmony() {
+    let (app, state, _worker) = harmony_panel([10.0, 20.0, 60.0], [0.3; 3]);
+    app.invoke_grade_chose(2);
+    choose_rule(&app, "Triad");
+    let global = read_grading(&app);
+    app.set_panel_tab("Masks".into());
+    app.invoke_new_mask();
+    assert_eq!(app.get_target(), 1);
+    assert_eq!(
+        read_grading(&app),
+        Grading::default(),
+        "a new mask's is Off"
+    );
+    set_wheels(&app, [0.0, 90.0, 0.0], [0.0, 0.5, 0.0]);
+    app.invoke_grade_chose(1);
+    choose_rule(&app, "Complementary");
+    app.invoke_grade_swap();
+    assert_hues(&app, [270.0, 90.0, 270.0], "the mask's");
+    let mask = read_grading(&app);
+    save_rest();
+    {
+        let st = state.borrow();
+        let edit = st.line(0).unwrap().current().clone();
+        assert_eq!(edit.grading, global);
+        assert_eq!(edit.adjustments[0].look.grading, mask);
+        // The panel shown the global's, then the mask's again.
+        crate::panel::edit::show_edit(&st, &edit, &app, None);
+        assert_eq!(read_grading(&app), global);
+        assert_eq!(app.get_grade_harmony().rule, "triad");
+        crate::panel::edit::show_edit(&st, &edit, &app, Some(0));
+        assert_eq!(read_grading(&app), mask);
+        assert_eq!(app.get_grade_harmony().free, 0);
+    }
+}
+
+/// The tick lies at the wheel's hue, just inside the rim, wherever the
+/// marker is, on a linked wheel alone; the offset is written as the
+/// rule has it.
+#[test]
+fn a_linked_wheels_tick_is_at_its_hue_inside_the_rim() {
+    let mut g = Grading::default();
+    g.highlights.hue = 60.0;
+    g.harmonize(Some(Rule::Complementary), Range::Highlights);
+    for n in [WHEEL_SMALL, WHEEL_BIG] {
+        let t = wheel_link(&g, Range::Shadows, n);
+        assert!(t.linked && !t.anchor);
+        assert_eq!(t.offset, "+180\u{b0}");
+        let rim = 0.5 - 1.0 / n as f32;
+        for (x, y) in [(t.x0, t.y0), (t.x1, t.y1)] {
+            let (dx, dy) = (x - 0.5, 0.5 - y);
+            let hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+            assert!((hue - 240.0).abs() < 1e-2, "{hue}");
+            let d = dx.hypot(dy);
+            assert!(d > 0.7 * rim && d < rim, "{d}");
+        }
+        assert!(wheel_link(&g, Range::Highlights, n).anchor);
+        assert_eq!(
+            wheel_link(&g, Range::Midtones, n),
+            crate::WheelLink::default()
+        );
+    }
+    assert_eq!(offset_words(-30.0), "\u{2212}30\u{b0}");
+    assert_eq!(offset_words(0.0), "0\u{b0}");
+}
+
+/// Each wheel's spoken name says whether it is linked and where, the
+/// enlarged one's too; and the names' row keeps its height as a rule
+/// comes and goes.
+#[test]
+fn a_linked_wheel_says_its_place_and_the_row_keeps_its_height() {
+    let (app, _state, _worker) = harmony_panel([10.0, 20.0, 60.0], [0.3; 3]);
+    let says = |i: usize| {
+        crate::testing::by_key(&app, GRADE_WHEEL, i);
+        crate::testing::keyed(&app, GRADE_WHEEL, i)
+            .and_then(|e| e.accessible_label())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let name = |s: &str| crate::i18n::text(s);
+    let tall = || {
+        let (at, size) = crate::testing::by_key(&app, "GradingSection::wheel-name", 0);
+        (
+            size.height,
+            crate::testing::by_id(&app, "GradingSection::hue-slider")
+                .0
+                .y
+                - at.y,
+        )
+    };
+    assert_eq!(says(0), crate::tr!("{} wheel", name("Shadows")));
+    let free = tall();
+    app.invoke_grade_chose(2);
+    choose_rule(&app, "Complementary");
+    assert_eq!(
+        says(0),
+        worded(
+            "{0} wheel, linked at {1}",
+            &[&name("Shadows"), "+180\u{b0}"]
+        )
+    );
+    assert_eq!(says(1), crate::tr!("{} wheel", name("Midtones")));
+    assert_eq!(
+        says(2),
+        crate::tr!("{} wheel, linked, the anchor", name("Highlights"))
+    );
+    assert_eq!(tall(), free);
+    app.set_grade_big(0);
+    app.invoke_grade_chose(0);
+    crate::testing::settle(&app);
+    crate::testing::by_id(&app, "GradingSection::big-wheel");
+    assert_eq!(
+        crate::testing::label_of(&app, "GradingSection::big-wheel"),
+        crate::tr!("Enlarged wheel, linked at {}", "+180\u{b0}")
+    );
+    assert_eq!(tall().0, free.0);
+    // The enlarged wheel's name stays on the others' line.
+    let y = |i| {
+        crate::testing::by_key(&app, "GradingSection::wheel-name", i)
+            .0
+            .y
+    };
+    assert_eq!(y(0), y(1));
+}
+
+/// Copy and paste of the settings carry the rule with the wheels, onto
+/// a frame with a rule of its own.
+#[test]
+fn a_paste_carries_the_harmony_with_the_wheels() {
+    let app = crate::testing::window(2);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(2));
+    app.set_panel_tab("Develop".into());
+    app.invoke_select(0);
+    set_wheels(&app, [10.0, 20.0, 60.0], [0.3; 3]);
+    app.invoke_grade_chose(2);
+    app.invoke_grade_rule("split_complementary".into());
+    app.invoke_grade_swap();
+    let from = read_grading(&app);
+    app.invoke_copy_asked();
+    app.invoke_select(1);
+    assert_eq!(read_grading(&app), Grading::default());
+    app.invoke_grade_rule("triad".into());
+    app.invoke_paste_asked();
+    app.invoke_sync_all(true);
+    app.invoke_sync_applied();
+    assert_eq!(read_grading(&app), from, "the panel shows it");
+    let st = state.borrow();
+    assert_eq!(
+        st.line(1).unwrap().current().grading,
+        from,
+        "and it is kept"
+    );
+}
+
+/// The section as it draws with a harmony, for an eye to judge against
+/// the design: each state, and in German and French, whose words run
+/// long, at the panel's default width and its narrowest. Run with
+/// `GREYCARD_WHEEL_CAPTURES=DIR` and `--ignored`.
+#[test]
+#[ignore]
+fn capture_the_harmony() {
+    use crate::testing;
+    use slint::platform::WindowEvent;
+    let Some(dir) = std::env::var_os("GREYCARD_WHEEL_CAPTURES") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    testing::drawing_backend();
+    const SCALE: f32 = 2.0;
+    let states: [(&str, &str, bool, i32); 7] = [
+        ("off", "off", false, -1),
+        ("split", "split_complementary", false, -1),
+        ("split-swapped", "split_complementary", true, -1),
+        ("complementary", "complementary", false, -1),
+        ("analogous", "analogous", false, -1),
+        ("monochromatic", "monochromatic", false, -1),
+        ("split-large", "split_complementary", false, 0),
+    ];
+    for (tag, theme, right) in [
+        ("en", "Charcoal", 340.0),
+        ("en", "Light", 340.0),
+        ("en", "Charcoal", 0.0),
+        ("de", "Charcoal", 0.0),
+        ("fr", "Charcoal", 0.0),
+    ] {
+        let app = testing::window(1);
+        let _language = (tag != "en").then(|| testing::in_language(tag));
+        app.window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged {
+                scale_factor: SCALE,
+            });
+        app.window().set_size(slint::PhysicalSize::new(
+            (1200.0 * SCALE) as u32,
+            (3000.0 * SCALE) as u32,
+        ));
+        app.window().dispatch_event(WindowEvent::Resized {
+            size: slint::LogicalSize::new(1200.0, 3000.0),
+        });
+        app.global::<crate::Theme>().set_name(theme.into());
+        app.set_right_size(right);
+        let _st = develop_panel(&app);
+        for (name, rule, swapped, big) in states {
+            app.invoke_grade_reset();
+            set_wheels(&app, [215.0, 135.0, 60.0], [0.3, 0.1, 0.47]);
+            app.invoke_grade_chose(2);
+            app.invoke_grade_rule(rule.into());
+            if swapped {
+                app.invoke_grade_swap();
+            }
+            app.set_grade_big(big);
+            draw_wheels(&app);
+            testing::settle(&app);
+            i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(1));
+            testing::by_id(&app, "GradingSection::own-reset");
+            testing::settle(&app);
+            draw_wheels(&app);
+            let (foot, size) = testing::by_id(&app, "GradingSection::own-reset");
+            let (top, wheel) = testing::by_key(&app, "GradingSection::wheel-name", 0);
+            let (last, _) = testing::by_key(&app, "GradingSection::wheel-name", 2);
+            let shot = app.window().take_snapshot().expect("a drawing backend");
+            let full =
+                image::RgbaImage::from_raw(shot.width(), shot.height(), shot.as_bytes().to_vec())
+                    .unwrap();
+            let above = if big >= 0 { 420.0 } else { 120.0 };
+            let px = |v: f32| (v * SCALE).max(0.0).round() as u32;
+            let part = image::imageops::crop_imm(
+                &full,
+                px(top.x - 12.0),
+                px(top.y - above),
+                px(last.x + wheel.width - top.x + 24.0),
+                px(foot.y + size.height - top.y + above + 8.0),
+            )
+            .to_image();
+            let place = format!("{tag}-{}-{}", theme.to_lowercase(), right as u32);
+            part.save(dir.join(format!("{place}-{name}.png"))).unwrap();
+        }
+    }
 }

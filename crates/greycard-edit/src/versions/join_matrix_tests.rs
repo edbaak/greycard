@@ -402,7 +402,7 @@ fn three_moves_against_one_join_losing_nothing() {
 /// The reviewer's widest setting: up to three of the twelve moves
 /// against up to two, at 10 (591,890 pairs; minutes in release).
 #[test]
-#[ignore]
+#[ignore = "the widest join matrix, minutes in release"]
 fn three_moves_against_two_join_losing_nothing() {
     every_pair(&seqs(3, 12), &seqs(2, 12), &[false]);
 }
@@ -569,6 +569,10 @@ fn a_copy_is_at_its_revision_until_it_changes() {
         hash: "00".into(),
         place: true,
         paths: true,
+        credit: true,
+        unturned: None,
+        said: None,
+        stood: None,
     });
     assert!(saved.at_its_revision());
 }

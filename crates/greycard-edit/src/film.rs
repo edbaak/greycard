@@ -16,6 +16,12 @@ use serde::{Deserialize, Serialize};
 
 /// The Exposure slider's ends, stops.
 pub const EXPOSURE: (f32, f32) = (-3.0, 3.0);
+/// The ends of the Halation and Grain sliders, a share of the film's
+/// own.
+pub const AMOUNT: (f32, f32) = (0.0, 2.0);
+/// The amount the film's own halation and grain are at: the sliders'
+/// default, and what a file with no amount has.
+pub const FULL: f32 = 1.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -36,13 +42,58 @@ pub struct Film {
     /// The user's print exposure on top of the base, stops: over zero
     /// a brighter print.
     pub exposure: f32,
-    /// The halation and the scatter in the emulsion.
+    /// The halation and the scatter in the emulsion, on or off. Read
+    /// with its amount ([`Film::halation_held`]) and written with it
+    /// ([`Film::set_halation`]).
     pub halation: bool,
-    /// The film's grain.
+    /// The film's grain, on or off, likewise ([`Film::grain_held`],
+    /// [`Film::set_grain`]).
     pub grain: bool,
+    /// How much of the film's halation, 1 its own: beside the switch and
+    /// not in its place, so an older greycard still reads the state.
+    /// Left out at 1, so a file from before it is unchanged.
+    #[serde(skip_serializing_if = "at_full")]
+    pub halation_amount: f32,
+    /// How much of the film's grain, likewise.
+    #[serde(skip_serializing_if = "at_full")]
+    pub grain_amount: f32,
     /// A colored filter in front of the lens, none by default.
     #[serde(deserialize_with = "crate::meta::newer_loose")]
     pub filter: LensFilter,
+    /// The size of film the picture is taken as, 35 mm by default. Left
+    /// out there, so a file from before it is unchanged.
+    #[serde(
+        skip_serializing_if = "FilmFormat::is_default",
+        deserialize_with = "crate::meta::newer_loose"
+    )]
+    pub format: FilmFormat,
+}
+
+fn at_full(amount: &f32) -> bool {
+    *amount == FULL
+}
+
+/// An amount as it acts: none where its switch is off or the panel's
+/// whole percents show 0, held to the slider's ends, and the film's own
+/// for one not a number.
+fn held(on: bool, amount: f32) -> f32 {
+    match (on, amount.is_finite()) {
+        (false, _) => 0.0,
+        (true, true) if (amount * 100.0).round() <= 0.0 => 0.0,
+        (true, true) => amount.clamp(AMOUNT.0, AMOUNT.1),
+        (true, false) => FULL,
+    }
+}
+
+/// The switch and the number an amount is written as: none is the
+/// switch off with the number at its default, so 0 and 1 are written as
+/// the switch alone was.
+fn written(amount: f32) -> (bool, f32) {
+    if held(true, amount) > 0.0 {
+        (true, held(true, amount))
+    } else {
+        (false, FULL)
+    }
 }
 
 /// A colored filter in front of the lens, as for black and white film:
@@ -92,6 +143,66 @@ impl LensFilter {
     }
 }
 
+/// The size of film the picture is taken as: its long edge is the
+/// picture's, whatever the picture's shape. The grain, the halation, and
+/// what else is sized on the film cover less of the picture on a larger
+/// one. The long edges are the engine's (`greycard_engine::film`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FilmFormat {
+    #[default]
+    #[serde(rename = "35mm")]
+    Mm35,
+    /// 6 × 6 on 120 film; 6 × 4.5 has the same long edge.
+    #[serde(rename = "6x6")]
+    SixSix,
+    #[serde(rename = "6x7")]
+    SixSeven,
+    #[serde(rename = "6x9")]
+    SixNine,
+    /// Sheet film, inches.
+    #[serde(rename = "4x5")]
+    FourFive,
+    #[serde(rename = "8x10")]
+    EightTen,
+}
+
+impl FilmFormat {
+    /// Every format, smallest first.
+    pub const ALL: &[FilmFormat] = &[
+        FilmFormat::Mm35,
+        FilmFormat::SixSix,
+        FilmFormat::SixSeven,
+        FilmFormat::SixNine,
+        FilmFormat::FourFive,
+        FilmFormat::EightTen,
+    ];
+
+    /// The name a sidecar writes, and the panel's menu keys.
+    pub fn name(self) -> &'static str {
+        match self {
+            FilmFormat::Mm35 => "35mm",
+            FilmFormat::SixSix => "6x6",
+            FilmFormat::SixSeven => "6x7",
+            FilmFormat::SixNine => "6x9",
+            FilmFormat::FourFive => "4x5",
+            FilmFormat::EightTen => "8x10",
+        }
+    }
+
+    /// The format of `name`, 35 mm for one this build does not know.
+    pub fn from_name(name: &str) -> Self {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|f| f.name() == name)
+            .unwrap_or_default()
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 impl Default for Film {
     fn default() -> Self {
         Self {
@@ -102,7 +213,10 @@ impl Default for Film {
             exposure: 0.0,
             halation: true,
             grain: true,
+            halation_amount: FULL,
+            grain_amount: FULL,
             filter: LensFilter::None,
+            format: FilmFormat::Mm35,
         }
     }
 }
@@ -127,6 +241,28 @@ impl Film {
         } else {
             0.0
         }
+    }
+
+    /// The halation's amount as it acts, 0 to 2: 1 the film's own, 0
+    /// none, the scatter with it.
+    pub fn halation_held(&self) -> f32 {
+        held(self.halation, self.halation_amount)
+    }
+
+    /// The grain's amount as it acts, likewise.
+    pub fn grain_held(&self) -> f32 {
+        held(self.grain, self.grain_amount)
+    }
+
+    /// Set the halation's amount, in the one form each has: 0 the
+    /// switch off.
+    pub fn set_halation(&mut self, amount: f32) {
+        (self.halation, self.halation_amount) = written(amount);
+    }
+
+    /// Set the grain's amount, likewise.
+    pub fn set_grain(&mut self, amount: f32) {
+        (self.grain, self.grain_amount) = written(amount);
     }
 
     /// The recorded base, when it is a number.
@@ -169,6 +305,67 @@ mod tests {
         assert_eq!(f.exposure_held(), 0.0);
     }
 
+    /// The switches of a file from before the amounts read as 0 and 1,
+    /// and those two are written as the switch alone, to the byte; any
+    /// other amount is a number beside it.
+    #[test]
+    fn the_amounts_at_none_and_full_are_the_switches() {
+        for (halation, grain) in [(true, true), (true, false), (false, true), (false, false)] {
+            let old = format!(
+                r#"{{"enabled":true,"negative":"a","paper":"b","base":null,"exposure":0.0,"halation":{halation},"grain":{grain},"filter":"none"}}"#
+            );
+            let f: Film = serde_json::from_str(&old).unwrap();
+            assert_eq!(f.halation_held(), if halation { 1.0 } else { 0.0 });
+            assert_eq!(f.grain_held(), if grain { 1.0 } else { 0.0 });
+            assert_eq!(serde_json::to_string(&f).unwrap(), old);
+            let mut set = f.clone();
+            set.set_halation(1.5);
+            set.set_grain(0.25);
+            assert_eq!((set.halation_held(), set.grain_held()), (1.5, 0.25));
+            let json = serde_json::to_value(&set).unwrap();
+            assert_eq!(json["halation"], true);
+            assert_eq!(json["halation_amount"], 1.5);
+            assert_eq!(json["grain"], true);
+            assert_eq!(json["grain_amount"], 0.25);
+            assert_eq!(serde_json::from_value::<Film>(json).unwrap(), set);
+            set.set_halation(f.halation_held());
+            set.set_grain(f.grain_held());
+            assert_eq!(set, f, "one form for each amount");
+        }
+    }
+
+    /// A hand-written amount is held to the slider's ends; one under a
+    /// switch that is off acts as none; and none under a switch that is
+    /// on is none too, as is one the panel shows as 0%.
+    #[test]
+    fn a_files_amounts_are_held() {
+        let film = |halation, halation_amount| Film {
+            halation,
+            halation_amount,
+            grain: halation,
+            grain_amount: halation_amount,
+            ..Film::default()
+        };
+        for (on, amount, want) in [
+            (true, 9.0, 2.0),
+            (true, -1.0, 0.0),
+            (true, 0.0, 0.0),
+            (true, 0.003, 0.0),
+            (true, 0.0049, 0.0),
+            (true, 0.006, 0.006),
+            (true, f32::NAN, 1.0),
+            (false, 1.5, 0.0),
+        ] {
+            let f = film(on, amount);
+            assert_eq!(f.halation_held(), want, "{on} {amount}");
+            assert_eq!(f.grain_held(), want, "{on} {amount}");
+        }
+        let mut f = Film::default();
+        f.set_halation(f32::NAN);
+        f.set_grain(7.0);
+        assert_eq!((f.halation_held(), f.grain_held()), (1.0, 2.0));
+    }
+
     /// A stock this build has never heard of reads and writes back as
     /// it was: the name is a string, not an enum.
     #[test]
@@ -205,5 +402,37 @@ mod tests {
         // An older file, with no filter, reads as none.
         let f: Film = serde_json::from_str(r#"{"enabled": true}"#).unwrap();
         assert_eq!(f.filter, LensFilter::None);
+    }
+
+    /// A format is written by its name and read back; 35 mm is left out,
+    /// so a film from before the formats reads as it and is written back
+    /// to the byte; and a name this build does not know is refused in a
+    /// file of its own schema, as a filter's.
+    #[test]
+    fn a_format_round_trips_by_name_and_35_mm_is_left_out() {
+        for &format in FilmFormat::ALL {
+            let f = Film {
+                format,
+                ..Film::default()
+            };
+            let json = serde_json::to_value(&f).unwrap();
+            if format == FilmFormat::Mm35 {
+                assert!(json.get("format").is_none(), "{json}");
+            } else {
+                assert_eq!(json["format"], format.name());
+            }
+            assert_eq!(FilmFormat::from_name(format.name()), format);
+            assert_eq!(serde_json::from_value::<Film>(json).unwrap(), f);
+        }
+        let old = r#"{"enabled":true,"negative":"a","paper":"b","base":null,"exposure":0.0,"halation":true,"grain":true,"filter":"none"}"#;
+        let f: Film = serde_json::from_str(old).unwrap();
+        assert_eq!(f.format, FilmFormat::Mm35);
+        assert_eq!(serde_json::to_string(&f).unwrap(), old);
+        assert!(serde_json::from_str::<Film>(r#"{"format": "110"}"#).is_err());
+        assert_eq!(FilmFormat::from_name("110"), FilmFormat::Mm35);
+        let newer: Film =
+            crate::meta::reading_newer(true, || serde_json::from_str(r#"{"format": "110"}"#))
+                .unwrap();
+        assert_eq!(newer.format, FilmFormat::Mm35);
     }
 }

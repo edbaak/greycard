@@ -214,12 +214,14 @@ fn a_virtual_copy_of_an_old_frame_keeps_twenty() {
     );
 }
 
-/// The count is a sharpen change in the history, in the words the
-/// section's every change has.
+/// The count is a sharpen change in the history, named by its label.
 #[test]
 fn the_count_moved_is_the_sharpen_s_history_line() {
     let old_edit = old().current().clone();
     let mut e = old_edit.clone();
     e.sharpen.iterations = TEN;
-    assert_eq!(crate::history::describe(&old_edit, &e, &[]), "Sharpen");
+    assert_eq!(
+        crate::history::describe(&old_edit, &e, &[]),
+        format!("Sharpen iterations {TEN}")
+    );
 }

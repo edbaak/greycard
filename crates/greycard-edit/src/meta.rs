@@ -32,6 +32,8 @@
 //! over one misspelled word would open the frame as a fresh one and
 //! let the next slider write over a year of work.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// The most stars a frame can carry.
@@ -191,6 +193,90 @@ impl Label {
     }
 }
 
+/// Whether a frame is under copyright, as `xmpRights:Marked` has it:
+/// absent, `True`, or `False`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyrightStatus {
+    #[default]
+    Unknown,
+    Copyrighted,
+    PublicDomain,
+}
+
+impl CopyrightStatus {
+    pub const ALL: [CopyrightStatus; 3] = [
+        CopyrightStatus::Unknown,
+        CopyrightStatus::Copyrighted,
+        CopyrightStatus::PublicDomain,
+    ];
+
+    /// What `xmpRights:Marked` says for it; none for unknown.
+    pub fn marked(self) -> Option<bool> {
+        match self {
+            CopyrightStatus::Unknown => None,
+            CopyrightStatus::Copyrighted => Some(true),
+            CopyrightStatus::PublicDomain => Some(false),
+        }
+    }
+
+    /// The status `xmpRights:Marked` says.
+    pub fn of_marked(marked: bool) -> CopyrightStatus {
+        if marked {
+            CopyrightStatus::Copyrighted
+        } else {
+            CopyrightStatus::PublicDomain
+        }
+    }
+}
+
+/// Who made a frame, on what terms it may be used, and how to reach
+/// them: IPTC's creator and rights, each empty when unsaid. One
+/// statement, so one field of a join ([`Field::Credit`]).
+///
+/// From Alan Chen's metadata presets (#254), with the usage terms added.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Credit {
+    /// The creators in order, `dc:creator`'s sequence, each one once.
+    #[serde(deserialize_with = "keywords", skip_serializing_if = "Vec::is_empty")]
+    pub creator: Vec<String>,
+    /// The copyright notice, `dc:rights`.
+    #[serde(deserialize_with = "text", skip_serializing_if = "String::is_empty")]
+    pub copyright: String,
+    #[serde(deserialize_with = "loose", skip_serializing_if = "is_unknown")]
+    pub status: CopyrightStatus,
+    /// What the frame may be used for, `xmpRights:UsageTerms`.
+    #[serde(deserialize_with = "text", skip_serializing_if = "String::is_empty")]
+    pub usage_terms: String,
+    /// Where the terms are on the web, `xmpRights:WebStatement`.
+    #[serde(deserialize_with = "text", skip_serializing_if = "String::is_empty")]
+    pub rights_url: String,
+    /// The creator's e-mail and website, `CiEmailWork` and `CiUrlWork`
+    /// in `Iptc4xmpCore:CreatorContactInfo`.
+    #[serde(deserialize_with = "text", skip_serializing_if = "String::is_empty")]
+    pub email: String,
+    #[serde(deserialize_with = "text", skip_serializing_if = "String::is_empty")]
+    pub website: String,
+}
+
+fn is_unknown(status: &CopyrightStatus) -> bool {
+    *status == CopyrightStatus::Unknown
+}
+
+impl Credit {
+    /// Nothing said of who made it or of its rights.
+    pub fn is_empty(&self) -> bool {
+        *self == Credit::default()
+    }
+
+    /// Set the creators, as a file's are read: trimmed, the empty ones
+    /// dropped, each once.
+    pub fn set_creator(&mut self, names: Vec<String>) {
+        self.creator = normalize(names);
+    }
+}
+
 /// A frame's meta, beside its edit.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -240,6 +326,11 @@ pub struct Meta {
     /// raises the write floor ([`crate::levels`]).
     #[serde(deserialize_with = "loose", skip_serializing_if = "Option::is_none")]
     pub position: Option<Place>,
+    /// Who made the frame and its rights. Left out when nothing is said;
+    /// a build before it drops it on a write, so it raises the write
+    /// floor ([`crate::levels`]).
+    #[serde(deserialize_with = "loose", skip_serializing_if = "Credit::is_empty")]
+    pub credit: Credit,
 }
 
 /// What a frame's position says when one is said here.
@@ -546,6 +637,56 @@ fn normalize(words: Vec<String>) -> Vec<String> {
     out
 }
 
+/// The fields [`Meta::rebased`] found changed on both sides, ours kept,
+/// and the keywords it had to choose for, each with what was chosen.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rebased {
+    pub both: Vec<&'static str>,
+    pub words: Vec<String>,
+}
+
+/// The keywords `ours` and `theirs` made of `base`: what either added is
+/// there, and what either took off is not. A word or a path is one under
+/// [`same`]'s case rule; one whose case both changed is ours, and one
+/// taken off on a side and its case changed on the other is taken off:
+/// those are the choices, said in words. Ours come first and in their
+/// order, unless only theirs changed.
+fn merged_words(ours: &[String], base: &[String], theirs: &[String]) -> (Vec<String>, Vec<String>) {
+    if ours == base || ours == theirs {
+        return (theirs.to_vec(), Vec::new());
+    }
+    if theirs == base {
+        return (ours.to_vec(), Vec::new());
+    }
+    type By<'a> = std::collections::HashMap<String, &'a String>;
+    fn by(words: &[String]) -> By<'_> {
+        words.iter().map(|w| (w.to_lowercase(), w)).collect()
+    }
+    let (we, was, they) = (by(ours), by(base), by(theirs));
+    let (mut out, mut chosen) = (Vec::new(), Vec::new());
+    let new = theirs
+        .iter()
+        .filter(|w| !we.contains_key(&w.to_lowercase()));
+    for word in ours.iter().chain(new) {
+        let key = word.to_lowercase();
+        let (o, b, t) = (we.get(&key), was.get(&key), they.get(&key));
+        let word = match (o, b, t) {
+            _ if o == b => t,
+            _ if t == b || o == t => o,
+            (Some(_), _, Some(_)) => {
+                chosen.push(format!("{word:?} in our case"));
+                o
+            }
+            _ => {
+                chosen.push(format!("{word:?} taken off"));
+                None
+            }
+        };
+        out.extend(word.map(|w| w.to_string()));
+    }
+    (normalize(out), chosen)
+}
+
 /// The frame's words that are one text each: what the METADATA
 /// section's text fields set, one [`Change::Text`] a field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -557,16 +698,33 @@ pub enum Text {
     /// The state or province.
     State,
     Country,
+    /// The credit's creators, [`CREATORS`] between them.
+    Author,
+    Copyright,
+    UsageTerms,
+    RightsUrl,
+    Email,
+    Website,
 }
 
+/// What stands between a frame's creators in the one field they are
+/// typed in and shown in, as Lightroom has it.
+const CREATORS: &str = "; ";
+
 impl Text {
-    pub const ALL: [Text; 6] = [
+    pub const ALL: [Text; 12] = [
         Text::Title,
         Text::Caption,
         Text::Sublocation,
         Text::City,
         Text::State,
         Text::Country,
+        Text::Author,
+        Text::Copyright,
+        Text::UsageTerms,
+        Text::RightsUrl,
+        Text::Email,
+        Text::Website,
     ];
 
     /// Its place in [`Text::ALL`].
@@ -586,11 +744,24 @@ impl Text {
             Text::Sublocation | Text::City | Text::State | Text::Country
         )
     }
+
+    /// Whether the field is one of the [`Credit`]'s.
+    pub fn is_credit(self) -> bool {
+        matches!(
+            self,
+            Text::Author
+                | Text::Copyright
+                | Text::UsageTerms
+                | Text::RightsUrl
+                | Text::Email
+                | Text::Website
+        )
+    }
 }
 
 /// `text` as a typed field is kept: trimmed, and every control
-/// character a space, but the caption's line breaks, which it keeps as
-/// line feeds. A field is one line in the window, which turns a pasted
+/// character a space, but the caption's and the usage terms' line
+/// breaks, which they keep as line feeds. A field is one line in the window, which turns a pasted
 /// line feed into a space itself; a carriage return or a tab pasted
 /// would otherwise ride into the file and every export.
 pub fn typed(field: Text, text: &str) -> String {
@@ -598,7 +769,7 @@ pub fn typed(field: Text, text: &str) -> String {
     let flat: String = text
         .chars()
         .map(|c| match c {
-            '\n' if field == Text::Caption => '\n',
+            '\n' if matches!(field, Text::Caption | Text::UsageTerms) => '\n',
             c if c.is_control() => ' ',
             c => c,
         })
@@ -649,37 +820,103 @@ impl Meta {
     }
 
     /// One of the frame's words.
-    pub fn text(&self, field: Text) -> &str {
-        match field {
+    pub fn text(&self, field: Text) -> Cow<'_, str> {
+        Cow::Borrowed(match field {
             Text::Title => &self.title,
             Text::Caption => &self.caption,
             Text::Sublocation => &self.sublocation,
             Text::City => &self.city,
             Text::State => &self.state,
             Text::Country => &self.country,
-        }
+            Text::Author => match self.credit.creator.as_slice() {
+                [] => "",
+                [one] => one,
+                many => return Cow::Owned(many.join(CREATORS)),
+            },
+            Text::Copyright => &self.credit.copyright,
+            Text::UsageTerms => &self.credit.usage_terms,
+            Text::RightsUrl => &self.credit.rights_url,
+            Text::Email => &self.credit.email,
+            Text::Website => &self.credit.website,
+        })
     }
 
     /// Set one of the frame's words as typed: [`typed`]'s form, trimmed.
     pub fn set_text(&mut self, field: Text, text: &str) {
-        *self.text_mut(field) = typed(field, text);
+        self.put_text(field, &typed(field, text));
     }
 
     /// Set one of the frame's words as a file gives it: trimmed, and
-    /// nothing else, as the `.gcd`'s own are read.
+    /// nothing else, as the `.gcd`'s own are read. Creators are parted
+    /// at each semicolon.
     pub fn put_text(&mut self, field: Text, text: &str) {
-        *self.text_mut(field) = text.trim().to_string();
-    }
-
-    fn text_mut(&mut self, field: Text) -> &mut String {
-        match field {
+        let to = match field {
+            Text::Author => {
+                let names = text.split(CREATORS.trim()).map(str::to_string);
+                return self.credit.set_creator(names.collect());
+            }
             Text::Title => &mut self.title,
             Text::Caption => &mut self.caption,
             Text::Sublocation => &mut self.sublocation,
             Text::City => &mut self.city,
             Text::State => &mut self.state,
             Text::Country => &mut self.country,
+            Text::Copyright => &mut self.credit.copyright,
+            Text::UsageTerms => &mut self.credit.usage_terms,
+            Text::RightsUrl => &mut self.credit.rights_url,
+            Text::Email => &mut self.credit.email,
+            Text::Website => &mut self.credit.website,
+        };
+        *to = text.trim().to_string();
+    }
+
+    /// This meta with `theirs` taken for every field still as `base` has
+    /// it, and the names of the fields both changed, each to something
+    /// else, where this one's stands. The keywords are merged word by
+    /// word ([`merged_words`]). The stars and the flag are one field where
+    /// either side made it a reject since: a frame rated here and rejected
+    /// there is one or the other.
+    pub fn rebased(&self, base: &Meta, theirs: &Meta) -> (Meta, Rebased) {
+        let (mut out, mut both) = (self.clone(), Vec::new());
+        macro_rules! fields {
+            ($($f:ident),*; $words:ident) => {
+                // Every field named, so a new one is placed on purpose.
+                let Meta { $($f: _),*, $words: _ } = self;
+                $(if self.$f == base.$f {
+                    out.$f.clone_from(&theirs.$f);
+                } else if theirs.$f != base.$f && theirs.$f != self.$f {
+                    both.push(stringify!($f));
+                })*
+            };
         }
+        fields!(
+            rating,
+            flag,
+            label,
+            title,
+            caption,
+            sublocation,
+            city,
+            state,
+            country,
+            time_shift,
+            position,
+            credit;
+            keywords
+        );
+        let (keywords, words) = merged_words(&self.keywords, &base.keywords, &theirs.keywords);
+        out.keywords = keywords;
+        let standing = |m: &Meta| (m.rating, m.flag);
+        let rejected = [self, theirs].iter().any(|m| m.flag == Flag::Reject);
+        if rejected && base.flag != Flag::Reject {
+            let (ours, was, now) = (standing(self), standing(base), standing(theirs));
+            (out.rating, out.flag) = if ours == was { now } else { ours };
+            both.retain(|f| !matches!(*f, "rating" | "flag"));
+            if ours != was && now != was && now != ours {
+                both.insert(0, "rating");
+            }
+        }
+        (out, Rebased { both, words })
     }
 
     /// Replace the keywords, normalized as a file's are.
@@ -700,7 +937,7 @@ impl Meta {
         let mut moved = false;
         for field in [Text::Title, Text::Caption] {
             if self.text(field).is_empty() && !from.text(field).is_empty() {
-                self.put_text(field, from.text(field));
+                self.put_text(field, &from.text(field));
                 moved = true;
             }
         }
@@ -845,6 +1082,8 @@ pub struct Times {
     pub time_shift: Set,
     #[serde(deserialize_with = "loose", skip_serializing_if = "Set::is_unset")]
     pub position: Set,
+    #[serde(deserialize_with = "loose", skip_serializing_if = "Set::is_unset")]
+    pub credit: Set,
 }
 
 /// The fields of the facts, in one place, so that stamping, pinning
@@ -870,10 +1109,14 @@ pub enum Field {
     /// Where the frame was taken on the globe: joined as any other
     /// field, and moved to another frame only by Paste position.
     Position,
+    /// Who made the frame and its rights, the whole [`Credit`] as one
+    /// choice: a notice from one copy beside the terms of another would
+    /// be a statement nobody made.
+    Credit,
 }
 
 impl Field {
-    pub const ALL: [Field; 13] = [
+    pub const ALL: [Field; 14] = [
         Field::Rating,
         Field::Flag,
         Field::Label,
@@ -887,6 +1130,7 @@ impl Field {
         Field::Turn,
         Field::TimeShift,
         Field::Position,
+        Field::Credit,
     ];
 
     /// Whether `a` and `b` say the same for this field.
@@ -905,6 +1149,7 @@ impl Field {
             Field::Turn => a.turn == b.turn,
             Field::TimeShift => a.meta.time_shift == b.meta.time_shift,
             Field::Position => a.meta.position == b.meta.position,
+            Field::Credit => a.meta.credit == b.meta.credit,
         }
     }
 
@@ -929,6 +1174,7 @@ impl Field {
             Field::Turn => into.turn = from.turn,
             Field::TimeShift => into.meta.time_shift = from.meta.time_shift,
             Field::Position => into.meta.position = from.meta.position,
+            Field::Credit => into.meta.credit = from.meta.credit.clone(),
         }
     }
 
@@ -953,6 +1199,7 @@ impl Field {
             Field::Turn => serde_json::to_string(&(facts.turn % 4)),
             Field::TimeShift => serde_json::to_string(&facts.meta.time_shift),
             Field::Position => serde_json::to_string(&facts.meta.position),
+            Field::Credit => serde_json::to_string(&facts.meta.credit),
         }
         .expect("a value serializes");
         blake3::hash(json.as_bytes()).to_hex()[..8].to_string()
@@ -973,6 +1220,7 @@ impl Field {
             Field::Turn => &times.turn,
             Field::TimeShift => &times.time_shift,
             Field::Position => &times.position,
+            Field::Credit => &times.credit,
         }
     }
 
@@ -991,6 +1239,7 @@ impl Field {
             Field::Turn => &mut times.turn,
             Field::TimeShift => &mut times.time_shift,
             Field::Position => &mut times.position,
+            Field::Credit => &mut times.credit,
         }
     }
 }
@@ -1005,6 +1254,7 @@ impl Times {
             Text::City => Field::City,
             Text::State => Field::State,
             Text::Country => Field::Country,
+            _ => Field::Credit,
         };
         field.of(self)
     }
@@ -1163,8 +1413,10 @@ pub enum Change {
     /// A keyword taken off every frame, whatever its case there.
     RemoveKeyword(String),
     /// One of the frame's words (a title, a caption, a part of the
-    /// location), the same on every frame; empty for none.
+    /// location or the credit), the same on every frame; empty for none.
     Text(Text, String),
+    /// The credit's copyright status, the same on every frame.
+    Status(CopyrightStatus),
     /// Move the capture time by this many seconds, on top of whatever
     /// shift each frame already carries: a selection of frames from
     /// one body, some shifted before and some not, all move by the
@@ -1272,6 +1524,7 @@ impl Change {
                 meta.set_text(*field, text);
                 meta.text(*field) != was
             }
+            Change::Status(to) => std::mem::replace(&mut meta.credit.status, *to) != *to,
             Change::TimeShift(by) => {
                 let was = meta.time_shift;
                 meta.set_time_shift(was.saturating_add(*by));
@@ -1301,7 +1554,9 @@ pub struct Shared {
     pub keywords: Vec<(String, bool)>,
     /// Each of [`Text::ALL`] as they all have it, empty included;
     /// `None` when two of them differ.
-    pub texts: [Option<String>; 6],
+    pub texts: [Option<String>; 12],
+    /// The copyright status they all have; `None` when two differ.
+    pub status: Option<CopyrightStatus>,
     /// The place set here they all have, none (nothing said, or
     /// withheld) included; `None` when two differ.
     pub position: Option<Option<Position>>,
@@ -1325,7 +1580,8 @@ pub fn shared<'a>(frames: impl IntoIterator<Item = &'a Meta>) -> Shared {
     let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut words: Vec<(String, usize)> = Vec::new();
     let mut count = 0usize;
-    let mut texts: [Option<Option<&str>>; 6] = [None; 6];
+    let mut texts: [Option<Option<Cow<'_, str>>>; 12] = Default::default();
+    let mut status: Option<Option<CopyrightStatus>> = None;
     // None before the first frame; then Some of the one they share, or
     // Some(None) once two differ.
     let mut position: Option<Option<Option<Position>>> = None;
@@ -1336,6 +1592,8 @@ pub fn shared<'a>(frames: impl IntoIterator<Item = &'a Meta>) -> Shared {
             None => Some(at),
             Some(p) => p.filter(|p| *p == at),
         });
+        let theirs = meta.credit.status;
+        status = Some(status.map_or(Some(theirs), |s| s.filter(|s| *s == theirs)));
         for word in &meta.keywords {
             match seen.entry(fold(word)) {
                 std::collections::hash_map::Entry::Occupied(e) => words[*e.get()].1 += 1,
@@ -1348,7 +1606,7 @@ pub fn shared<'a>(frames: impl IntoIterator<Item = &'a Meta>) -> Shared {
         for field in Text::ALL {
             let slot = &mut texts[field.index()];
             let theirs = meta.text(field);
-            *slot = Some(match *slot {
+            *slot = Some(match slot.take() {
                 None => Some(theirs),
                 Some(t) => t.filter(|t| *t == theirs),
             });
@@ -1359,7 +1617,8 @@ pub fn shared<'a>(frames: impl IntoIterator<Item = &'a Meta>) -> Shared {
             .into_iter()
             .map(|(word, n)| (word, n == count))
             .collect(),
-        texts: texts.map(|t| t.map_or(Some(String::new()), |t| t.map(str::to_string))),
+        texts: texts.map(|t| t.map_or(Some(String::new()), |t| t.map(Cow::into_owned))),
+        status: status.unwrap_or(Some(CopyrightStatus::Unknown)),
         position: position.unwrap_or(Some(None)),
     }
 }
@@ -1504,6 +1763,63 @@ pub fn lightroom_paths(keywords: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two programs' keywords made of the same list: words and whole
+    /// paths alike, what either added is there and what either took off is
+    /// not, and only a word both changed is chosen for, by name.
+    #[test]
+    fn keywords_changed_on_both_sides_are_merged_by_word() {
+        let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let base = ["harbor", "Places/Skye", "Sea"];
+        for (ours, theirs, want, chosen) in [
+            // One each.
+            (
+                &["harbor", "Places/Skye", "Sea", "fog"][..],
+                &["harbor", "Places/Skye", "Sea", "dawn", "Places/Mull"][..],
+                &["harbor", "Places/Skye", "Sea", "fog", "dawn", "Places/Mull"][..],
+                &[][..],
+            ),
+            // One off on each, one on.
+            (
+                &["Places/Skye", "Sea", "fog"],
+                &["harbor", "Sea"],
+                &["Sea", "fog"],
+                &[],
+            ),
+            // The same on both, in two cases; the case alone changed there.
+            (
+                &["harbor", "Places/Skye", "Sea", "Fog"],
+                &["harbor", "Places/Skye", "sea", "fog"],
+                &["harbor", "Places/Skye", "sea", "Fog"],
+                &["\"Fog\" in our case"],
+            ),
+            // Taken off by one, its case changed by the other.
+            (
+                &["harbor", "Places/Skye", "SEA"],
+                &["harbor"],
+                &["harbor"],
+                &["\"SEA\" taken off"],
+            ),
+            (
+                &["harbor", "fog"],
+                &["harbor", "places/skye"],
+                &["harbor", "fog"],
+                &["\"places/skye\" taken off"],
+            ),
+            // Only theirs changed: theirs, in their order. Only ours: ours.
+            (&base, &["Sea", "harbor"], &["Sea", "harbor"], &[]),
+            (&["Sea", "harbor"], &base, &["Sea", "harbor"], &[]),
+        ] {
+            let meta = |w: &[&str]| Meta {
+                keywords: words(w),
+                ..Meta::default()
+            };
+            let (merged, said) = meta(ours).rebased(&meta(&base), &meta(theirs));
+            assert_eq!(merged.keywords, want, "{ours:?} {theirs:?}");
+            assert_eq!(said.words, chosen, "{ours:?} {theirs:?}");
+            assert!(said.both.is_empty());
+        }
+    }
 
     /// [`normalize`] as it was before the set: every word against
     /// every kept one.
@@ -2251,9 +2567,38 @@ mod tests {
             Shared {
                 keywords: Vec::new(),
                 texts: std::array::from_fn(|_| Some(String::new())),
+                status: Some(CopyrightStatus::Unknown),
                 position: Some(None),
             }
         );
+    }
+
+    /// The credit's fields are typed as the other words are: the
+    /// creators in one field, a semicolon between them, each once; and
+    /// frames that differ share neither the text nor the status.
+    #[test]
+    fn the_credit_is_typed_and_shared_as_the_other_words() {
+        let mut m = Meta::default();
+        for field in Text::ALL.into_iter().filter(|f| f.is_credit()) {
+            assert!(Change::Text(field, format!(" {field:?}\t")).apply(&mut m));
+            assert_eq!(m.text(field), format!("{field:?}"));
+            assert!(!Change::Text(field, format!("{field:?}")).apply(&mut m));
+        }
+        m.set_text(Text::Author, "Åsa;Jo ; åsa;");
+        assert_eq!(m.credit.creator, ["Åsa", "Jo"]);
+        assert_eq!(m.text(Text::Author), "Åsa; Jo");
+        m.set_text(Text::UsageTerms, "One use\r\nonly");
+        assert_eq!(m.credit.usage_terms, "One use\nonly");
+        assert!(Change::Status(CopyrightStatus::Copyrighted).apply(&mut m));
+
+        let same = shared([&m, &m]);
+        assert_eq!(same.text(Text::Author), Some("Åsa; Jo"));
+        assert_eq!(same.status, Some(CopyrightStatus::Copyrighted));
+        let mixed = shared([&m, &Meta::default()]);
+        assert_eq!(mixed.text(Text::Author), None);
+        assert_eq!(mixed.status, None);
+        m.set_text(Text::Author, "");
+        assert!(m.credit.creator.is_empty());
     }
 
     /// The location's four are kept beside the title and the caption,
@@ -2306,6 +2651,86 @@ mod tests {
         assert!(!caption.is_key());
         assert_eq!(Text::at(Text::Country.index()), Some(Text::Country));
         assert!(Text::State.is_place() && !Text::Caption.is_place());
+    }
+
+    /// The credit is read loosely, a part at a time, kept in order, and
+    /// left out of the file, whole and part by part, when unsaid.
+    #[test]
+    fn the_credit_is_kept_and_left_out_when_empty() {
+        let read = |json: &str| serde_json::from_str::<Meta>(json).unwrap();
+        let m = read(
+            r#"{"rating": 2, "credit": {"creator": [" B ", "A", "", "b"],
+                "copyright": " © A ", "status": "public_domain", "usage_terms": 7,
+                "email": "a@example.com", "later": true}}"#,
+        );
+        assert_eq!(m.rating, 2);
+        assert_eq!(m.credit.creator, ["B", "A"]);
+        assert_eq!(m.credit.copyright, "© A");
+        assert_eq!(m.credit.status, CopyrightStatus::PublicDomain);
+        assert_eq!(m.credit.usage_terms, "");
+        assert_eq!(m.credit.email, "a@example.com");
+        let json = serde_json::to_string(&m).unwrap();
+        assert_eq!(read(&json), m);
+        assert!(
+            !json.contains("website") && !json.contains("usage"),
+            "{json}"
+        );
+        let none = serde_json::to_string(&Meta::default()).unwrap();
+        assert!(!none.contains("credit"), "{none}");
+        for broken in [
+            r#"{"rating": 3, "credit": 5}"#,
+            r#"{"rating": 3, "credit": {"status": "x"}}"#,
+        ] {
+            let m = read(broken);
+            assert_eq!(m.rating, 3);
+            assert!(m.credit.is_empty());
+        }
+    }
+
+    /// A city set on one copy and a copyright on the other both survive a
+    /// join; two credits are one choice, the later, never a mix.
+    #[test]
+    fn two_copies_join_the_credit_whole_and_apart_from_the_location() {
+        let facts = |f: &dyn Fn(&mut Meta)| {
+            let mut facts = Facts::default();
+            f(&mut facts.meta);
+            facts
+        };
+        let joined = |a: &Facts, b: &Facts| {
+            let (mut ta, mut tb) = (Times::default(), Times::default());
+            ta.stamp(&Facts::default(), a, 10, "aa");
+            tb.stamp(&Facts::default(), b, 20, "bb");
+            let side = |facts, times| Side {
+                facts,
+                times,
+                knows: &[],
+            };
+            join(side(a, &ta), side(b, &tb)).0.meta
+        };
+        let city = facts(&|m| m.city = "Bergen".into());
+        let ours = facts(&|m| m.credit.copyright = "© A".into());
+        let both = joined(&city, &ours);
+        assert_eq!((&*both.city, &*both.credit.copyright), ("Bergen", "© A"));
+        let theirs = facts(&|m| m.credit.email = "b@example.com".into());
+        assert_eq!(joined(&ours, &theirs).credit, theirs.meta.credit);
+        assert_eq!(joined(&theirs, &ours).credit, ours.meta.credit);
+    }
+
+    /// Another program's credit is taken where ours is as it was, and
+    /// ours stands, and is said, where both changed.
+    #[test]
+    fn a_credit_another_program_changed_is_rebased_as_one_field() {
+        let of = |text: &str| Meta {
+            credit: Credit {
+                copyright: text.into(),
+                ..Credit::default()
+            },
+            ..Meta::default()
+        };
+        let (out, both) = of("a").rebased(&of("a"), &of("b"));
+        assert_eq!((out, both.both.len()), (of("b"), 0));
+        let (out, both) = of("c").rebased(&of("a"), &of("b"));
+        assert_eq!((out, both.both), (of("c"), vec!["credit"]));
     }
 
     /// Two copies of a frame join each of the location's four as a

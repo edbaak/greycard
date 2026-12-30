@@ -104,11 +104,15 @@ fn state_name(sidecar: &greycard_edit::Line, i: usize) -> String {
         // A fresh raw's learned-denoiser blend starts from its ISO
         // (`Noise::blend_for_iso`), not the plain default, so that
         // field alone is left out of the comparison; its lens section
-        // starts as the setting for new edits said.
+        // starts as the setting for new edits said. A start with a
+        // default preset in it is the one its line noted.
         None if {
-            let mut plain = state.clone();
-            plain.noise.learned_strength = Edit::default().noise.learned_strength;
-            Edit::raw_defaults().iter().any(|d| plain.develops_as(d))
+            sidecar
+                .noted_start()
+                .is_some_and(|start| std::ptr::eq(start, state))
+                || Edit::raw_defaults()
+                    .iter()
+                    .any(|d| state.develops_but_blend(d))
                 || Edit::picture_defaults()
                     .iter()
                     .any(|d| state.develops_as(d))
@@ -224,14 +228,10 @@ fn record(
         }
         // A line never opened: its blend was seeded for the export as
         // its first open would have, and that line takes the seed now.
-        let lens_of = |st: &State| {
-            st.sidecars[file]
-                .line(version)
-                .map(|l| l.current().lens.enabled)
-        };
-        let lens_was = lens_of(st);
-        take_seed(&mut st.sidecars[file], source, version, edit);
-        let lens_now = lens_of(st);
+        let start_was = st.sidecars[file].line(version).map(|l| l.current().clone());
+        let starts = st.window.starts.all();
+        take_seed(&mut st.sidecars[file], source, version, edit, &starts);
+        let start_now = st.sidecars[file].line(version).map(|l| l.current().clone());
         let Some(mut line) = st.sidecars[file].line_mut(version) else {
             no_version(source, version);
             return;
@@ -245,17 +245,28 @@ fn record(
             && st.file_at(c) == Some(file)
         {
             show_history(st, app);
-            // The seed turned the lens section to what the export was
-            // rendered at (the switch for new edits flipped since): the
-            // panel takes that section alone, or its next save would
-            // record the difference as a step; any move on it waiting to
-            // be saved stays, and is recorded by its own save.
-            if let Some(on) = lens_now
-                && lens_now != lens_was
+            // The seed took the start the export was rendered at (the
+            // switch or the default preset for new edits chosen otherwise
+            // since): the panel takes it, or its next save would record
+            // the difference as a step. The lens section alone goes on
+            // under a move waiting to be saved, which its own save
+            // records; more than that shows the frame again, and only
+            // with no move waiting, which it would undo.
+            if let (Some(was), Some(now)) = (start_was, start_now)
                 && st.cells[c].version.as_deref() == version
                 && crate::rows::panel_is_frames(st, c)
             {
-                lens_seeded(st, app, on);
+                let mut lens_only = was.clone();
+                lens_only.lens.enabled = now.lens.enabled;
+                lens_only.noise.learned_strength = now.noise.learned_strength;
+                if lens_only != now {
+                    if !st.develop.save_timer.running() {
+                        crate::panel::original::drop_picture(st);
+                        show_settled_later(app);
+                    }
+                } else if was.lens.enabled != now.lens.enabled {
+                    lens_seeded(st, app, now.lens.enabled);
+                }
             }
         }
         // The mark on the version's cell, the file's other cells as
@@ -275,6 +286,7 @@ fn record(
             // On the window's thread: the header through a memory map,
             // never a raw read whole (§724).
             crate::panel::browser::header_shape,
+            &st.window.starts.all(),
         )
     {
         if let Some(indexer) = &st.views.index {
@@ -543,6 +555,8 @@ fn take_current_settled_with(st: &mut State, app: &App, worker: &Worker, save: b
     let Some(c) = st.current else {
         return;
     };
+    // Restored history shapes are not newly added, so empty results stay (`mask::retract`).
+    st.develop.tried.clear();
     // The panel's white is the state's now, not one As shot's switch
     // replaced: an undo of the switch shows the custom white again,
     // and a redo of it gives back nothing.
@@ -556,14 +570,17 @@ fn take_current_settled_with(st: &mut State, app: &App, worker: &Worker, save: b
     let Some(edit) = st.line(c).map(|l| l.current().clone()) else {
         return;
     };
-    if st
+    st.develop.target = crate::panel::mask::target_after(st, &edit);
+    crate::panel::mask::tools_after(st, app, &edit);
+    show_edit(st, &edit, app, st.develop.target);
+    if let Some(brush) = st
         .develop
         .target
-        .is_some_and(|i| i >= edit.adjustments.len())
+        .and_then(|i| edit.adjustments.get(i))
+        .and_then(|a| a.quick_brush.as_ref())
     {
-        st.develop.target = None;
+        crate::panel::mask::show_brush(app, brush);
     }
-    show_edit(st, &edit, app, st.develop.target);
     // The panel's edit is the state's whether or not the engine has
     // to develop again: `read_edit` takes from it all the panel does
     // not show (the masks, the global look while a mask is chosen),
@@ -705,7 +722,10 @@ fn mark_to_step(
         }?;
         return Some((None, order));
     };
-    let reach = st.culling.tags.reach(back, file)?;
+    let kept_at = (st.current)
+        .and_then(|c| crate::stacks::hint_of_file(st, st.file_of(c)))
+        .unwrap_or_default();
+    let reach = st.culling.tags.reach_kept(back, file, &kept_at)?;
     let (order, _) = st.culling.tags.at(back, reach.at)?;
     Some((Some(reach), order))
 }
@@ -738,7 +758,7 @@ fn step_last(st: &mut State, app: &App, worker: &Worker, back: bool) -> Option<u
         record_panel(st, app);
     }
     if let Some(at) = marks_first(st, app, back) {
-        return crate::panel::browser::step_tags_at(st, app, back, at);
+        return crate::panel::browser::step_tags_at(st, app, worker, back, at);
     }
     step_edit(st, app, worker, back);
     None
@@ -776,7 +796,7 @@ fn step_held(state: &Rc<Shared>, app: &App, worker: &Worker, back: bool) {
         if st.current.is_none() {
             return;
         }
-        let next = crate::panel::browser::step_tags(&mut st, app, back);
+        let next = crate::panel::browser::step_tags(&mut st, app, worker, back);
         drop(st);
         if let Some(row) = next {
             app.invoke_select(row as i32);
@@ -924,9 +944,13 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                     } else {
                         crate::rows::Request::Redo
                     },
-                    Box::new(move |state, app, _, _| {
-                        let next =
-                            crate::panel::browser::step_tags(&mut state.borrow_mut(), app, back);
+                    Box::new(move |state, app, worker, _| {
+                        let next = crate::panel::browser::step_tags(
+                            &mut state.borrow_mut(),
+                            app,
+                            worker,
+                            back,
+                        );
                         if let Some(row) = next {
                             app.invoke_select(row as i32);
                         }
@@ -1040,7 +1064,11 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                 // Named by what moved, not by the words it had: it
                 // follows the panel's state now, not the one the
                 // preset or sync was laid over.
-                target.is_some_and(|t| line.record(t))
+                target.is_some_and(|mut t| {
+                    // The brush in hand stays as it is set, as at a redo.
+                    t.take_brush_settings(line.current());
+                    line.record(t)
+                })
             } else {
                 line.go_to(index)
             };

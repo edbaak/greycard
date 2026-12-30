@@ -1,7 +1,7 @@
 # Fuzzing
 
-libFuzzer targets, through cargo-fuzz, over the text (and two binary
-formats) greycard reads from files it did not write. Each target asserts
+libFuzzer targets, through cargo-fuzz, over the text (and a few
+binary formats) greycard reads from files it did not write. Each target asserts
 more than "never panics": whatever a reader accepts writes as JSON (or
 XMP, or filter text) and reads back the same, so a value the editor
 can read but not write again, such as a float that is not finite, is a
@@ -30,11 +30,20 @@ crash.
 | `dng_shape`          | a DNG's tags to its raw image's size, the read held to a cap |
 | `dng_preview_pieces` | a DNG's preview from its pieces, matched to the whole file's |
 | `half_copy`          | a raw's bytes to whether it looks half-copied, never a panic |
+| `picture_head`       | a picture's head, a HEIF's boxes among them, as a listing does |
+| `tiff_budget`        | a TIFF's directories, judged before anything reads them      |
+| `xml`                | an XML text, its attributes and namespaces counted, then parsed |
+| `lut`                | a look table: a `.cube`, or a HaldCLUT's PNG                 |
+| `icc`                | an ICC profile a picture embeds                              |
+| `camera_style`       | a raw's head to the style its camera was set to              |
+| `carried_set`        | a set or a stack as a folder carries it, written and reread  |
+| `jxl_picture`        | a JPEG XL opened as a picture, its samples finite            |
 
 The seeds in `corpus/<target>/seed-*` are taken from the crates' own
 tests and fixtures (`canon_modes`'s notes by the core's ignored
 `write_mode_seeds`, with `GREYCARD_MODES_SEEDS` naming the folder).
 What a run adds to a corpus is ignored by git.
+`picture_head`, `tiff_budget`, `icc`, and `camera_style` have none yet.
 `camera_frame` has none committed: its seeds (a tiled mask and a
 striped one with a packet crop) are built by the core's ignored
 `write_camera_frame_seeds`, with `GREYCARD_FRAME_SEEDS` naming the

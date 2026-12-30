@@ -10,6 +10,7 @@
 //! The one exception is the learned highlight fill's small network,
 //! greycard's own, whose weights are built in ([`highlight`], §719).
 
+pub mod borrow;
 pub mod cache;
 pub mod denoise;
 pub mod depth;
@@ -20,6 +21,7 @@ pub mod landscape;
 pub mod matte;
 pub mod moving;
 pub mod npu;
+pub mod peaks;
 pub mod ram;
 pub mod refine;
 pub mod registry;

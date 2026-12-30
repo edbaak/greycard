@@ -283,7 +283,7 @@ pub fn score_case(
     let d = develop_mosaic(
         &case.input,
         prepared.clone(),
-        lifted.clone(),
+        lifted.to_vec(),
         raised,
         case.demosaic,
     )?;

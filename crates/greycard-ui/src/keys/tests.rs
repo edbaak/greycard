@@ -953,6 +953,132 @@ fn the_loupes_step_rebound_leaves_the_grids_arrows() {
     assert_eq!(grid.borrow().len(), 3);
 }
 
+/// Pick and reject swapped: each press lands once, its Shift form
+/// follows, and the grid and the lightbox go by it as the Loupe does.
+#[test]
+fn the_flags_swapped_land_once_with_their_shift_forms() {
+    let mut map = Keymap::default();
+    assert!(map.set("pick", "X"));
+    assert!(map.set("reject", "P"));
+    for view in [LOUPE, GRID] {
+        assert_eq!(map.resolve("X", false, view), "P");
+        assert_eq!(map.resolve("P", false, view), "X");
+        assert_eq!(map.resolve("Shift+X", false, view), "Shift+P");
+        assert_eq!(map.resolve("Shift+P", false, view), "Shift+X");
+        assert_eq!(map.resolve("U", false, view), "U");
+        assert_eq!(map.resolve("Shift+U", false, view), "Shift+U");
+    }
+    assert!(
+        map.conflicts(false).is_empty(),
+        "{:?}",
+        map.conflicts(false)
+    );
+    // Moved off its letter, the old Shift form is nobody's.
+    assert!(map.set("unflag", "K"));
+    for view in [LOUPE, GRID] {
+        assert_eq!(map.resolve("Shift+K", false, view), "Shift+U");
+        assert_eq!(map.resolve("U", false, view), "");
+        assert_eq!(map.resolve("Shift+U", false, view), "");
+    }
+    let sheet = rows_in(&map, "", false);
+    let keys = |does: &str| {
+        sheet
+            .iter()
+            .filter(|r| r.does == crate::i18n::text(does))
+            .map(|r| r.keys.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys("Pick"), ["X"]);
+    assert_eq!(keys("Reject"), ["P"]);
+    assert_eq!(keys("Unflag"), ["K"]);
+    assert_eq!(keys("Pick, reject, unflag"), ["Shift+X, Shift+P, Shift+K"]);
+    let rows = binding_rows(&map, false);
+    let chip = |id: &str| rows.iter().find(|r| r.id == id).unwrap().keys.to_string();
+    assert_eq!(
+        (chip("pick"), chip("reject"), chip("unflag")),
+        ("X".into(), "P".into(), "K".into())
+    );
+}
+
+/// An action the user had already put on P keeps it, as it did when
+/// the flags' keys were fixed; Shift+P still picks, and both rows
+/// warn. One put on Shift+X has it in every view.
+#[test]
+fn an_action_already_on_a_flags_key_keeps_it() {
+    let map = Keymap::from_saved(&BTreeMap::from([
+        ("proof".to_string(), "P".to_string()),
+        ("crop".to_string(), "Shift+X".to_string()),
+    ]));
+    for view in [LOUPE, GRID] {
+        assert_eq!(map.resolve("P", false, view), "S");
+        assert_eq!(map.resolve("Shift+P", false, view), "Shift+P");
+        assert_eq!(map.resolve("Shift+X", false, view), "C");
+        assert_eq!(map.resolve("X", false, view), "X");
+    }
+    let rows = binding_rows(&map, false);
+    for id in ["pick", "proof", "reject", "crop"] {
+        assert!(rows.iter().find(|r| r.id == id).unwrap().warn, "{id}");
+    }
+    assert!(!rows.iter().find(|r| r.id == "unflag").unwrap().warn);
+    // A flag put on a step's key has its Shift form too, in every view.
+    let mut map = Keymap::default();
+    assert!(map.set("pick", "Right"));
+    for view in [LOUPE, GRID] {
+        assert_eq!(map.resolve("Right", false, view), "P");
+        assert_eq!(map.resolve("Shift+Right", false, view), "Shift+P");
+        assert_eq!(map.resolve("Shift+Left", false, view), "Shift+Left");
+    }
+}
+
+/// Through the window: a flag on another key sends the flag, not the
+/// key's own text, in the Loupe, the grid, and the lightbox, and the
+/// menu bar shows a chord it can.
+#[test]
+fn a_rebound_flag_key_flags_in_every_view() {
+    let app = window(11);
+    let flags = Rc::new(RefCell::new(Vec::new()));
+    let seen = flags.clone();
+    app.on_meta_key(move |key| {
+        seen.borrow_mut().push(key.to_string());
+        true
+    });
+    KEYMAP.with(|m| m.borrow_mut().set("pick", "K"));
+    press(&app, "k");
+    shifted(&app, "K");
+    press(&app, "p");
+    press(&app, "g");
+    press(&app, "k");
+    press(&app, "l");
+    assert!(app.get_lightbox());
+    shifted(&app, "K");
+    assert_eq!(*flags.borrow(), ["P", "Shift+P", "P", "Shift+P"]);
+    KEYMAP.with(|m| m.borrow_mut().set("pick", "Ctrl+K"));
+    assert_eq!(
+        menu_keys("P", true),
+        slint::Keys::from_parts(["Control", "K"]).unwrap()
+    );
+    KEYMAP.with(|m| m.borrow_mut().reset());
+    // The items ask for those shortcuts.
+    for key in ["P", "X", "U"] {
+        let asked = format!("root.menu-key(\"{key}\"");
+        assert!(greycard_slint::APP_SLINT.contains(&asked), "{asked}");
+    }
+}
+
+/// Shift with a flag's key flags the frame: the handler sends the
+/// chord, Shift and all, and the browser takes the Shift off.
+#[test]
+fn shift_with_a_flags_key_flags_the_frame() {
+    let app = window(0);
+    let (_state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    shifted(&app, "X");
+    assert_eq!(
+        app.get_frame_flag(),
+        greycard_edit::meta::Flag::Reject.code()
+    );
+}
+
 /// No key for an action: its rows say None, nothing conflicts
 /// over it, and two of them share nothing.
 #[test]
@@ -2875,6 +3001,7 @@ fn every_sheet_holds_the_focus() {
         "RawTherapee": set_rt_open, get_rt_open;
         "collection": set_collection_sheet_open, get_collection_sheet_open;
         "preset group": set_preset_group_sheet_open, get_preset_group_sheet_open;
+        "folder": set_folder_sheet_open, get_folder_sheet_open;
         "root": set_root_sheet_open, get_root_sheet_open;
         "sync": set_sync_open, get_sync_open;
         "export": set_export_open, get_export_open;
@@ -2917,7 +3044,18 @@ fn the_settings_sheet_holds_the_focus() {
         app.invoke_settings_asked();
         crate::testing::settle(&app);
         walk_holds(&app, &state, |a| a.get_settings_open(), None, back, 80);
+        // The walk's last arrow may have opened a row's list, which takes
+        // the first Escape, and nothing else does.
+        use slint::private_unstable_api::re_exports::{WindowInner, WindowKind};
+        let list = WindowInner::from_pub(app.window())
+            .active_popups()
+            .iter()
+            .any(|p| !matches!(p.window_kind, WindowKind::ToolTip));
         press(&app, Key::Escape);
+        assert_eq!(app.get_settings_open(), list, "back: {back}");
+        if list {
+            press(&app, Key::Escape);
+        }
         assert!(!app.get_settings_open());
         slint::platform::update_timers_and_animations();
         press(&app, "g");
@@ -3157,6 +3295,36 @@ fn the_menu_shows_a_chord_with_a_modifier_as_bound_now() {
     assert_eq!(menu_chord_keys("Ctrl++"), Some(keys(&["Control", "+"])));
     assert_eq!(menu_chord_keys("Shift+A"), None);
     assert_eq!(menu_chord_keys("Ctrl+"), None);
+}
+
+/// On a Russian layout, which has no Latin letter and no apostrophe,
+/// Windows' menu refuses those chords: the menu shows none for them, and
+/// keeps the ones the layout has. The Windows key it never takes.
+#[test]
+fn the_menu_leaves_out_a_chord_the_layout_has_no_key_for() {
+    let keys = |parts: &[&str]| slint::Keys::from_parts(parts.iter().copied()).unwrap();
+    let russian = |k: &slint::Keys| {
+        layout::refused(k, |c| {
+            char::from_u32(c.into()).is_some_and(|c| c.is_ascii_digit() || " ,.".contains(c))
+        })
+    };
+    let shown = |chord: &str| menu_keys_but(chord, true, false, russian);
+    KEYMAP.with(|m| m.borrow_mut().reset());
+    for gone in ["Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+A", "Ctrl+'"] {
+        assert_ne!(
+            menu_keys_but(gone, true, false, |_| false),
+            slint::Keys::default(),
+            "{gone}"
+        );
+        assert_eq!(shown(gone), slint::Keys::default(), "{gone}");
+    }
+    assert_eq!(shown("Ctrl+,"), keys(&["Control", ","]));
+    assert_eq!(shown("Ctrl+1"), keys(&["Control", "1"]));
+    assert_eq!(shown("Alt+Left"), keys(&["Alt", "LeftArrow"]));
+    assert_eq!(shown("Tab"), keys(&["Tab"]));
+    assert_eq!(shown("F5"), keys(&["F5"]));
+    assert!(layout::refused(&keys(&["Meta", "1"]), |_| true));
+    assert!(!layout::refused(&keys(&["Control", "Z"]), |_| true));
 }
 
 /// Held, Tab and F5 to F9 toggle once, as the window hears the key

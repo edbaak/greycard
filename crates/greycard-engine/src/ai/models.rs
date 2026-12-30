@@ -4,6 +4,7 @@
 //! ML's files and its warm, and the learned denoiser's loading.
 
 use super::*;
+use greycard_ai::denoise::CardLoad;
 
 /// The providers this build offers on this machine, asked once they
 /// are known: none while ONNX Runtime cannot be had, which is not kept,
@@ -101,6 +102,28 @@ pub fn forget_learned_off_card(store_root: Option<&std::path::Path>) {
 #[cfg(any(test, feature = "testing"))]
 pub fn set_test_off_card(off: Option<bool>) {
     TEST_OFF_CARD.with(|t| t.set(off));
+}
+
+/// Whether a model on `provider` works in memory that is not the
+/// machine's: only on a GPU known for a card of its own. Not where the
+/// adapter's kind is not known, so that a caller about to ask the
+/// machine for memory asks too much and never too little.
+pub fn has_its_own_memory(provider: Provider) -> bool {
+    let gpu = matches!(provider, Provider::WebGpu | Provider::Cuda);
+    let unified = || {
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(on) = TEST_UNIFIED.with(|t| t.get()) {
+            return Some(on);
+        }
+        greycard_ai::runtime::webgpu_unified()
+    };
+    gpu && apart(unified(), cfg!(target_os = "macos"))
+}
+
+/// [`has_its_own_memory`] for a GPU, from whether its adapter is known
+/// to share the machine's memory. A Mac's always counts as shared.
+fn apart(unified: Option<bool>, mac: bool) -> bool {
+    !mac && unified == Some(false)
 }
 
 /// Whether the GPU the models run on shares the machine's memory
@@ -493,6 +516,8 @@ pub enum NoDenoiser {
     Missing,
     /// It would not load.
     Failed(String),
+    /// The card is short of the memory to load it.
+    Short(CardShort),
 }
 
 /// The models Core ML has loaded in this process, Sky and the
@@ -572,13 +597,24 @@ impl Ai {
     /// runtime and the model in the store. Asked without loading it, so
     /// a develop that keeps the network's answer never pays for a load.
     pub fn denoiser_there(&self, model: &'static Model) -> Result<(), NoDenoiser> {
+        #[cfg(any(test, feature = "testing"))]
+        if self.denoiser_by_test.is_some() {
+            return Ok(());
+        }
         // Any tier on a card a learned denoiser lost: not run there, nor
         // fetched for it. A merge made again declines on it up front.
         if learned_off_card() {
             return Err(NoDenoiser::Failed(crate::stages::OFF_CARD.to_string()));
         }
-        // No runtime here: fetching the model would not help.
-        greycard_ai::runtime::status().map_err(|why| NoDenoiser::Failed(why.to_string()))?;
+        // No runtime here: fetching the model would not help. A test's
+        // load needs none.
+        #[cfg(any(test, feature = "testing"))]
+        let off = greycard_ai::denoise::loads_by_test().is_none();
+        #[cfg(not(any(test, feature = "testing")))]
+        let off = true;
+        if off {
+            greycard_ai::runtime::status().map_err(|why| NoDenoiser::Failed(why.to_string()))?;
+        }
         let store = self.store.as_ref().ok_or(NoDenoiser::Missing)?;
         if !store.have(model) {
             return Err(NoDenoiser::Missing);
@@ -587,9 +623,14 @@ impl Ai {
     }
 
     /// The learned denoiser `model`, loaded the first time it is asked
-    /// for; another tier replaces the one loaded.
+    /// for, once the card has the room ([`Ai::denoise_load_room`]);
+    /// another tier replaces the one loaded.
     pub fn denoiser(&mut self, model: &'static Model) -> Result<&mut Denoiser, NoDenoiser> {
         self.denoiser_there(model)?;
+        // The open frame's from here on, whoever loaded it.
+        if !self.takes_nothing {
+            self.denoiser_ahead = false;
+        }
         let store = self.store.clone().ok_or(NoDenoiser::Missing)?;
         if self.providers.is_empty() {
             self.providers = Provider::available();
@@ -617,13 +658,28 @@ impl Ai {
         if arrived || npu_arrived || self.denoiser.as_ref().is_none_or(|(id, _)| *id != model.id) {
             self.denoiser = None;
             self.awaiting_fp16 = None;
+            #[cfg(any(test, feature = "testing"))]
+            if let Some(load) = &self.denoiser_by_test {
+                let denoiser = load();
+                self.denoiser_tiling = Some((model.id, denoiser.tiling(), denoiser.runs()));
+                return Ok(&mut self.denoiser.insert((model.id, denoiser)).1);
+            }
+            let card = self.denoise_load_room(model).map_err(NoDenoiser::Short)?;
             // Asked before the load, which asks for itself: a file that
             // lands while the tier loads is then still awaited, and the
             // tier loads again at the next develop.
             let had = store.core_ml_path(model).is_some();
             off_card_seam();
-            let denoiser = Denoiser::from_store(&store, model, &self.providers)
-                .map_err(|e| NoDenoiser::Failed(e.to_string()))?;
+            let mut loaded = Denoiser::from_store_on(&store, model, &self.providers, card);
+            // The NPU alone would not load it: the card's turn, as it
+            // has the room.
+            if loaded.is_err() && card == CardLoad::Without {
+                self.denoise_small_load_room(model)
+                    .map_err(NoDenoiser::Short)?;
+                let small = CardLoad::Small;
+                loaded = Denoiser::from_store_on(&store, model, &self.providers, small);
+            }
+            let denoiser = loaded.map_err(|e| NoDenoiser::Failed(e.to_string()))?;
             core_ml_loaded(model.id);
             self.denoiser_tiling = Some((model.id, denoiser.tiling(), denoiser.runs()));
             self.denoiser = Some((model.id, denoiser));
@@ -674,6 +730,14 @@ impl Ai {
         }
     }
 
+    /// Where the learned denoiser `model` runs, while it is loaded.
+    pub fn denoiser_provider(&self, model: &'static Model) -> Option<Provider> {
+        self.denoiser
+            .as_ref()
+            .filter(|(id, _)| *id == model.id)
+            .map(|(_, d)| d.provider())
+    }
+
     /// The tiling the learned denoiser `model` ran at, and what on,
     /// kept after its session is dropped: the disk cache's key, read
     /// without loading it again.
@@ -681,6 +745,11 @@ impl Ai {
         &self,
         model: &'static Model,
     ) -> Option<(greycard_ai::denoise::Tiling, greycard_ai::denoise::Runs)> {
+        // A test's is known with no load, and no adapter asked for it.
+        #[cfg(any(test, feature = "testing"))]
+        if let (Some(at), None) = (self.tiling_by_test, self.denoiser_tiling) {
+            return Some((at, greycard_ai::denoise::Runs::new(false)));
+        }
         match &self.denoiser {
             Some((id, d)) if *id == model.id => Some((d.tiling(), d.runs())),
             _ => self

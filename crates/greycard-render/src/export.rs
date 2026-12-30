@@ -35,15 +35,19 @@ pub enum Format {
     /// 8-bit, lossless; WebP's lossy mode is libwebp's, a C library,
     /// and not here.
     WebP,
+    /// 16-bit, lossy with a quality, and lossless at the quality's top
+    /// ([`jxl::distance`]).
+    JpegXl,
 }
 
 impl Format {
-    pub const ALL: [Format; 5] = [
+    pub const ALL: [Format; 6] = [
         Format::Jpeg,
         Format::Png,
         Format::Tiff8,
         Format::Tiff,
         Format::WebP,
+        Format::JpegXl,
     ];
 
     /// The name the panel shows.
@@ -54,6 +58,7 @@ impl Format {
             Format::Tiff => "TIFF 16-bit",
             Format::Tiff8 => "TIFF 8-bit",
             Format::WebP => "WebP",
+            Format::JpegXl => "JPEG XL",
         }
     }
 
@@ -67,7 +72,13 @@ impl Format {
             Format::Png => "png",
             Format::Tiff | Format::Tiff8 => "tif",
             Format::WebP => "webp",
+            Format::JpegXl => "jxl",
         }
+    }
+
+    /// Whether the sheet's Quality says anything of the file.
+    pub fn has_quality(self) -> bool {
+        matches!(self, Format::Jpeg | Format::JpegXl)
     }
 
     /// The format a path's extension asks for: a `.tif` is the 16-bit
@@ -79,6 +90,7 @@ impl Format {
             "png" => Some(Format::Png),
             "tif" | "tiff" => Some(Format::Tiff),
             "webp" => Some(Format::WebP),
+            "jxl" => Some(Format::JpegXl),
             _ => None,
         }
     }
@@ -102,6 +114,7 @@ impl Format {
             Format::Png => &["*.png"],
             Format::Tiff | Format::Tiff8 => &["*.tif", "*.tiff"],
             Format::WebP => &["*.webp"],
+            Format::JpegXl => &["*.jxl"],
         }
     }
 }
@@ -453,6 +466,7 @@ impl Space {
 }
 
 pub mod file_profile;
+pub mod jxl;
 pub use file_profile::{FileProfile, Refused};
 
 /// What an export's values are in: one of our spaces, or an RGB matrix
@@ -730,7 +744,7 @@ fn mix(mut h: u32) -> u32 {
     h
 }
 
-/// Output sharpening: how much a downsized export is sharpened after
+/// Output sharpening: how much a resized export is sharpened after
 /// its resize, which softens it. The capture sharpening's
 /// deconvolution (§21) again, on the small picture, under a point
 /// spread that is the resize's rather than the lens's.
@@ -763,9 +777,11 @@ impl Sharpen {
     /// A Lanczos downsize leaves a point spread of about half a pixel,
     /// so the radius sits near the narrowest the deconvolution
     /// assumes, and the levels differ mostly in how far it iterates;
-    /// the contrast threshold is measured on the small picture as the
+    /// the contrast threshold is measured on the resized picture as the
     /// capture sharpening measures its own, so its flat parts keep
-    /// their grain.
+    /// their grain. An enlarging takes the same: at 1.25, 1.5, and 2
+    /// times, the radius nearest to the picture from before it was made
+    /// smaller by as much was 0.45 to 0.7.
     pub fn options(self) -> Option<sharpen::SharpenOptions> {
         let (radius, iterations) = match self {
             Sharpen::Off => return None,
@@ -782,6 +798,45 @@ impl Sharpen {
             level_scale: 1.0,
             pixels_per_site: 1.0,
         })
+    }
+}
+
+/// How much larger than the picture an export at its own size is made.
+/// Fixed steps, by the same Lanczos as the downsize: it draws the
+/// picture's pixels over more of them and adds no detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Enlarge {
+    #[default]
+    Off,
+    X125,
+    X150,
+    X200,
+}
+
+impl Enlarge {
+    pub const ALL: [Enlarge; 4] = [Enlarge::Off, Enlarge::X125, Enlarge::X150, Enlarge::X200];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Enlarge::Off => "Off",
+            Enlarge::X125 => "1.25x",
+            Enlarge::X150 => "1.5x",
+            Enlarge::X200 => "2x",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|e| e.name() == name)
+    }
+
+    /// Each side of the export over the picture's.
+    pub fn factor(self) -> f64 {
+        match self {
+            Enlarge::Off => 1.0,
+            Enlarge::X125 => 1.25,
+            Enlarge::X150 => 1.5,
+            Enlarge::X200 => 2.0,
+        }
     }
 }
 
@@ -824,8 +879,11 @@ pub struct Settings {
     /// JPEG quality, 1 to 100.
     pub quality: u8,
     /// The long side in pixels; none is the picture's own size. Never
-    /// enlarges.
+    /// enlarges: [`Settings::enlarge`] does.
     pub long_edge: Option<u32>,
+    /// How much larger than its own size the picture is made; read only
+    /// where `long_edge` asks for no size.
+    pub enlarge: Enlarge,
     pub space: Output,
     /// Write the space's ICC profile into the file. Only an sRGB file
     /// may go without one: any other space writes it whatever this
@@ -863,6 +921,7 @@ impl Default for Settings {
             format: Format::Jpeg,
             quality: 92,
             long_edge: None,
+            enlarge: Enlarge::Off,
             space: Space::Srgb.into(),
             embed_profile: true,
             sharpen: Sharpen::Standard,
@@ -875,10 +934,13 @@ impl Default for Settings {
     }
 }
 
+/// The sheet's name for the picture's own size.
+pub const FULL: &str = "Full";
+
 /// The sizes the panel offers, by name; `CUSTOM` beside them takes
 /// its pixels from a field.
 pub const SIZES: [(&str, Option<u32>); 4] = [
-    ("Full", None),
+    (FULL, None),
     ("4096", Some(4096)),
     ("2048", Some(2048)),
     ("1024", Some(1024)),
@@ -1060,7 +1122,7 @@ pub fn render_framed(
         };
     }
     let (pixels, (width, height), picture) = match settings.format {
-        Format::Tiff if grey => {
+        Format::Tiff | Format::JpegXl if grey => {
             let (p, size, picture) = finished!(|px, _, _| [grey_sample::<u16>(px, &space)]);
             (Pixels::Sixteen(p), size, picture)
         }
@@ -1069,7 +1131,7 @@ pub fn render_framed(
                 finished!(|px, x, y| [eight(space.recode(0, luma(px)), x, y, 0)]);
             (Pixels::Eight(p), size, picture)
         }
-        Format::Tiff => {
+        Format::Tiff | Format::JpegXl => {
             let (p, size, picture) =
                 finished!(|px: [f32; 3], _, _| [0, 1, 2]
                     .map(|k| (space.recode(k, px[k]) * 65535.0).round() as u16));
@@ -1158,6 +1220,9 @@ fn finish_framed<T: Copy + Default + Send, const N: usize>(
         .filter(|s| {
             crate::detail::fits((s.width, s.height), image.width, image.height, "the export")
         });
+    // The size the resize takes the picture to, none when it keeps its
+    // own.
+    let size = settings.resized(image.width, image.height);
     // The bands with the picture through its resize, when one reads
     // them and they are the picture's size.
     let detail = detail
@@ -1174,18 +1239,13 @@ fn finish_framed<T: Copy + Default + Send, const N: usize>(
                 "the export",
             )
         });
-    let mut detail_fitted = detail.and_then(|(d, meta)| {
-        d.fit(
-            settings.long_edge,
-            sample.is_some(),
-            image,
-            meta.sharpened,
-            meta.pedestal,
-        )
-    });
+    let mut detail_fitted = detail
+        .and_then(|(d, meta)| d.fit(size, sample.is_some(), image, meta.sharpened, meta.pedestal));
     let sample_fitted = match &detail_fitted {
         Some(d) => d.sample.clone(),
-        None => sample.and_then(|s| fit(s, settings.long_edge).map(std::sync::Arc::new)),
+        None => sample
+            .zip(size)
+            .and_then(|(s, (w, h))| fit_exact(s, w, h).map(std::sync::Arc::new)),
     };
     let fitted;
     // Without that picture the range masks read the one from before
@@ -1193,7 +1253,7 @@ fn finish_framed<T: Copy + Default + Send, const N: usize>(
     // the viewport does (`finish::sample`); kept only when one reads it.
     let unsharpened;
     let mut sampled = sample_fitted.as_deref().or(sample);
-    let image = match fit(image, settings.long_edge) {
+    let image = match size.and_then(|(w, h)| fit_exact(image, w, h)) {
         Some(mut f) => {
             // At the scene's exposure, as the capture sharpen reads a
             // merge's levels.
@@ -1232,7 +1292,8 @@ fn finish_framed<T: Copy + Default + Send, const N: usize>(
     };
     let global = finish::Baked::global(edit, kind)
         .with_profile_tone(crate::profile_tone::ProfileTone::of(edit, loader));
-    let stops = kind.lifted(edit).baseline(&edit.light) + edit.light.exposure;
+    // The light that acts: with its section off, no exposure.
+    let stops = global.source.baseline(&global.light) + global.light.exposure;
     let (sw, sh) = (source.0 as f32, source.1 as f32);
     let locals: Vec<finish::Local> = edit
         .adjustments
@@ -1450,7 +1511,7 @@ pub fn scene_framed(
         for y in 0..h {
             for x in 0..w {
                 let (u, v) = position(x, y);
-                out.push(g.at(u * sw, v * sw));
+                out.push(g.at(u * sw, v * sw, finish::guide_luminance(image.pixel(x, y))));
             }
         }
         out
@@ -1658,7 +1719,7 @@ pub fn fit_exact_plane(
 pub struct Origin {
     /// The source file's name.
     pub source_name: Option<String>,
-    /// The edit, as the sidecar writes it.
+    /// The edit's JSON, less what makes none of the picture.
     pub edit: Option<String>,
     /// The frame's title, caption, keywords, location, stars, and label
     /// ([`said_of`]), each over the settings' [`Settings::rights`]
@@ -1669,7 +1730,8 @@ pub struct Origin {
     pub focal_length_35mm: Option<u16>,
 }
 
-/// What a frame's meta says for its exports: its title, its caption,
+/// What a frame's meta says for its exports: its creator, its rights,
+/// and its creator's contact ([`Rights::with_credit`]), its title, its caption,
 /// and its location, as [`Rights::with_frame`] reads them, its
 /// keywords as flat words ([`Rights::with_keywords`], every part of a
 /// path, as Lightroom exports its parents) with their paths beside
@@ -1682,13 +1744,25 @@ pub struct Origin {
 /// flag stays with the catalog. With nothing said of the position here,
 /// the worker reads another tool's from the XMP beside the frame
 /// (`queue::Frame::take_position`).
-/// The author and the copyright are the settings'.
+/// An author and a copyright it does not say are the settings'.
 pub fn said_of(meta: &greycard_edit::Meta) -> Rights {
     let label = match meta.label {
         greycard_edit::meta::Label::None => "",
         l => l.name(),
     };
+    let credit = &meta.credit;
     let said = Rights::default()
+        .with_credit(
+            &credit.creator,
+            &credit.copyright,
+            credit.status.marked(),
+            [
+                &credit.usage_terms,
+                &credit.rights_url,
+                &credit.email,
+                &credit.website,
+            ],
+        )
         .with_frame(
             &meta.title,
             &meta.caption,
@@ -1712,6 +1786,25 @@ pub fn said_of(meta: &greycard_edit::Meta) -> Rights {
 }
 
 impl Settings {
+    /// The size a picture of `width` by `height` is resized to: down to
+    /// the long edge asked for, or up by [`Settings::enlarge`] where
+    /// none is; none when it keeps its own.
+    pub fn resized(&self, width: usize, height: usize) -> Option<(u32, u32)> {
+        if self.long_edge.is_some() {
+            return fit_size(width, height, self.long_edge);
+        }
+        if self.enlarge == Enlarge::Off {
+            return None;
+        }
+        let side = |n: usize| (n as f64 * self.enlarge.factor()).round() as u32;
+        Some((side(width), side(height)))
+    }
+
+    /// Whether the export is made larger than the picture.
+    pub fn enlarges(&self) -> bool {
+        self.long_edge.is_none() && self.enlarge != Enlarge::Off
+    }
+
     /// The sheet as a frame under `edit` is exported by it: with the
     /// sheet's Sharpen off where the edit's Output sharpen acts (the
     /// picture's on, or a mask adding to it), since that sharpen is in
@@ -1743,31 +1836,40 @@ impl Settings {
         }
     }
 
-    /// Whether the file carries its profile: always but in sRGB, where
-    /// the switch decides. A file in any other space without its
+    /// Whether the file says its color: always but in sRGB, where the
+    /// switch decides, and in a JPEG XL, whose header names a space
+    /// whatever is asked. A file in any other space without its
     /// profile is read as sRGB by every viewer, flat and washed out,
     /// so the switch's off is taken only where nothing is lost. The
     /// space is the file's ([`Settings::file_space`]): a grey WebP is
     /// sRGB's.
     pub fn embeds_profile(&self) -> bool {
-        self.embed_profile || self.file_space() != Space::Srgb
+        self.embed_profile || self.forces_profile()
+    }
+
+    /// Whether the file says its color whatever the switch says.
+    pub fn forces_profile(&self) -> bool {
+        self.format == Format::JpegXl || self.file_space() != Space::Srgb
     }
 
     /// What the sheet asked for, in words, for the export's XMP.
     pub fn describe(&self) -> String {
         let mut s = self.format.name().to_string();
-        if self.format == Format::Jpeg {
+        if self.format.has_quality() {
             s.push_str(&format!(" quality {}", self.quality));
         }
         match self.long_edge {
             Some(edge) => s.push_str(&format!(", long edge {edge}")),
+            None if self.enlarges() => {
+                s.push_str(&format!(", enlarged {}", self.enlarge.name()));
+            }
             None => s.push_str(", full size"),
         }
         s.push_str(&format!(", {}", self.space.name()));
         if !self.embeds_profile() {
             s.push_str(" without its profile");
         }
-        if self.sharpen != Sharpen::Off && self.long_edge.is_some() {
+        if self.sharpen != Sharpen::Off && (self.long_edge.is_some() || self.enlarges()) {
             s.push_str(&format!(", output sharpening {}", self.sharpen.name()));
         }
         if let Some(b) = &self.border {
@@ -1800,22 +1902,20 @@ pub fn write(
     source: Option<&RawMetadata>,
     origin: &Origin,
 ) -> Result<()> {
-    write_seen(rendered, settings, path, source, origin, |_| {})
+    let bytes = encode(rendered, settings, source, origin)?;
+    land(path, &bytes, Onto::Any).with_context(|| format!("writing {}", path.display()))
 }
 
-/// [`write`], `seen` given the file's bytes as they go to the disk:
-/// what an export's record knows the file by, with no second pass over
-/// it and no moment between the write and a read-back for another
-/// program to put its own in. Every format is encoded whole in memory
-/// before it is written, so `seen` has the whole file at once.
-pub fn write_seen(
+/// The file [`write`] writes, whole in memory: what an export hashes
+/// for its record and then puts in place ([`land`]), with no second pass
+/// over it and no moment between the write and a read-back for another
+/// program to put its own in.
+pub fn encode(
     rendered: &Rendered,
     settings: &Settings,
-    path: &Path,
     source: Option<&RawMetadata>,
     origin: &Origin,
-    seen: impl FnOnce(&[u8]),
-) -> Result<()> {
+) -> Result<Vec<u8>> {
     use image::codecs::{
         jpeg::{JpegEncoder, PixelDensity},
         png::PngEncoder,
@@ -1958,14 +2058,105 @@ pub fn write_seen(
             let kind = if grey { ColorType::L8 } else { ColorType::Rgb8 };
             enc.encode(p, w, h, kind)?;
         }
+        (Pixels::Sixteen(p), Format::JpegXl) => {
+            let said = jxl::Said {
+                exif: payload,
+                xmp: packet(None).map(String::into_bytes),
+            };
+            bytes = jxl::encode(p, (w, h), grey, &settings.space, settings.quality, said)?;
+        }
         _ => bail!("the pixels are not the format's"),
     }
     if !matches!(tags, Tags::Nothing) && matches!(settings.format, Format::Jpeg | Format::Png) {
         bytes = exif::with_packet(bytes, |limit| packet(limit).unwrap_or_default());
     }
-    std::fs::write(path, &bytes).with_context(|| format!("writing {}", path.display()))?;
-    seen(&bytes);
-    Ok(())
+    Ok(bytes)
+}
+
+/// What [`land`] may put a file in place of. The name was chosen before
+/// the picture was developed, and another program may have been there
+/// since.
+pub enum Onto<'a> {
+    /// Whatever is there.
+    Any,
+    /// Nothing: a file there stays.
+    Nothing,
+    /// A file this still says yes of, asked at the last moment; any
+    /// other there stays.
+    If(&'a dyn Fn() -> bool),
+}
+
+/// An export's bytes put at `path` whole: written and synced under a
+/// temporary name beside it and renamed over it, as a sidecar is
+/// ([`greycard_edit::Staged`]), so a quit, a crash, or a full disk
+/// leaves the file that was there, or none, and never a cut-off one.
+///
+/// What a write into the file itself kept is kept: the file's
+/// permissions stay, and a file that may not be written is refused,
+/// which a rename alone would replace. What is no plain file (a pipe)
+/// has nothing to replace and is written straight.
+///
+/// Nothing is written through a link: the folder may be somebody else's,
+/// and the link one they left there. Onto anything, the link itself is
+/// replaced, and otherwise it stays, as a file we did not make. Only
+/// under `/dev`, a name the user typed, is what it leads to written
+/// (`/dev/stdout` is a link on Linux).
+///
+/// A file there that `onto` does not take is an error of kind
+/// `AlreadyExists`, the file as it was and no temporary one left. Onto
+/// nothing, the rename itself refuses to replace
+/// ([`greycard_edit::Staged::commit_new`]); a file asked about is asked
+/// just before its rename, which is as near as a rename comes.
+pub fn land(path: &Path, bytes: &[u8], onto: Onto) -> std::io::Result<()> {
+    let taken = || Err(std::io::ErrorKind::AlreadyExists.into());
+    let device = path.starts_with("/dev");
+    let looked = if device {
+        std::fs::metadata(path)
+    } else {
+        std::fs::symlink_metadata(path)
+    };
+    let there = match looked {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let staged = greycard_edit::Staged::write(path, bytes)?;
+            return match onto {
+                Onto::Any => staged.commit(),
+                Onto::Nothing | Onto::If(_) => staged.commit_new(),
+            };
+        }
+        Err(e) => return Err(e),
+    };
+    if matches!(onto, Onto::Nothing) {
+        return taken();
+    }
+    if there.file_type().is_symlink() {
+        // The rename takes the link's place, not its target's.
+        return match onto {
+            Onto::Any => greycard_edit::Staged::write(path, bytes)?.commit(),
+            Onto::Nothing | Onto::If(_) => taken(),
+        };
+    }
+    if !there.is_file() {
+        return std::fs::write(path, bytes);
+    }
+    // Opened for writing and not cut: only whether it may be.
+    drop(std::fs::OpenOptions::new().write(true).open(path)?);
+    let target = if device && path.is_symlink() {
+        std::fs::canonicalize(path)?
+    } else {
+        path.to_path_buf()
+    };
+    let staged = greycard_edit::Staged::write(&target, bytes)?;
+    // A volume with no permissions to set still takes the export.
+    if let Err(e) = std::fs::set_permissions(staged.temp(), there.permissions()) {
+        tracing::debug!("{}: its permissions not kept: {e}", target.display());
+    }
+    if let Onto::If(still) = onto
+        && !still()
+    {
+        return taken();
+    }
+    staged.commit()
 }
 
 /// The longest side a WebP export may have: libwebp's
@@ -2145,6 +2336,152 @@ mod tests {
         assert_eq!(long_edge(CUSTOM, "16"), Some(16));
         // A name from another version is the picture's own too.
         assert_eq!(long_edge("Huge", "1600"), None);
+    }
+
+    /// Enlarge acts at the picture's own size alone, and the export's
+    /// account of itself says it.
+    #[test]
+    fn an_enlarging_is_of_the_full_size() {
+        for e in Enlarge::ALL {
+            assert_eq!(Enlarge::from_name(e.name()), Some(e));
+        }
+        let of = |long_edge, enlarge| Settings {
+            long_edge,
+            enlarge,
+            ..Settings::default()
+        };
+        assert_eq!(of(None, Enlarge::Off).resized(6000, 4000), None);
+        assert_eq!(
+            of(None, Enlarge::X125).resized(6001, 4001),
+            Some((7501, 5001))
+        );
+        assert_eq!(
+            of(None, Enlarge::X150).resized(6000, 4000),
+            Some((9000, 6000))
+        );
+        assert_eq!(
+            of(None, Enlarge::X200).resized(6000, 4000),
+            Some((12000, 8000))
+        );
+        // A long edge asked for is what the export is made at, and one
+        // over the picture's leaves it as it is.
+        let small = of(Some(3000), Enlarge::X200);
+        assert_eq!(small.resized(6000, 4000), Some((3000, 2000)));
+        assert!(!small.enlarges());
+        assert_eq!(of(Some(9000), Enlarge::X200).resized(6000, 4000), None);
+
+        let said = of(None, Enlarge::X150).describe();
+        assert!(
+            said.contains(", enlarged 1.5x,") && said.contains("output sharpening Standard"),
+            "{said}"
+        );
+        assert!(!small.describe().contains("enlarged"));
+    }
+
+    /// An export made larger is the picture at that size: a mask and the
+    /// vignette stay on the same place of it, and a range mask reads the
+    /// enlarged picture. Made smaller again it is the export at the
+    /// picture's own size.
+    #[test]
+    fn an_enlarged_export_is_the_same_picture() {
+        use greycard_edit::mask::{Component, Shape};
+        let (w, h) = (96usize, 64usize);
+        let mut image = WorkingImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let k = (y * w + x) * 3;
+                image.data[k] = 0.05 + 0.3 * x as f32 / w as f32;
+                image.data[k + 1] = 0.05 + 0.3 * y as f32 / h as f32;
+                image.data[k + 2] = 0.2;
+            }
+        }
+        let mut edit = greycard_edit::Edit::default();
+        edit.vignette.enabled = true;
+        edit.vignette.amount = -0.6;
+        let mut a = greycard_edit::Adjustment {
+            id: 1,
+            ..Default::default()
+        };
+        a.mask.components.push(Component {
+            shape: Shape::Radial {
+                center: [0.3, 0.2],
+                radius: [0.2, 0.15],
+                angle: 10.0,
+                feather: 1.0,
+            },
+            ..Default::default()
+        });
+        a.look.light.exposure = 1.0;
+        edit.adjustments.push(a);
+        let radial_alone = edit.clone();
+        let mut a = greycard_edit::Adjustment {
+            id: 2,
+            ..Default::default()
+        };
+        a.mask.components.push(Component {
+            shape: Shape::Luminance {
+                low: 0.5,
+                high: 1.0,
+                low_feather: 0.3,
+                high_feather: 0.0,
+            },
+            ..Default::default()
+        });
+        a.look.light.exposure = 0.5;
+        edit.adjustments.push(a);
+        let made = |edit: &greycard_edit::Edit, enlarge| {
+            let settings = Settings {
+                format: Format::Tiff,
+                enlarge,
+                sharpen: Sharpen::Off,
+                ..Settings::default()
+            };
+            let r = render(
+                &image,
+                edit,
+                &greycard_edit::NoStores,
+                (w as u32, h as u32),
+                &settings,
+                &Default::default(),
+                f32::INFINITY,
+                None,
+                finish::Source::Display,
+                None,
+                None,
+            );
+            let Pixels::Sixteen(p) = r.pixels else {
+                panic!("a TIFF is sixteen bits")
+            };
+            (r.width as usize, r.height as usize, p)
+        };
+        let (_, _, own) = made(&edit, Enlarge::Off);
+        assert!(
+            own != made(&radial_alone, Enlarge::Off).2,
+            "the range mask acts"
+        );
+        let (lw, lh, large) = made(&edit, Enlarge::X200);
+        assert_eq!((lw, lh), (2 * w, 2 * h));
+        // The large picture's blocks of four against the picture's
+        // pixels, and against the pixels one to the right, which is how
+        // far off a misplaced one would be. Off the edges, where the
+        // filter reads the border twice.
+        let (mut off, mut beside) = (0.0f64, 0.0f64);
+        for y in 4..h - 4 {
+            for x in 4..w - 4 {
+                for c in 0..3 {
+                    let at = |x: usize, y: usize| f32::from(large[(y * lw + x) * 3 + c]);
+                    let mean = (at(2 * x, 2 * y)
+                        + at(2 * x + 1, 2 * y)
+                        + at(2 * x, 2 * y + 1)
+                        + at(2 * x + 1, 2 * y + 1))
+                        / 4.0;
+                    let was = |x: usize| f32::from(own[(y * w + x) * 3 + c]);
+                    off += f64::from((mean - was(x)).abs());
+                    beside += f64::from((mean - was(x + 1)).abs());
+                }
+            }
+        }
+        assert!(off * 50.0 < beside, "{off} against {beside}");
     }
 
     #[test]
@@ -2448,6 +2785,7 @@ mod tests {
                     .any(|b| b == want)
                     .then(|| want.to_vec())
             }
+            Format::JpegXl => jxl_tests::open(&std::fs::read(path).unwrap()).1,
             _ => {
                 let mut decoder = image::ImageReader::open(path)
                     .unwrap()
@@ -2460,7 +2798,8 @@ mod tests {
 
     /// With the switch off, a file in any space but sRGB still carries
     /// its profile, in every format: without it every viewer reads the
-    /// values as sRGB's. An sRGB file goes without.
+    /// values as sRGB's. An sRGB file goes without, but for a JPEG XL,
+    /// which names its color always ([`jxl_tests`]).
     #[test]
     fn only_an_srgb_file_goes_without_its_profile() {
         let (w, h) = (8usize, 6usize);
@@ -2471,7 +2810,7 @@ mod tests {
         };
         let dir = scratch("embed-off");
         for space in Space::ALL.into_iter().chain(Space::GREY) {
-            for format in Format::ALL {
+            for format in Format::ALL.into_iter().filter(|f| *f != Format::JpegXl) {
                 let settings = Settings {
                     format,
                     space: space.into(),
@@ -3374,7 +3713,8 @@ mod tests {
             // sizes the tiff crate's buffers by the picture, and refuses a
             // packet longer than this small one's pixels; exiv2 reads it).
             let xmp = match format {
-                Format::Tiff | Format::Tiff8 => bytes.clone(),
+                // Its box is as it is in the file too.
+                Format::Tiff | Format::Tiff8 | Format::JpegXl => bytes.clone(),
                 _ => {
                     let mut decoder = image::ImageReader::open(&path)
                         .unwrap()
@@ -3397,7 +3737,7 @@ mod tests {
             );
             // The camera and the software, wherever the container keeps them.
             let exif = match format {
-                Format::Tiff | Format::Tiff8 => bytes,
+                Format::Tiff | Format::Tiff8 | Format::JpegXl => bytes,
                 _ => {
                     let mut decoder = image::ImageReader::open(&path)
                         .unwrap()
@@ -3411,8 +3751,9 @@ mod tests {
             assert!(carries(&exif, b"EOS R6m2"), "{}", format.name());
             assert!(carries(&exif, SOFTWARE.as_bytes()), "{}", format.name());
             // The picture still opens.
-            let back = image::open(&path).unwrap();
-            assert_eq!((back.width(), back.height()), source);
+            let back = greycard_core::picture::decode_picture_path(&path).unwrap();
+            let size = (back.image.width as u32, back.image.height as u32);
+            assert_eq!(size, source);
         }
         crate::testing::remove_dir_retry(&dir);
     }
@@ -3638,6 +3979,8 @@ mod tests {
             let icc = settings.space.icc().unwrap();
             let profile = match format {
                 Format::Tiff | Format::Tiff8 => carries(&bytes, &icc),
+                // Named, not carried.
+                Format::JpegXl => jxl_tests::open(&bytes).1.is_some(),
                 _ => {
                     let mut decoder = image::ImageReader::open(&path)
                         .unwrap()
@@ -3723,8 +4066,9 @@ mod tests {
             );
             let bytes = std::fs::read(&path).unwrap();
             let xmp = match format {
-                // The TIFF's packet lies in the file as it is.
-                Format::Tiff | Format::Tiff8 => bytes.clone(),
+                // The TIFF's packet lies in the file as it is, and the
+                // JPEG XL's.
+                Format::Tiff | Format::Tiff8 | Format::JpegXl => bytes.clone(),
                 _ => {
                     let mut decoder = image::ImageReader::open(&path)
                         .unwrap()
@@ -4358,10 +4702,10 @@ mod tests {
         none_carries_no_rights(Format::WebP);
     }
 
-    /// What `write_seen` is given is the file on the disk, byte for byte,
-    /// in every format, with its metadata in.
+    /// What `encode` gives is the file on the disk once landed, byte for
+    /// byte, in every format, with its metadata in.
     #[test]
-    fn what_is_seen_is_the_file_written() {
+    fn what_is_encoded_is_the_file_landed() {
         let (w, h) = (9u32, 5u32);
         let eight: Vec<u8> = (0..w * h * 3).map(|i| (i * 7) as u8).collect();
         let sixteen: Vec<u16> = (0..w * h * 3).map(|i| (i * 1_009) as u16).collect();
@@ -4396,19 +4740,174 @@ mod tests {
                 ..Settings::default()
             };
             let path = dir.join(format!("seen.{}", format.extension()));
-            let mut seen = Vec::new();
-            write_seen(
-                &rendered,
-                &settings,
-                &path,
-                Some(&metadata),
-                &Origin::default(),
-                |b| seen = b.to_vec(),
-            )
-            .unwrap();
+            let seen = encode(&rendered, &settings, Some(&metadata), &Origin::default()).unwrap();
+            land(&path, &seen, Onto::Any).unwrap();
             assert!(!seen.is_empty(), "{}", format.name());
             assert!(std::fs::read(&path).unwrap() == seen, "{}", format.name());
         }
+    }
+
+    /// A small grey-ramp JPEG exported to `path`.
+    fn export_small(path: &Path) -> Result<()> {
+        let rendered = Rendered {
+            width: 4,
+            height: 2,
+            pixels: Pixels::Eight((0..24).map(|i| i * 9).collect()),
+            picture: None,
+        };
+        write(
+            &rendered,
+            &Settings::default(),
+            path,
+            None,
+            &Origin::default(),
+        )
+    }
+
+    /// The names in `dir`, sorted.
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// An export over an older one never writes into the older file: a
+    /// second name of it (a hard link) still reads the old bytes whole
+    /// after, so a write cut short could not have cut it. No temporary
+    /// file is left.
+    #[test]
+    fn an_export_replaces_the_file_there_whole() {
+        let dir = scratch("lands-whole");
+        let (path, old) = (dir.join("a.jpg"), dir.join("old.jpg"));
+        std::fs::write(&path, b"the export before").unwrap();
+        std::fs::hard_link(&path, &old).unwrap();
+        export_small(&path).unwrap();
+        assert_eq!(std::fs::read(&old).unwrap(), b"the export before");
+        image::open(&path).unwrap();
+        assert_eq!(names_in(&dir), ["a.jpg", "old.jpg"]);
+        crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// A file that came to the name first stays, where the export may
+    /// replace nothing and where what it may replace is no longer there;
+    /// and no temporary file is left. One it may replace is replaced, and
+    /// a name let go meanwhile is taken.
+    #[test]
+    fn a_file_that_came_first_is_not_landed_on() {
+        let dir = scratch("lands-second");
+        let path = dir.join("a.jpg");
+        std::fs::write(&path, b"theirs").unwrap();
+        for onto in [Onto::Nothing, Onto::If(&|| false)] {
+            let e = land(&path, b"ours", onto).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
+            assert_eq!(names_in(&dir), ["a.jpg"]);
+        }
+        land(&path, b"ours", Onto::If(&|| true)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"ours");
+        for onto in [Onto::Nothing, Onto::If(&|| false)] {
+            std::fs::remove_file(&path).unwrap();
+            land(&path, b"again", onto).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"again");
+        }
+        assert_eq!(names_in(&dir), ["a.jpg"]);
+        crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// An export that cannot be put in place says so and leaves no
+    /// temporary file.
+    #[test]
+    fn an_export_that_fails_leaves_nothing_behind() {
+        let dir = scratch("lands-nowhere");
+        std::fs::create_dir(dir.join("a.jpg")).unwrap();
+        let e = export_small(&dir.join("a.jpg")).unwrap_err();
+        assert!(format!("{e:#}").starts_with("writing "), "{e:#}");
+        assert_eq!(names_in(&dir), ["a.jpg"]);
+        assert!(export_small(&dir.join("gone").join("a.jpg")).is_err());
+        assert_eq!(names_in(&dir), ["a.jpg"]);
+        crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// An export over a file keeps its permissions.
+    #[cfg(unix)]
+    #[test]
+    fn an_export_keeps_the_files_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("lands-permitted");
+        let path = dir.join("a.jpg");
+        std::fs::write(&path, b"before").unwrap();
+        let mode = std::fs::Permissions::from_mode(0o640);
+        std::fs::set_permissions(&path, mode).unwrap();
+        export_small(&path).unwrap();
+        let kept = std::fs::metadata(&path).unwrap();
+        assert_eq!(kept.permissions().mode() & 0o777, 0o640);
+        crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// Nothing is written through a link, to a file or to nothing: where
+    /// the export may replace what is there the link itself goes, and
+    /// where it may not the link stays.
+    #[cfg(unix)]
+    #[test]
+    fn an_export_never_writes_through_a_link() {
+        let dir = scratch("lands-linked");
+        let away = dir.join("away");
+        std::fs::create_dir(&away).unwrap();
+        std::fs::write(away.join("there"), b"theirs").unwrap();
+        let path = dir.join("a.jpg");
+        for name in ["there", "nothing"] {
+            std::os::unix::fs::symlink(away.join(name), &path).unwrap();
+            for onto in [Onto::Nothing, Onto::If(&|| true)] {
+                let e = land(&path, b"ours", onto).unwrap_err();
+                assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists, "{name}");
+                assert!(path.is_symlink(), "{name}");
+            }
+            export_small(&path).unwrap();
+            assert!(!path.is_symlink(), "{name}");
+            image::open(&path).unwrap();
+            assert_eq!(names_in(&dir), ["a.jpg", "away"]);
+            assert_eq!(names_in(&away), ["there"]);
+            assert_eq!(std::fs::read(away.join("there")).unwrap(), b"theirs");
+            std::fs::remove_file(&path).unwrap();
+        }
+        crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// A name under `/dev` is the user's own word, and what it leads to
+    /// is what is written: `/dev/stdout` is a link on Linux.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_export_to_a_device_goes_where_it_leads() {
+        use std::os::fd::AsRawFd;
+        let dir = scratch("lands-device");
+        let file = std::fs::File::create(dir.join("out")).unwrap();
+        let path = std::path::PathBuf::from(format!("/dev/fd/{}", file.as_raw_fd()));
+        land(&path, b"ours", Onto::Any).unwrap();
+        assert_eq!(std::fs::read(dir.join("out")).unwrap(), b"ours");
+        crate::testing::remove_dir_retry(&dir);
+    }
+
+    /// A read-only file is refused and stays as it was, though a rename
+    /// could replace it. Root may write one, so there it is not asked.
+    #[test]
+    fn an_export_over_a_read_only_file_is_refused() {
+        let dir = scratch("lands-read-only");
+        let path = dir.join("a.jpg");
+        std::fs::write(&path, b"kept").unwrap();
+        let writable = std::fs::metadata(&path).unwrap().permissions();
+        let mut locked = writable.clone();
+        locked.set_readonly(true);
+        std::fs::set_permissions(&path, locked).unwrap();
+        if std::fs::OpenOptions::new().write(true).open(&path).is_err() {
+            assert!(export_small(&path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+            assert_eq!(names_in(&dir), ["a.jpg"]);
+        }
+        std::fs::set_permissions(&path, writable).unwrap();
+        crate::testing::remove_dir_retry(&dir);
     }
 
     /// A WebP is lossless: every 8-bit value comes back as written,
@@ -4967,6 +5466,8 @@ mod file_profile_tests;
 mod grain_tests;
 #[cfg(test)]
 mod grey_tests;
+#[cfg(test)]
+mod jxl_tests;
 #[cfg(test)]
 mod output_sharpen_tests;
 #[cfg(test)]

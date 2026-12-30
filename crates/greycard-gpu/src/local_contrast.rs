@@ -61,7 +61,7 @@ use greycard_core::develop::local_contrast::{
 };
 use greycard_core::image::WorkingImage;
 
-use crate::pace::{Paced, PacedRun};
+use crate::pace::{Budget, Paced, PacedRun};
 use crate::plumbing::{
     PICTURE, PICTURE_OUT, SAMPLED, groups, layout_at, picture_texture, picture_view, pipeline,
     storage_texture, uniform,
@@ -1583,6 +1583,17 @@ impl Context {
         options: &LocalContrastOptions,
         clip_level: f32,
     ) -> Result<(Image, LocalContrastStats)> {
+        self.local_contrast_within(image, options, clip_level, Budget::DEFAULT)
+    }
+
+    /// [`Context::local_contrast`], its submissions held to `budget`.
+    pub fn local_contrast_within(
+        &self,
+        image: &Image,
+        options: &LocalContrastOptions,
+        clip_level: f32,
+        budget: Budget,
+    ) -> Result<(Image, LocalContrastStats)> {
         let (w, h) = (image.width, image.height);
         self.scoped("the local contrast", || {
             let texture = picture_texture(
@@ -1593,8 +1604,13 @@ impl Context {
                     | wgpu::TextureUsages::STORAGE_BINDING
                     | wgpu::TextureUsages::COPY_SRC,
             );
-            let stats =
-                self.local_contrast_into(image, options, clip_level, Output::Full(&texture))?;
+            let stats = self.local_contrast_into(
+                image,
+                options,
+                clip_level,
+                Output::Full(&texture),
+                budget,
+            )?;
             Ok((
                 Image {
                     texture,
@@ -1617,6 +1633,19 @@ impl Context {
         clip_level: f32,
         out: &wgpu::Texture,
     ) -> Result<LocalContrastStats> {
+        self.local_contrast_to_viewport_within(image, options, clip_level, out, Budget::DEFAULT)
+    }
+
+    /// [`Context::local_contrast_to_viewport`], its submissions held to
+    /// `budget`.
+    pub fn local_contrast_to_viewport_within(
+        &self,
+        image: &Image,
+        options: &LocalContrastOptions,
+        clip_level: f32,
+        out: &wgpu::Texture,
+        budget: Budget,
+    ) -> Result<LocalContrastStats> {
         if out.width() != image.width || out.height() != image.height {
             return Err(Error::Unsupported(format!(
                 "a {}x{} output for a {}x{} picture",
@@ -1627,7 +1656,7 @@ impl Context {
             )));
         }
         self.scoped("the local contrast", || {
-            self.local_contrast_into(image, options, clip_level, Output::Half(out))
+            self.local_contrast_into(image, options, clip_level, Output::Half(out), budget)
         })
     }
 
@@ -1652,6 +1681,7 @@ impl Context {
         options: &LocalContrastOptions,
         clip_level: f32,
         out: Output<'_>,
+        budget: Budget,
     ) -> Result<LocalContrastStats> {
         let p = &self.local_contrast;
         let (w, h) = (image.width, image.height);
@@ -1741,7 +1771,8 @@ impl Context {
             &self.local_contrast_pace,
             KERNELS,
             64,
-        );
+        )
+        .within(budget, f64::from(w) * f64::from(h));
         let passes = Passes { ctx: self, base };
         let size = [w, h];
         let view = |t: &wgpu::Texture| t.create_view(&Default::default());

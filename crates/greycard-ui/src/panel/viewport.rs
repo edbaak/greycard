@@ -145,9 +145,11 @@ pub(crate) fn focus_of_frame(
 /// Where the camera focused on the picture the viewport draws, in
 /// `develop.center`'s units: the culling loupe's camera picture by its
 /// own units (`cull::loupe_focus_center`), the develop by the panel's
-/// geometry ([`focus_center`]). None in a compare view.
+/// geometry ([`focus_center`]). In Compare, uses the active frame's
+/// focus point and other tiles follow. Returns `None` for compare views
+/// outside Cull.
 pub(crate) fn focus_target(st: &State, app: &App) -> Option<(f32, f32)> {
-    if compared(st) > 1 {
+    if compared(st) > 1 && st.culling.cull.is_none() {
         None
     } else if crate::panel::cull::loupe_draws(st) {
         crate::panel::cull::loupe_focus_center(st, app)
@@ -677,7 +679,7 @@ fn stood_onto(
 /// file's head read (or of a file no read can find a point in), the
 /// develop the open frame's own. Until then a key's press waits.
 pub(crate) fn focus_answered(st: &State) -> bool {
-    if compared(st) > 1 {
+    if compared(st) > 1 && st.culling.cull.is_none() {
         true
     } else if crate::panel::cull::loupe_draws(st) {
         crate::panel::cull::loupe_focus_answered(st)
@@ -763,8 +765,12 @@ impl NeutralMiss {
 /// The white balance the picture on the GPU was developed at, when
 /// that picture is the open frame's own develop; `Waiting` in the
 /// moment between choosing a frame and its develop landing, when the
-/// texture and the base are still the last frame's.
-fn own_white(st: &State) -> Result<WhiteBase, NeutralMiss> {
+/// texture and the base are still the last frame's, and while the
+/// profile it was developed through is being read here.
+fn own_white(st: &mut State) -> Result<WhiteBase, NeutralMiss> {
+    if !crate::panel::color::profile_in_hand(st) {
+        return Err(NeutralMiss::Waiting);
+    }
     own_develop(st)
         .and(st.develop.base_white)
         .ok_or(NeutralMiss::Waiting)
@@ -781,7 +787,7 @@ pub(crate) fn white_from_neutral(
     app: &App,
     px: [f32; 3],
 ) -> Result<(), NeutralMiss> {
-    let base = own_white(&st)?;
+    let base = own_white(&mut st)?;
     if let Some((own, shown)) = base.picture {
         if open_is_picture(&st) {
             return picture_from_neutral(st, app, px, own, shown);
@@ -912,8 +918,15 @@ thread_local! {
 
 /// The whole developed picture, small, in the working space at the
 /// white it was developed at, and how many points across: what the
-/// Auto white balance and the Light section's Auto read.
+/// Auto white balance and the Light section's Auto read. Under a film
+/// it is the scene printed ([`finish::BeforeFilm`]): the white acts on
+/// that, and a print's colors are the film's.
 fn auto_white_grid(st: &State) -> Option<(Vec<[f32; 3]>, usize)> {
+    if matches!(drawn_kind(st), finish::Source::Film(_)) {
+        let before = st.develop.drawn_guide.before_film.as_ref()?;
+        let (grid, across) = before.grid();
+        return Some((grid.to_vec(), across));
+    }
     #[cfg(test)]
     if let Some(grid) = AUTO_WHITE_GRID.with(|g| g.borrow_mut().take()) {
         return Some(grid);
@@ -938,7 +951,7 @@ fn auto_white_grid(st: &State) -> Option<(Vec<[f32; 3]>, usize)> {
 /// set the way the Neutral dropper sets the one it is shown.
 pub(crate) fn auto_white(mut st: crate::shared::HeldMut<'_>, app: &App) {
     let found = (|| {
-        let base = own_white(&st)?;
+        let base = own_white(&mut st)?;
         if let Some((own, shown)) = base.picture {
             return auto_picture(&st, base.clip, own, shown);
         }
@@ -1005,7 +1018,8 @@ fn auto_picture(
 /// The Light section's Auto: the Light section's exposure and its four
 /// tone sliders set from the open frame's own histogram
 /// ([`greycard_edit::auto`]), read off the same grid of the developed
-/// picture the Auto white balance reads, so nothing is developed again.
+/// picture the Auto white balance reads, so nothing is developed again;
+/// under a film, off the scene it printed ([`finish::BeforeFilm`]).
 /// One step of the history, under the button's name; only those five
 /// sliders change, and pressing it again changes nothing. A raw's
 /// develop only, and only once it is up: a miss is logged, not said.
@@ -1028,29 +1042,50 @@ pub(crate) fn auto_light(st: &mut State, app: &App, worker: &Worker) {
         tracing::info!("auto light: the open frame's develop is not up yet");
         return;
     }
-    let kind = drawn_kind(st);
-    if !kind.is_scene() {
-        tracing::info!("auto light: not a raw");
+    // Any change shows the edit again, this one too, even where Auto then
+    // waits for the edit's own print.
+    crate::panel::original::off(st, app, false);
+    let edit = read_edit(app, &st.develop.edit, st.develop.target);
+    if !draws_the_edits_film(st, &edit) {
         return;
     }
-    let Some((grid, _)) = auto_white_grid(st) else {
-        tracing::info!("auto light: the picture could not be read");
-        return;
+    let set = match drawn_kind(st) {
+        kind @ finish::Source::Scene(_) => {
+            let Some((grid, _)) = auto_white_grid(st) else {
+                tracing::info!("auto light: the picture could not be read");
+                return;
+            };
+            let kind = kind.lifted(&edit);
+            let baseline = kind.baseline(&edit.light);
+            let headroom = kind.auto_headroom(&st.develop.drawn_guide);
+            let histogram = greycard_edit::auto::Histogram::of_pixels(&grid);
+            let set = greycard_edit::auto::auto_light_kept(&histogram, baseline, headroom);
+            tracing::info!(
+                "auto light: middle {:+.2}, 0.5/50/99.5% {:+.2} {:+.2} {:+.2} stops, baseline {baseline:.2}, headroom {:.2}: {set:?}",
+                histogram.trimmed_mean(0.1, 0.9),
+                histogram.quantile(0.005),
+                histogram.quantile(0.5),
+                histogram.quantile(0.995),
+                kind.headroom(),
+            );
+            set
+        }
+        // What is drawn is the print: Auto reads the scene it was made
+        // of, which came with it.
+        finish::Source::Film(print) => {
+            let before = st.develop.drawn_guide.before_film.as_ref();
+            let Some(set) = before.and_then(|b| b.auto_light(print, &edit)) else {
+                tracing::info!("auto light: no raw's scene under the film");
+                return;
+            };
+            tracing::info!("auto light: over a film's print: {set:?}");
+            set
+        }
+        finish::Source::Display => {
+            tracing::info!("auto light: not a raw");
+            return;
+        }
     };
-    let edit = read_edit(app, &st.develop.edit, st.develop.target);
-    let kind = kind.lifted(&edit);
-    let baseline = kind.baseline(&edit.light);
-    let headroom = kind.auto_headroom(&st.develop.drawn_guide);
-    let histogram = greycard_edit::auto::Histogram::of_pixels(&grid);
-    let set = greycard_edit::auto::auto_light_kept(&histogram, baseline, headroom);
-    tracing::info!(
-        "auto light: middle {:+.2}, 0.5/50/99.5% {:+.2} {:+.2} {:+.2} stops, baseline {baseline:.2}, headroom {:.2}: {set:?}",
-        histogram.trimmed_mean(0.1, 0.9),
-        histogram.quantile(0.005),
-        histogram.quantile(0.5),
-        histogram.quantile(0.995),
-        kind.headroom(),
-    );
     let mut auto = edit.clone();
     auto.light = set.applied(&edit.light);
     if auto == edit {
@@ -1144,6 +1179,28 @@ pub(crate) fn finish_auto_levels(st: &mut State, app: &App, worker: &Worker, bin
         line.record_as(after, Some(greycard_edit::history::AUTO_LIGHT.to_string()));
     }
     crate::panel::history::take_current(st, app, worker);
+}
+
+/// Whether the picture drawn is on the film `edit` asks for, or on none
+/// as it asks for none, so what Auto reads of it is what its sliders
+/// act on; logged where it is not: a film just switched, or changed,
+/// whose develop has not landed, or the Original's scene under it.
+fn draws_the_edits_film(st: &State, edit: &greycard_edit::Edit) -> bool {
+    let drawn = match drawn_kind(st) {
+        // No Auto either way, which the caller says.
+        finish::Source::Display => return true,
+        finish::Source::Scene(_) => None,
+        finish::Source::Film(_) => match &st.develop.drawn_guide.before_film {
+            Some(before) => Some(before.stock()),
+            None => return true,
+        },
+    };
+    let asked = greycard_engine::film::stock_here(&edit.film);
+    let same = asked.as_ref().map(Option::as_ref) == Some(drawn);
+    if !same {
+        tracing::info!("auto light: the edit's film is not the drawn picture's yet");
+    }
+    same
 }
 
 /// `source_size` brought to the size the open frame is drawn at, for
@@ -1323,12 +1380,29 @@ pub(crate) enum Picking {
     },
 }
 
-/// The dropper in hand put down, with its hint; whether it was the
-/// defringe's or the negative's, whose pass then wants its develop
-/// back. Part of the one way a tool on the picture is put down
-/// (`mask::put_down`), and by itself where only the dropper goes: a
-/// tab its button is not on, or another frame letting go of the mask
-/// it was a mask's.
+/// Whether the dropper `kind` reads the scene from before a film, so
+/// the picture is developed with Film off while it is out
+/// (`edit_to_develop`): the picture's own Neutral and the defringe's,
+/// not a mask's Neutral (`masked`), whose white acts on the print.
+pub(crate) fn dropper_before_film(kind: &str, masked: bool) -> bool {
+    kind == "Defringe" || (kind == "White" && !masked)
+}
+
+/// Whether the dropper `kind` samples a develop of its own, not the
+/// picture the edit asks for: the defringe's and the negative's always,
+/// the picture's Neutral with Film on.
+fn dropper_develops(st: &State, kind: &str) -> bool {
+    kind == "Defringe"
+        || kind == "Negative"
+        || (st.develop.edit.film.enabled && dropper_before_film(kind, st.develop.target.is_some()))
+}
+
+/// The dropper in hand put down, with its hint; whether a develop is
+/// due: the defringe's or the negative's pass, or the film the Neutral
+/// dropper had off, wants its develop back. Part of the one way a tool
+/// on the picture is put down (`mask::put_down`), and by itself where
+/// only the dropper goes: a tab its button is not on, or another frame
+/// letting go of the mask it was a mask's.
 #[must_use]
 pub(crate) fn dropper_down(st: &mut State, app: &App) -> bool {
     st.develop.picking = None;
@@ -1338,7 +1412,9 @@ pub(crate) fn dropper_down(st: &mut State, app: &App) -> bool {
     }
     app.set_picking("".into());
     crate::panel::deliver::drop_hint(app, st);
-    kind == "Defringe" || kind == "Negative"
+    // Not by the tab or the mask: they may have changed already, which
+    // is why it goes down.
+    kind == "Defringe" || kind == "Negative" || (kind == "White" && st.develop.edit.film.enabled)
 }
 
 /// Whether the dropper `kind`'s button is on the panel's `tab`, with a
@@ -1402,11 +1478,12 @@ pub(crate) fn dropper_reads_develop(st: &State) -> bool {
 /// not yet sent: the debounce holds it back, and the generation
 /// has not risen for it yet. Nor where no develop could be asked
 /// for at all, which would leave the gate open on a picture no
-/// dropper's develop ever made. The other droppers read the
-/// picture on screen, so any develop of the frame is the right one
-/// for them.
+/// dropper's develop ever made. The Neutral dropper is one of them
+/// with Film on, whose print it must not read. The other droppers
+/// read the picture on screen, so any develop of the frame is the
+/// right one for them.
 pub(crate) fn dropper_develop_current(st: &State, kind: &str) -> bool {
-    if kind != "Negative" && kind != "Defringe" {
+    if !dropper_develops(st, kind) {
         return true;
     }
     st.develop.drawn_generation == st.develop.generation
@@ -1432,9 +1509,20 @@ pub(crate) fn waiting_said(kind: &str) -> String {
     tr!("{what}: wait for the develop", what = what)
 }
 
-/// The hint the status line shows for a dropper in hand.
-pub(crate) fn picking_hint(kind: &str) -> String {
+/// The hint the status line shows for a dropper in hand, which says so
+/// when it has the edit's Film off.
+pub(crate) fn picking_hint(st: &State, kind: &str) -> String {
+    let film_off =
+        st.develop.edit.film.enabled && dropper_before_film(kind, st.develop.target.is_some());
     match kind {
+        "White" if film_off => {
+            tr!("Film is off while picking; click something neutral; Esc to finish")
+        }
+        "Defringe" if film_off => {
+            tr!(
+                "defringe and Film are off while picking; zoom to 1:1 and click a fringe; Esc to finish"
+            )
+        }
         "White" => tr!("click something neutral; Esc to finish"),
         "Curve" => tr!("click a tone to add a point, drag up or down to move it; Esc to finish"),
         "Range" => tr!("click a color to center the mask's hue on it; Esc to finish"),
@@ -2369,7 +2457,7 @@ pub(crate) fn chosen_zoom(st: &State, vw: u32, vh: u32) -> f32 {
 /// The view's cell, matted on one frame alone.
 fn zoom_cell(st: &State, vw: u32, vh: u32) -> (u32, u32) {
     let cell = view_cell(st, vw, vh);
-    if st.develop.mat && compared(st) <= 1 {
+    if st.develop.mat && tiles_up(st) <= 1 {
         zoom::matted(cell)
     } else {
         cell
@@ -2426,10 +2514,18 @@ fn compared(st: &State) -> usize {
         .map_or(1, |c| c.compare)
 }
 
-/// [`zoom::cell`] for the state: how many frames the compare view
-/// is showing, if it is showing any.
+/// How many tiles the compare view draws: fewer than it was asked for
+/// where fewer frames are shown.
+fn tiles_up(st: &State) -> usize {
+    match st.culling.cull.as_ref() {
+        Some(cull) if cull.compare > 1 => cull.rows(&st.views.shown).len().max(1),
+        _ => 1,
+    }
+}
+
+/// [`zoom::cell`] for the state: the room of one tile of those drawn.
 pub(crate) fn view_cell(st: &State, vw: u32, vh: u32) -> (u32, u32) {
-    zoom::cell(vw, vh, compared(st))
+    zoom::cell(vw, vh, tiles_up(st))
 }
 
 /// The output the export sheet's color space `key` names, for the
@@ -2649,6 +2745,17 @@ pub(crate) fn proof_settings(app: &App) -> Option<display::Proof> {
     })
 }
 
+/// The row of the frame whose tile is at `at` in Compare, in a view of
+/// `size`, both in physical pixels: none between the tiles, or with one
+/// picture up. As many tiles as were drawn: a set of four at the end of
+/// a short folder is fewer.
+fn compare_row_at(st: &State, size: (u32, u32), at: (f32, f32)) -> Option<usize> {
+    let cull = st.culling.cull.as_ref().filter(|c| c.compare > 1)?;
+    let rows = cull.rows(&st.views.shown);
+    let tile = cull::tile_at(size.0, size.1, rows.len(), at.0, at.1)?;
+    rows.get(tile).copied()
+}
+
 pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
     {
         let (state, app_weak) = (state.clone(), app.as_weak());
@@ -2776,6 +2883,21 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             }
             app.window().request_redraw();
             schedule_save(&mut st, app.as_weak());
+        });
+    }
+    {
+        let (state, app_weak) = (state.clone(), app.as_weak());
+        app.on_compare_row_at(move |x, y| {
+            let Some(app) = app_weak.upgrade() else {
+                return -1;
+            };
+            let scale = app.window().scale_factor();
+            let size = (
+                app.get_view_width().max(1) as u32,
+                app.get_view_height().max(1) as u32,
+            );
+            compare_row_at(&state.borrow(), size, (x * scale, y * scale))
+                .map_or(-1, |row| row as i32)
         });
     }
     {
@@ -2909,6 +3031,12 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             }
         });
         let app_weak = app.as_weak();
+        app.on_alt_view_changed(move || {
+            if let Some(app) = app_weak.upgrade() {
+                app.window().request_redraw();
+            }
+        });
+        let app_weak = app.as_weak();
         app.on_proof_changed(move || {
             if let Some(app) = app_weak.upgrade() {
                 app.window().request_redraw();
@@ -3017,13 +3145,19 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             app.invoke_stop_placing();
             if !same {
                 app.set_picking(kind.clone());
-                let hint = picking_hint(kind.as_str());
+                {
+                    let st = state.borrow();
+                    let d = &st.develop;
+                    crate::panel::curve::dropper_over(&st, &app, &d.edit, d.target);
+                }
+                let hint = picking_hint(&state.borrow(), kind.as_str());
                 crate::panel::deliver::show_hint(&app, &mut state.borrow_mut(), &hint);
                 // The defringe's dropper wants the pass's input on
                 // screen, not its output, and the negative's wants
-                // the scan with the conversion off: see
-                // `edit_to_develop`.
-                if kind == "Defringe" || kind == "Negative" {
+                // the scan with the conversion off; with Film on,
+                // Neutral wants the scene: see `edit_to_develop`.
+                let develops = dropper_develops(&state.borrow(), kind.as_str());
+                if develops {
                     // That develop goes at once, not after the
                     // sliders' rest: the pick a moment later must
                     // read it, not the picture on screen.
@@ -3045,7 +3179,10 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             if picking == "White" && crate::panel::color::white_refused(&st, &app) {
                 return;
             }
-            if !dropper_reads_develop(&st) || !dropper_develop_current(&st, picking.as_str()) {
+            if !dropper_reads_develop(&st)
+                || !dropper_develop_current(&st, picking.as_str())
+                || !crate::panel::color::profile_in_hand(&mut st)
+            {
                 crate::panel::deliver::show_hint(&app, &mut st, &waiting_said(picking.as_str()));
                 return;
             }
@@ -3268,7 +3405,10 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             };
             let hand = app.get_wheel_hand();
             let mut st = state.borrow_mut();
-            if hand < 0 || !dropper_reads_develop(&st) {
+            if hand < 0
+                || !dropper_reads_develop(&st)
+                || !crate::panel::color::profile_in_hand(&mut st)
+            {
                 return;
             }
             let reach = sample_reach(app.get_range_sample());
@@ -3388,6 +3528,13 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                 level * factor
             }
             .clamp(0.02, 16.0);
+            // A step to a whole zoom is that level, on every tile of
+            // Compare, as if it were picked: its pixels are shown.
+            let whole = a_step(factor)
+                && app.get_actual_pixels()
+                && new > 0.999
+                && (new - new.round()).abs() < 1e-3;
+            let new = if whole { new.round() } else { new };
             // The image pixel under the cursor stays under the cursor,
             // in the compare view the one in the tile it is over: as
             // many tiles as the frame drew.
@@ -3401,7 +3548,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             let from = st.develop.center;
             st.develop.center = zoomed_center(&st, (vw, vh), old, new, (px, py));
             st.develop.zoom = new;
-            st.develop.zoom_free = true;
+            st.develop.zoom_free = !whole;
             st.develop.zoom_back = None;
             view_taken(&mut st, &app, Moved::From(from));
             crop_follows_view(&st, &app);
@@ -3462,48 +3609,57 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                 app.get_view_width().max(1) as u32,
                 app.get_view_height().max(1) as u32,
             );
-            // In the compare view a click chooses the frame under it.
-            if let Some(cull) = st.culling.cull.as_ref()
-                && cull.compare > 1
-            {
-                // As many tiles as the frame drew: a set of four at
-                // the end of a short folder is fewer.
-                let rows = cull.rows(&st.views.shown);
-                let tile = cull::tile_at(vw, vh, rows.len(), x * scale, y * scale);
-                let row = tile.and_then(|k| rows.get(k).copied());
-                drop(st);
-                if let Some(row) = row
-                    && row as i32 != app.get_selected()
-                {
+            // In Compare, clicking an unselected tile selects it. Clicking
+            // the active tile's picture toggles zoom at that point (other
+            // tiles follow unless Shift is held), reusing the single-frame
+            // path below.
+            let in_compare = st.culling.cull.as_ref().is_some_and(|c| c.compare > 1);
+            let (point, cell, center, zoom_x, zoom_y) = if in_compare {
+                let at = (x * scale, y * scale);
+                let Some(row) = compare_row_at(&st, (vw, vh), at) else {
+                    return;
+                };
+                if row as i32 != app.get_selected() {
+                    drop(st);
                     app.invoke_select(row as i32);
+                    return;
                 }
-                return;
-            }
+                let (px, py) = zoom::offset_in_tile(vw, vh, tiles_up(&st), at);
+                let (cw, ch) = view_cell(&st, vw, vh);
+                // `zoom_to` takes logical coordinates relative to the full viewport.
+                let at = |p: f32, v: u32| (v as f32 / 2.0 + p) / scale;
+                (
+                    (cw as f32 / 2.0 + px, ch as f32 / 2.0 + py),
+                    (cw, ch),
+                    st.develop.center,
+                    at(px, vw),
+                    at(py, vh),
+                )
+            } else {
+                (
+                    (x * scale, y * scale),
+                    (vw, vh),
+                    drawn_center(&st, vw, vh),
+                    x,
+                    y,
+                )
+            };
             let (iw, ih) = st.develop.image_size;
             if iw == 0 || ih == 0 {
                 return;
             }
-            // Through the center the picture is drawn about, as
-            // `picture_at` tests a press.
-            let zoom = effective_zoom(&st, vw, vh);
-            if !zoom::on_picture(
-                (x * scale, y * scale),
-                (vw, vh),
-                zoom,
-                drawn_center(&st, vw, vh),
-                (iw, ih),
-            ) {
+            if !zoom::on_picture(point, cell, effective_zoom(&st, vw, vh), center, (iw, ih)) {
                 return;
             }
             let fitted = st.develop.zoom == 0.0;
             let target = app.get_click_zoom().clamp(0.02, 16.0);
             drop(st);
-            zoom_to2(if fitted { target } else { 0.0 }, x, y);
+            zoom_to2(if fitted { target } else { 0.0 }, zoom_x, zoom_y);
         });
         // A middle click: 200% at the point, and at 200% back to the
         // zoom and the place it came from, or to fit when that was
-        // another picture's. Not over the canvas, nor in the compare
-        // view, where a click chooses a tile.
+        // another picture's. Disabled over the canvas and in Compare,
+        // where only left-click zooms.
         let (state, app_weak) = (outer.clone(), app.as_weak());
         let zoom_to3 = zoom_to.clone();
         app.on_toggle_zoom_200(move |x, y| {
@@ -3620,8 +3776,8 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                         app.window().request_redraw();
                         return;
                     }
-                    // Waited for only while the picture has not said:
-                    // never in a compare view, nor once it said none.
+                    // Wait only while the picture has not answered, not
+                    // after it returned none.
                     if !own || !focus_answered(&st) {
                         let culling = st.culling.cull.is_some();
                         st.develop.focus_pending =
@@ -3760,9 +3916,17 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             let Some((fw, fh)) = view_size(&st) else {
                 return;
             };
+            // Following Compare tiles pan by the same fraction of their
+            // own size, so allow panning to the edges of the largest
+            // following tile.
+            let (mw, mh) = crate::panel::cull::largest_following(&st, &app).unwrap_or((fw, fh));
+            let shown = (
+                zoom::shown_among(cw as f32 / at, fw, mw),
+                zoom::shown_among(ch as f32 / at, fh, mh),
+            );
             let center = (
-                zoom::wheel_pan(st.develop.center.0, dx * scale / at, cw as f32 / at, fw),
-                zoom::wheel_pan(st.develop.center.1, dy * scale / at, ch as f32 / at, fh),
+                zoom::wheel_pan(st.develop.center.0, dx * scale / at, shown.0, fw),
+                zoom::wheel_pan(st.develop.center.1, dy * scale / at, shown.1, fh),
             );
             if center != st.develop.center {
                 let from = std::mem::replace(&mut st.develop.center, center);

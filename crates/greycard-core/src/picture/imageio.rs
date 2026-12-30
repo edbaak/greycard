@@ -61,9 +61,10 @@ use objc2_core_graphics::{
     CGImageByteOrderInfo, CGImageComponentInfo, kCGColorSpaceExtendedLinearSRGB,
 };
 
-use super::MatrixTrc;
 use super::imageio_map::{Sample, Value, three_of_four, unpremultiply};
+use super::{HeifRead, MatrixTrc};
 use crate::error::{Error, Result};
+use crate::raw::Orientation;
 
 // Each Create or Copy function below returns an object the caller owns
 // (Core Foundation's Create and Copy rules), released once, or NULL
@@ -144,15 +145,15 @@ pub(super) fn properties_path(path: &Path) -> Result<Value> {
 }
 
 /// The primary image, its samples drawn whole, and its properties.
-pub(super) fn decode(bytes: &[u8]) -> Result<Decoded> {
-    decode_at(bytes, None)
+pub(super) fn decode(bytes: &[u8], read: HeifRead) -> Result<Decoded> {
+    decode_at(bytes, None, read)
 }
 
 /// [`decode`], or with `long_edge` ImageIO's own thumbnail of the
 /// primary image, no longer than `long_edge` on its long side, made
 /// from the image and left as stored (not turned), with the image's
 /// properties.
-pub(super) fn decode_at(bytes: &[u8], long_edge: Option<u32>) -> Result<Decoded> {
+pub(super) fn decode_at(bytes: &[u8], long_edge: Option<u32>, read: HeifRead) -> Result<Decoded> {
     // Told by the file's own boxes first: on some systems ImageIO
     // reports a cut file as read whole.
     if super::heif_colr::cut_short(bytes) {
@@ -163,6 +164,11 @@ pub(super) fn decode_at(bytes: &[u8], long_edge: Option<u32>) -> Result<Decoded>
     objc2::rc::autoreleasepool(|_| {
         let (_data, source, index) = open(bytes)?;
         let properties = properties_at(&source, index)?;
+        // Drawn as stored: [`super::picture_of`] turns it after.
+        let read = HeifRead {
+            turned: super::imageio_map::stance_of(&properties).0 != Orientation::Normal,
+            ..read
+        };
         let image = match long_edge {
             None => whole_image(&source, index)?,
             Some(edge) => thumbnail(&source, index, edge)?,
@@ -199,12 +205,12 @@ pub(super) fn decode_at(bytes: &[u8], long_edge: Option<u32>) -> Result<Decoded>
         };
         let (samples, icc, converted_from) = match own {
             Some(space) if CGImage::bits_per_component(Some(&image)) <= 8 && !alpha => {
-                let px = draw::<u8>(&image, size, space, fourth)?;
+                let px = draw::<u8>(&image, size, space, fourth, read)?;
                 (DynamicImage::ImageRgb8(buffer(px, size)?), icc, None)
             }
             Some(space) => {
                 let info = fourth | CGImageByteOrderInfo::Order16Little.0;
-                let px = draw::<u16>(&image, size, space, info)?;
+                let px = draw::<u16>(&image, size, space, info, read)?;
                 (DynamicImage::ImageRgb16(buffer(px, size)?), icc, None)
             }
             None => {
@@ -215,7 +221,7 @@ pub(super) fn decode_at(bytes: &[u8], long_edge: Option<u32>) -> Result<Decoded>
                     .ok_or_else(|| refused("has no extended linear sRGB"))?;
                 let info =
                     fourth | CGImageComponentInfo::Float.0 | CGImageByteOrderInfo::Order32Little.0;
-                let px = draw::<f32>(&image, size, &linear, info)?;
+                let px = draw::<f32>(&image, size, &linear, info, read)?;
                 let from = space
                     .as_deref()
                     .and_then(|s| CGColorSpace::name(Some(s)))
@@ -411,13 +417,14 @@ fn value_of(value: &CFType, depth: usize) -> Option<Value> {
 /// `space`, laid out as `info` says, the fourth skipped or, for an
 /// image with alpha, its alpha, which then leaves the colors straight
 /// ([`unpremultiply`]). A picture past [`super::MAX_PICTURE_PIXELS`],
-/// the cap every other picture's read is held to, is refused before a
-/// byte of it is allocated.
+/// the cap every other picture's read is held to, or past the memory
+/// one may take is refused before a byte of it is allocated.
 fn draw<T: Sample + Default>(
     image: &CGImage,
     (w, h): (usize, usize),
     space: &CGColorSpace,
     info: u32,
+    read: HeifRead,
 ) -> Result<Vec<T>> {
     let too_large = || Error::Unsupported(format!("a {w} by {h} picture is too large to hold"));
     let row = w.checked_mul(4).ok_or_else(too_large)?;
@@ -425,7 +432,13 @@ fn draw<T: Sample + Default>(
     let bytes_per_row = row.checked_mul(size_of::<T>()).ok_or_else(too_large)?;
     bytes_per_row.checked_mul(h).ok_or_else(too_large)?;
     match (u32::try_from(w), u32::try_from(h)) {
-        (Ok(w), Ok(h)) => super::within_cap(w, h)?,
+        (Ok(w), Ok(h)) => {
+            super::within_cap(w, h)?;
+            // Our bitmap, and the system's image beside it, taken to be
+            // as large: not measured.
+            let ours = 4 * size_of::<T>() as u64;
+            read.judged((w, h), 2 * ours, ours, false)?;
+        }
         _ => return Err(too_large()),
     }
     let mut samples: Vec<T> = Vec::new();
@@ -585,7 +598,7 @@ mod tests {
             return;
         };
         assert!(super::super::is_heif(&bytes));
-        let decoded = decode(&bytes).unwrap();
+        let decoded = decode(&bytes, HeifRead::SAMPLES).unwrap();
         assert_eq!(decoded.converted_from, None);
         let size = (decoded.samples.width(), decoded.samples.height());
         assert_eq!(size, (W as u32, H as u32));
@@ -633,8 +646,14 @@ mod tests {
         let path = super::super::tests::scratch("cut.heic");
         for keep in [bytes.len() / 10, bytes.len() / 2, bytes.len() - 1] {
             let cut = &bytes[..keep];
-            assert!(decode(cut).is_err(), "decode of {keep} bytes");
-            assert!(decode_at(cut, Some(16)).is_err(), "thumbnail of {keep}");
+            assert!(
+                decode(cut, HeifRead::SAMPLES).is_err(),
+                "decode of {keep} bytes"
+            );
+            assert!(
+                decode_at(cut, Some(16), HeifRead::SAMPLES).is_err(),
+                "thumbnail of {keep}"
+            );
             std::fs::write(&path, cut).unwrap();
             assert!(
                 super::super::heif_samples_path(&path, None).is_err(),

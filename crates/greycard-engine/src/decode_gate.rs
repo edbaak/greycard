@@ -163,21 +163,25 @@ fn says_dng(path: &Path) -> bool {
 /// once, for a decoded `bytes_per_pixel` in samples of
 /// `bytes_per_channel` (the decoder's color type). A picture in sRGB
 /// and not float (`profiled` false) is copied to 8-bit RGB and nothing
-/// more; any other is copied to RGB at its own depth and, for a
-/// preview (`camera`), written to sRGB bytes from that:
+/// more; any other is copied to RGB at its own depth, but for RGB floats,
+/// read where they are (`picture::float_rgb`), and, for a preview
+/// (`camera`), written to sRGB bytes from that:
 ///
 /// | alive                                          | bytes a pixel           |
 /// |------------------------------------------------|-------------------------|
 /// | the picture as decoded                         | `bytes_per_pixel`       |
 /// | sRGB: its `to_rgb8` copy                       | 3                       |
 /// | profiled: its RGB copy at its own depth        | 3 x `bytes_per_channel` |
+/// | profiled: RGB floats, not copied               | 0                       |
 /// | profiled: the sRGB bytes `ToSrgb::rgb8` writes | 3                       |
 ///
 /// sRGB: grey 8-bit 1 + 3 = 4, grey 16-bit 2 + 3 = 5, RGB 16-bit
 /// 6 + 3 = 9. Profiled: grey 8-bit 1 + 3 + 3 = 7, grey 16-bit
-/// 2 + 6 + 3 = 11, RGB 16-bit 6 + 6 + 3 = 15, RGB float 12 + 12 + 3 =
-/// 27. A thumbnail's holds the same less the last row; both hold the
-/// decoder's own buffers beside ([`DECODER`]). Checked against the allocator by
+/// 2 + 6 + 3 = 11, RGB 16-bit 6 + 6 + 3 = 15, RGB float 12 + 3 = 15,
+/// RGBA float 16 + 12 + 3 = 31. A thumbnail's holds the same less the
+/// last row; both hold the decoder's own buffers beside ([`DECODER`]).
+/// The decode itself may hold more (a TIFF's samples twice), which
+/// [`picture_cost_of`] minds. Checked against the allocator by
 /// `tests/decode_gate_cost.rs`.
 pub fn picture_cost(
     width: u64,
@@ -187,7 +191,7 @@ pub fn picture_cost(
     profiled: bool,
 ) -> u64 {
     let copies = if profiled {
-        3 * bytes_per_channel.max(1) + 3
+        own_depth_copy(bytes_per_pixel, bytes_per_channel) + 3
     } else {
         3
     };
@@ -197,17 +201,31 @@ pub fn picture_cost(
         .saturating_add(DECODER)
 }
 
+/// The bytes a pixel of a profiled picture's RGB copy at its own depth:
+/// none for RGB floats, which `picture::float_rgb` lends as they are.
+/// Only floats are four bytes a channel.
+fn own_depth_copy(bytes_per_pixel: u64, bytes_per_channel: u64) -> u64 {
+    if (bytes_per_pixel, bytes_per_channel) == (12, 4) {
+        0
+    } else {
+        3 * bytes_per_channel.max(1)
+    }
+}
+
 /// What a picture's decoder holds beside its picture (its reader's and
 /// its inflater's buffers) and the thumbnail's small picture: 300 KB
 /// measured on a 3 MP PNG, counted at a MiB.
 const DECODER: u64 = 1 << 20;
 
 /// [`picture_cost`] of the picture `decoder` is about to decode, from
-/// what it read of the header, taken to sRGB by `to_srgb`.
+/// what it read of the header, taken to sRGB by `to_srgb`, with what the
+/// decode holds by the pixel beside it; no less than the decode itself
+/// holds at its most.
 pub fn picture_cost_of(
-    decoder: &impl image::ImageDecoder,
+    decoder: &greycard_core::picture::PictureDecoder<'_>,
     to_srgb: &greycard_core::picture::ToSrgb,
 ) -> u64 {
+    use image::ImageDecoder;
     let (w, h) = decoder.dimensions();
     let color = decoder.color_type();
     let bytes = u64::from(color.bytes_per_pixel());
@@ -219,6 +237,31 @@ pub fn picture_cost_of(
         bytes / u64::from(color.channel_count().max(1)),
         float || !to_srgb.is_srgb(),
     )
+    .saturating_add(decoder.working())
+    .max(decoder.decoding().saturating_add(DECODER))
+}
+
+/// The bytes a thumbnail's reader (`picture_cost`'s table, less its last
+/// row) copies of the picture `decoder` is about to decode, or a
+/// preview's for `preview`: what is judged beside the picture against
+/// the memory one may take.
+pub fn picture_copies(
+    decoder: &greycard_core::picture::PictureDecoder<'_>,
+    to_srgb: &greycard_core::picture::ToSrgb,
+    preview: bool,
+) -> u64 {
+    use image::ImageDecoder;
+    let (w, h) = decoder.dimensions();
+    let color = decoder.color_type();
+    let float = matches!(color, image::ColorType::Rgb32F | image::ColorType::Rgba32F);
+    let bytes = u64::from(color.bytes_per_pixel());
+    let copy = own_depth_copy(bytes, bytes / u64::from(color.channel_count().max(1)));
+    let a_pixel = match (float || !to_srgb.is_srgb(), preview) {
+        (false, _) => 3,
+        (true, false) => copy,
+        (true, true) => copy + 3,
+    };
+    u64::from(w) * u64::from(h) * a_pixel
 }
 
 /// The gate every background job shares.

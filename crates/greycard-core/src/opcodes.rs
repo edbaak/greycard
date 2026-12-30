@@ -309,13 +309,24 @@ pub const MAX_WARPS: usize = 4;
 /// a plane, and each is a pass over every pixel it covers.
 pub const MAX_POST_GAIN_MAPS: usize = 16;
 
+/// The most gain maps and sample maps `OpcodeList2` is read with: a
+/// camera writes one a color of its pattern, 36 at the most (an X-Trans
+/// mosaic's), and each is a pass over every sample it covers.
+pub const MAX_MOSAIC_MAPS: usize = 64;
+
+/// The most bad-pixel opcodes the first two lists are read with
+/// together: a camera writes one or two, or one a phase, and each is a
+/// pass over the frame.
+pub const MAX_BAD_PIXEL_OPS: usize = 16;
+
 /// What a DNG's three opcode lists ask of the develop, the rest logged
 /// as left.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Corrections {
     /// The first two lists' opcodes, the first's then the second's, each
     /// in its file order: a constant bad-pixel test sees the values the
-    /// opcodes before it made.
+    /// opcodes before it made. Capped at [`MAX_MOSAIC_MAPS`] and
+    /// [`MAX_BAD_PIXEL_OPS`].
     pub mosaic: Vec<MosaicOp>,
     /// `OpcodeList3`'s gain maps and rectilinear warps in file order
     /// (superseded warps left out, warps capped at [`MAX_WARPS`], gain
@@ -324,6 +335,21 @@ pub struct Corrections {
 }
 
 impl Corrections {
+    /// `op` after the ones there, or left and said when there are
+    /// already as many of its kind as are read.
+    fn push_mosaic(&mut self, op: MosaicOp, said: &Opcode<'_>, list: &str) {
+        let bad = |op: &MosaicOp| matches!(op, MosaicOp::BadPixels(..));
+        let (is_bad, most) = match bad(&op) {
+            true => (true, MAX_BAD_PIXEL_OPS),
+            false => (false, MAX_MOSAIC_MAPS),
+        };
+        if self.mosaic.iter().filter(|o| bad(o) == is_bad).count() == most {
+            log::warn!("DNG {list}: {said} past the {most}th of its kind, left");
+        } else {
+            self.mosaic.push(op);
+        }
+    }
+
     /// The gain maps of the first two lists, in order.
     pub fn gain_maps(&self) -> impl Iterator<Item = &GainMap> {
         gain_maps_of(&self.mosaic)
@@ -468,7 +494,7 @@ pub fn corrections(
             let follows_warp_2 = std::mem::take(&mut after_warp_2);
             let read = match (which, op.id) {
                 (OpcodeList::Two, GAIN_MAP) => parse_gain_map(op.params).map(|map| {
-                    out.mosaic.push(MosaicOp::GainMap(map));
+                    out.push_mosaic(MosaicOp::GainMap(map), &op, name);
                 }),
                 (OpcodeList::Three, GAIN_MAP) => parse_gain_map(op.params).map(|map| {
                     if map_count == MAX_POST_GAIN_MAPS {
@@ -482,14 +508,14 @@ pub fn corrections(
                 }),
                 (OpcodeList::Two, MAP_TABLE | MAP_POLYNOMIAL) => {
                     parse_remap(op.id, op.params).map(|map| {
-                        out.mosaic.push(MosaicOp::Remap(map));
+                        out.push_mosaic(MosaicOp::Remap(map), &op, name);
                     })
                 }
                 (
                     OpcodeList::One | OpcodeList::Two,
                     FIX_BAD_PIXELS_CONSTANT | FIX_BAD_PIXELS_LIST,
                 ) => parse_bad_pixels(op.id, op.params).map(|fix| {
-                    out.mosaic.push(MosaicOp::BadPixels(which, fix));
+                    out.push_mosaic(MosaicOp::BadPixels(which, fix), &op, name);
                 }),
                 (OpcodeList::Three, WARP_RECTILINEAR | WARP_FISHEYE) if follows_warp_2 => {
                     log::info!("DNG {name}: {op} left for the WarpRectilinear2 before it");
@@ -1252,8 +1278,39 @@ mod tests {
         }
         assert_eq!(read.warps().count(), 1);
         assert_eq!(read.post.len(), MAX_POST_GAIN_MAPS + 1);
-        // The mosaic's list is not this cap's.
-        assert_eq!(read.gain_maps().count(), 1000);
+        // The mosaic's list has its own cap.
+        assert_eq!(read.gain_maps().count(), MAX_MOSAIC_MAPS);
+    }
+
+    /// The first two lists are read with at most [`MAX_MOSAIC_MAPS`] maps
+    /// and [`MAX_BAD_PIXEL_OPS`] bad-pixel opcodes, the first of each
+    /// kept in order: each is a pass over the frame.
+    #[test]
+    fn the_mosaic_opcodes_are_capped() {
+        let constant = |value: u32| [value.to_be_bytes(), [0; 4]].concat();
+        let map = gain_map_bytes(&even_map(8, 6, 1, 1, |_, _| 1.5));
+        let list = |from: u32| {
+            let ops: Vec<_> = (from..from + 500)
+                .flat_map(|i| {
+                    [
+                        (FIX_BAD_PIXELS_CONSTANT, 0, constant(i)),
+                        (GAIN_MAP, 0, map.clone()),
+                    ]
+                })
+                .collect();
+            list_bytes(&ops)
+        };
+        let read = corrections(Some(&list(0)), Some(&list(500)), None);
+        assert_eq!(read.gain_maps().count(), MAX_MOSAIC_MAPS);
+        let kept: Vec<u32> = read
+            .mosaic
+            .iter()
+            .filter_map(|op| match op {
+                MosaicOp::BadPixels(_, BadPixels::Constant { value, .. }) => Some(*value),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kept, (0..MAX_BAD_PIXEL_OPS as u32).collect::<Vec<_>>());
     }
 
     /// Damaged warps and bad-pixel lists are passed over, never a panic:

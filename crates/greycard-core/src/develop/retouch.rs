@@ -3,7 +3,9 @@
 //! the source's texture and gives it the destination's color and
 //! light, the classic frequency separation, with the destination's
 //! low frequencies taken from outside the region so the blemish being
-//! removed does not color its own replacement.
+//! removed does not color its own replacement, and carried across it
+//! along the surroundings' slope, so a sky keeps its gradient, as far
+//! as the picture at the region's own rim bears the slope out.
 
 use crate::image::WorkingImage;
 
@@ -44,6 +46,66 @@ impl Region {
             return 1.0;
         }
         ((x1 - x0).max(y1 - y0) as f32 / 2.0).max(1.0)
+    }
+
+    /// Half the region's width where it is widest, in pixels: a spot's
+    /// radius, a stroke's however long it is. The way from its deepest
+    /// pixel to the nearest one it leaves alone, by steps along rows,
+    /// columns, and diagonals. A region cut by the picture's edge is taken
+    /// to go on past it, so this may be more than [`Self::radius`].
+    fn half_width(&self) -> f32 {
+        // Every pixel of a small region, and some 700 across a large
+        // one: a stroke narrower than 20 of those has the sigma its
+        // length allows it ([`Self::sigma`]), whatever its width.
+        let step = (self.width.max(self.height) / 700).max(1);
+        let (w, h) = (self.width.div_ceil(step), self.height.div_ceil(step));
+        const FAR: f32 = 1e9;
+        // A border of FAR around it, so no neighbor needs a check.
+        let stride = w + 2;
+        let mut way = vec![FAR; stride * (h + 2)];
+        for y in 0..h {
+            for x in 0..w {
+                if self.cover[y * step * self.width + x * step] <= 0.0 {
+                    way[(y + 1) * stride + x + 1] = 0.0;
+                }
+            }
+        }
+        let aslant = std::f32::consts::SQRT_2;
+        let nearer = |way: &mut [f32], i: usize, from: [usize; 4]| {
+            let [beside, over, left, right] = from.map(|j| way[j]);
+            way[i] = way[i]
+                .min(beside.min(over) + 1.0)
+                .min(left.min(right) + aslant);
+        };
+        for y in 1..=h {
+            for i in y * stride + 1..=y * stride + w {
+                let up = i - stride;
+                nearer(&mut way, i, [i - 1, up, up - 1, up + 1]);
+            }
+        }
+        let mut most = 0.0f32;
+        for y in (1..=h).rev() {
+            for i in (y * stride + 1..=y * stride + w).rev() {
+                let down = i + stride;
+                nearer(&mut way, i, [i + 1, down, down + 1, down - 1]);
+                most = most.max(way[i]);
+            }
+        }
+        (most * step as f32).max(1.0)
+    }
+
+    /// The sigma a Heal of the region parts texture from light at: half
+    /// a spot's radius. A stroke's goes with its width, so its light
+    /// comes from beside it and not from along it: a little wider than
+    /// a spot's, since a stroke has less around each of its pixels to
+    /// outweigh what its soft edge lets in. Never under a 25th of half
+    /// the region's extent, which bounds the grids ([`grid_cell`]).
+    fn sigma(&self) -> f32 {
+        let radius = self.radius();
+        (self.half_width() * 0.7)
+            .max(radius / 25.0)
+            .min(radius / 2.0)
+            .max(1.5)
     }
 }
 
@@ -123,13 +185,14 @@ pub fn apply(
     method: Method,
     opacity: f32,
 ) {
+    use rayon::prelude::*;
     let (w, h) = (region.width, region.height);
     // The source window, clamped at the picture's edge.
     let mut src = vec![0.0f32; w * h * 3];
     for y in 0..h {
         for x in 0..w {
-            let sx = (region.x as i32 + x as i32 + offset.0).max(0) as usize;
-            let sy = (region.y as i32 + y as i32 + offset.1).max(0) as usize;
+            let sx = ((region.x + x) as i32).saturating_add(offset.0).max(0) as usize;
+            let sy = ((region.y + y) as i32).saturating_add(offset.1).max(0) as usize;
             src[(y * w + x) * 3..(y * w + x) * 3 + 3].copy_from_slice(&pixel(image, sx, sy));
         }
     }
@@ -146,18 +209,25 @@ pub fn apply(
                     ));
                 }
             }
-            let sigma = (region.radius() / 2.0).max(1.5);
+            let sigma = region.sigma();
+            let cell = grid_cell(sigma, w, h);
             let outside: Vec<f32> = region.cover.iter().map(|c| 1.0 - c).collect();
             // One after the other: each blur is bound by memory, not
             // threads, so running them together saves no time and holds
             // a third window of floats.
-            let src_low = blur(&src, w, h, sigma, None);
-            let dst_low = blur(&dst, w, h, sigma, Some(&outside));
-            src.iter()
+            let mut src_low = blur(&src, w, h, sigma, None);
+            let mut dst_low = blur(&dst, w, h, sigma, Some(&outside));
+            let mut light: Vec<f32> = dst_low
+                .par_iter()
                 .zip(&src_low)
-                .zip(&dst_low)
-                .map(|((s, sl), dl)| s - sl + dl)
-                .collect()
+                .map(|(d, s)| d - s)
+                .collect();
+            Tilt::of(&src, w, h, sigma, None, cell).add_to(&mut src_low, w);
+            Tilt::of(&dst, w, h, sigma, Some(&outside), cell).add_to(&mut dst_low, w);
+            Rim::of(&src, &dst, region, sigma, cell).hold(&mut light, &src_low, &dst_low, w);
+            drop((dst, src_low, dst_low));
+            light.par_iter_mut().zip(&src).for_each(|(l, s)| *l += s);
+            light
         }
     };
     apply_replacement(image, region, &replacement, opacity);
@@ -226,14 +296,510 @@ where
     }
 }
 
+/// The side of the cells a [`Tilt`] and a [`Rim`] are worked out on: a
+/// tenth of `sigma`, or for a stroke long for its width what keeps the
+/// window under 300 cells a side.
+fn grid_cell(sigma: f32, w: usize, h: usize) -> usize {
+    ((sigma / 10.0) as usize).max(w.max(h).div_ceil(300)).max(1)
+}
+
+/// The radius of the box that three times over is a Gaussian of `sigma`.
+fn box_radius(sigma: f32) -> usize {
+    (((4.0 * sigma * sigma + 1.0).sqrt() - 1.0) / 2.0)
+        .round()
+        .max(1.0) as usize
+}
+
+/// How much wider than the blur the slope is read: wide enough that
+/// noise at the rim and what the soft edge lets in do not tilt it,
+/// narrow enough that an edge past the far side of the region hardly
+/// does.
+const SLOPE_WIDER: f32 = 1.2;
+
+/// What a weighted blur is off by over a slope. Under the region's
+/// cover the blur is a mean of pixels to one side, so it is the
+/// picture's value at their center of weight and not at the pixel: too
+/// dark on a gradient's dark side, too light on its light side, a step
+/// at each rim. This is the slope about each pixel, the weighted least
+/// squares plane's, times the way from that center to the pixel.
+///
+/// It is worked out on a grid of `cell` pixels and read between: at a
+/// tenth of the blur's sigma, within a hundredth of the blur's miss of
+/// what every pixel's own would be ([`grid_cell`]).
+struct Tilt {
+    cell: usize,
+    across: Vec<usize>,
+    /// Each cell's three channels, row by row.
+    add: Vec<[f32; 3]>,
+    /// The least and the most of each channel where the weight is
+    /// whole: the slope never carries the blur past them.
+    range: Range,
+    down: Vec<usize>,
+}
+
+/// The sums a [`Tilt`] is made from: the weight, and by the weight x, y,
+/// xx, yy, xy, then each channel's value, value x, and value y.
+const SUMS: usize = 15;
+
+/// The least and the most of each channel.
+type Range = [(f32, f32); 3];
+
+/// Where a box over cells starts or ends: a cell, and the pixels into
+/// it.
+type Place = (usize, f64);
+
+impl Tilt {
+    fn of(
+        data: &[f32],
+        w: usize,
+        h: usize,
+        sigma: f32,
+        weight: Option<&[f32]>,
+        cell: usize,
+    ) -> Self {
+        use rayon::prelude::*;
+        let cell = cell.max(1);
+        // The cells' edges, in pixels, the last cell cut at the window's.
+        let (across, down) = (edges(w, cell), edges(h, cell));
+        let (cw, ch) = (across.len() - 1, down.len() - 1);
+        let mut range = [(f32::INFINITY, f32::NEG_INFINITY); 3];
+        if cw == 0 || ch == 0 {
+            return Self {
+                cell,
+                across,
+                add: Vec::new(),
+                range,
+                down,
+            };
+        }
+        // Values from the first pixel's, so an even field sums to nothing
+        // and is blurred as it always was, to the bit.
+        let from = [data[0], data[1], data[2]];
+        let at = |x: usize, half: usize| x as f64 - half as f64;
+        let rows: Vec<(Vec<[f64; SUMS]>, Range)> = (0..ch)
+            .into_par_iter()
+            .map(|cy| {
+                let mut sums = vec![[0.0f64; SUMS]; cw];
+                let mut range = [(f32::INFINITY, f32::NEG_INFINITY); 3];
+                for y in down[cy]..down[cy + 1] {
+                    let py = at(y, h / 2);
+                    for x in 0..w {
+                        let i = y * w + x;
+                        let wt = weight.map_or(1.0, |m| m[i]);
+                        if wt <= 0.0 {
+                            continue;
+                        }
+                        let px = at(x, w / 2);
+                        let v = &data[i * 3..i * 3 + 3];
+                        let s = &mut sums[x / cell];
+                        let m = f64::from(wt);
+                        for (o, k) in s.iter_mut().zip([1.0, px, py, px * px, py * py, px * py]) {
+                            *o += m * k;
+                        }
+                        for c in 0..3 {
+                            let d = m * f64::from(v[c] - from[c]);
+                            s[6 + c * 3] += d;
+                            s[7 + c * 3] += d * px;
+                            s[8 + c * 3] += d * py;
+                            if wt >= 1.0 {
+                                range[c] = (range[c].0.min(v[c]), range[c].1.max(v[c]));
+                            }
+                        }
+                    }
+                }
+                (sums, range)
+            })
+            .collect();
+        for (_, r) in &rows {
+            for c in 0..3 {
+                range[c] = (range[c].0.min(r[c].0), range[c].1.max(r[c].1));
+            }
+        }
+        // Each sum a plane of its own, a mean over the cell's pixels.
+        let area = |cx: usize, cy: usize| {
+            ((across[cx + 1] - across[cx]) * (down[cy + 1] - down[cy])) as f64
+        };
+        let plane = |k: usize, r: usize| -> Vec<f64> {
+            let mut p: Vec<f64> = rows
+                .iter()
+                .enumerate()
+                .flat_map(|(cy, (row, _))| {
+                    row.iter()
+                        .enumerate()
+                        .map(move |(cx, s)| (cx, cy, s[k]))
+                        .collect::<Vec<_>>()
+                })
+                .map(|(cx, cy, s)| s / area(cx, cy))
+                .collect();
+            for _ in 0..3 {
+                box_cells(&mut p, &across, &down, r);
+            }
+            p
+        };
+        let near: Vec<Vec<f64>> = (0..3)
+            .into_par_iter()
+            .map(|k| plane(k, box_radius(sigma)))
+            .collect();
+        let wide: Vec<Vec<f64>> = (0..SUMS)
+            .into_par_iter()
+            .map(|k| plane(k, box_radius(sigma * SLOPE_WIDER)))
+            .collect();
+        let middle =
+            |e: &[usize], i: usize, half: usize| (e[i] + e[i + 1] - 1) as f64 / 2.0 - half as f64;
+        let add = (0..cw * ch)
+            .into_par_iter()
+            .map(|i| {
+                let (n, m) = (near[0][i], wide[0][i]);
+                // As the blur has it: no weight in reach, nothing to say.
+                if n <= 1e-6 || m <= 1e-6 {
+                    return [0.0; 3];
+                }
+                let to = (
+                    middle(&across, i % cw, w / 2) - near[1][i] / n,
+                    middle(&down, i / cw, h / 2) - near[2][i] / n,
+                );
+                let of = |k: usize| wide[k][i] / m;
+                let (mx, my) = (of(1), of(2));
+                let (xx, yy, xy) = (of(3) - mx * mx, of(4) - my * my, of(5) - mx * my);
+                // A little held back, so weight all in a line (a region
+                // along the picture's edge) has a slope along it only.
+                let held = (xx + yy) * 5e-4 + 1e-9;
+                let (xx, yy) = (xx + held, yy + held);
+                let det = xx * yy - xy * xy;
+                std::array::from_fn(|c| {
+                    let v = of(6 + c * 3);
+                    let (vx, vy) = (of(7 + c * 3) - v * mx, of(8 + c * 3) - v * my);
+                    let slope = ((yy * vx - xy * vy) / det, (xx * vy - xy * vx) / det);
+                    (slope.0 * to.0 + slope.1 * to.1) as f32
+                })
+            })
+            .collect();
+        Self {
+            cell,
+            across,
+            add,
+            range,
+            down,
+        }
+    }
+
+    /// Add it to `low`, the blur it was made for, `w` pixels a row.
+    fn add_to(&self, low: &mut [f32], w: usize) {
+        use rayon::prelude::*;
+        if self.add.is_empty() {
+            return;
+        }
+        let cw = self.across.len() - 1;
+        let columns: Vec<_> = (0..w)
+            .map(|x| between(&self.across, self.cell, x))
+            .collect();
+        low.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+            let (y0, y1, ty) = between(&self.down, self.cell, y);
+            let (above, below) = (&self.add[y0 * cw..][..cw], &self.add[y1 * cw..][..cw]);
+            for (px, &(x0, x1, tx)) in row.as_chunks_mut::<3>().0.iter_mut().zip(&columns) {
+                for (c, v) in px.iter_mut().enumerate() {
+                    let a = above[x0][c] + (above[x1][c] - above[x0][c]) * tx;
+                    let b = below[x0][c] + (below[x1][c] - below[x0][c]) * tx;
+                    let (least, most) = self.range[c];
+                    *v = (*v + a + (b - a) * ty).max(least.min(*v)).min(most.max(*v));
+                }
+            }
+        });
+    }
+}
+
+/// The edges of cells of `cell` pixels over `n`, in pixels, the last
+/// cell cut at the window's.
+fn edges(n: usize, cell: usize) -> Vec<usize> {
+    (0..=n.div_ceil(cell)).map(|i| (i * cell).min(n)).collect()
+}
+
+/// The two cells whose middles pixel `p` lies between, and how far it is
+/// to the second; past the outer middles, the line through the nearest
+/// two carried on.
+fn between(edges: &[usize], cell: usize, p: usize) -> (usize, usize, f32) {
+    let last = edges.len() - 2;
+    if last == 0 {
+        return (0, 0, 0.0);
+    }
+    let middle = |i: usize| (edges[i] + edges[i + 1] - 1) as f32 / 2.0;
+    let own = p / cell;
+    let a = if (p as f32) < middle(own) {
+        own.saturating_sub(1)
+    } else {
+        own.min(last - 1)
+    };
+    let t = (p as f32 - middle(a)) / (middle(a + 1) - middle(a));
+    (a, a + 1, t)
+}
+
+/// What the picture right at the region's rim says its light is: the
+/// destination less the source there, carried under the cover as a
+/// membrane stretched over the rim, each cell the mean of the four
+/// around it. A ramp comes out as the ramp, as a [`Tilt`] has it, but a
+/// band a little way past the rim has no part in it. By itself it makes
+/// too much of whatever lies on the rim, a twig or a grain; what it is
+/// for is to say whether the slope is to be believed ([`Rim::hold`]).
+struct Rim {
+    cell: usize,
+    across: Vec<usize>,
+    down: Vec<usize>,
+    /// Each cell's place in `light`, or none where the region's window
+    /// has neither cover nor ring.
+    at: Vec<Option<usize>>,
+    light: Vec<[f32; 3]>,
+}
+
+impl Rim {
+    fn of(src: &[f32], dst: &[f32], region: &Region, sigma: f32, cell: usize) -> Self {
+        use rayon::prelude::*;
+        let (w, h) = (region.width, region.height);
+        let (across, down) = (edges(w, cell), edges(h, cell));
+        let (cw, ch) = (across.len() - 1, down.len() - 1);
+        // Each cell's weight, the difference by it, and whether it is in
+        // the region at all.
+        let cells: Vec<([f64; 4], bool)> = (0..ch)
+            .into_par_iter()
+            .flat_map_iter(|cy| {
+                let mut row = vec![([0.0f64; 4], false); cw];
+                for y in down[cy]..down[cy + 1] {
+                    for x in 0..w {
+                        let i = y * w + x;
+                        let cover = region.cover[i];
+                        if cover <= 0.0 && region.ring[i] <= 0.0 {
+                            continue;
+                        }
+                        let (sum, on) = &mut row[x / cell];
+                        *on = true;
+                        // Only the outer half of the soft edge: further
+                        // in, the blemish may show through it.
+                        let m = f64::from(1.0 - 2.0 * cover);
+                        if m > 0.0 {
+                            sum[0] += m;
+                            for c in 0..3 {
+                                sum[c + 1] += m * f64::from(dst[i * 3 + c] - src[i * 3 + c]);
+                            }
+                        }
+                    }
+                }
+                row
+            })
+            .collect();
+        let mut at = vec![None; cw * ch];
+        let mut on = Vec::new();
+        for (i, (_, is)) in cells.iter().enumerate() {
+            if *is {
+                at[i] = Some(on.len());
+                on.push(i);
+            }
+        }
+        let beside: Vec<[Option<usize>; 4]> = on
+            .iter()
+            .map(|&i| {
+                let (x, y) = (i % cw, i / cw);
+                [
+                    (x > 0).then(|| at[i - 1]).flatten(),
+                    (x + 1 < cw).then(|| at[i + 1]).flatten(),
+                    (y > 0).then(|| at[i - cw]).flatten(),
+                    (y + 1 < ch).then(|| at[i + cw]).flatten(),
+                ]
+            })
+            .collect();
+        // The rim is read over about a tenth of sigma: a cell where the
+        // cells are that, less of one where they are larger. At a whole
+        // cell the picture would hold as hard as a neighbor does.
+        let reach = f64::from(sigma) / 10.0;
+        let area = reach.min(cell as f64).powi(2);
+        let hold: Vec<f64> = on.iter().map(|&i| cells[i].0[0] / area).collect();
+        let channels: Vec<Vec<f64>> = (0..3)
+            .into_par_iter()
+            .map(|c| {
+                let pull: Vec<f64> = on
+                    .iter()
+                    .zip(&hold)
+                    .map(|(&i, k)| {
+                        let sum = &cells[i].0;
+                        if sum[0] > 0.0 {
+                            k * sum[c + 1] / sum[0]
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect();
+                membrane(&hold, &pull, &beside)
+            })
+            .collect();
+        let light = (0..on.len())
+            .map(|i| std::array::from_fn(|c| channels[c][i] as f32))
+            .collect();
+        Self {
+            cell,
+            across,
+            down,
+            at,
+            light,
+        }
+    }
+
+    /// Carry `light`, the destination's blur less the source's, toward
+    /// what the two are along their slopes, `src_low` and `dst_low`, as
+    /// far as the rim's own light goes that way: the middle one of the
+    /// three. It lies between the first two whatever the rim says, so the
+    /// worst it can be is one of them.
+    fn hold(&self, light: &mut [f32], src_low: &[f32], dst_low: &[f32], w: usize) {
+        use rayon::prelude::*;
+        if self.light.is_empty() {
+            return;
+        }
+        let cw = self.across.len() - 1;
+        let columns: Vec<_> = (0..w)
+            .map(|x| between(&self.across, self.cell, x))
+            .collect();
+        light
+            .par_chunks_mut(w * 3)
+            .zip(src_low.par_chunks(w * 3))
+            .zip(dst_low.par_chunks(w * 3))
+            .enumerate()
+            .for_each(|(y, ((row, src), dst))| {
+                let (y0, y1, ty) = between(&self.down, self.cell, y);
+                for (x, &(x0, x1, tx)) in columns.iter().enumerate() {
+                    // The cells about the pixel, those off the region
+                    // left out.
+                    let (mut rim, mut weight) = ([0.0f32; 3], 0.0f32);
+                    for (cx, cy, m) in [
+                        (x0, y0, (1.0 - tx) * (1.0 - ty)),
+                        (x1, y0, tx * (1.0 - ty)),
+                        (x0, y1, (1.0 - tx) * ty),
+                        (x1, y1, tx * ty),
+                    ] {
+                        if let Some(i) = self.at[cy * cw + cx] {
+                            weight += m;
+                            for (r, l) in rim.iter_mut().zip(&self.light[i]) {
+                                *r += m * l;
+                            }
+                        }
+                    }
+                    if weight <= 0.0 {
+                        continue;
+                    }
+                    for (c, rim) in rim.into_iter().enumerate() {
+                        let i = x * 3 + c;
+                        let (level, sloped) = (row[i], dst[i] - src[i]);
+                        let toward = level.min(sloped).max(rim / weight);
+                        row[i] = level.max(sloped).min(toward);
+                    }
+                }
+            });
+    }
+}
+
+/// The values over cells that lie as near `pull` over `hold`, by
+/// `hold`, as they lie to the cells `beside` them: conjugate gradients,
+/// each step divided by the cell's own share. Its count of steps goes
+/// with a region's width in cells, some 20 a side, and not its length.
+fn membrane(hold: &[f64], pull: &[f64], beside: &[[Option<usize>; 4]]) -> Vec<f64> {
+    let total: f64 = hold.iter().sum();
+    if total <= 0.0 {
+        return vec![0.0; hold.len()];
+    }
+    let own: Vec<f64> = hold
+        .iter()
+        .zip(beside)
+        .map(|(k, b)| k + b.iter().flatten().count() as f64 + 1e-9)
+        .collect();
+    let left = |v: &[f64], i: usize| {
+        own[i] * v[i] - beside[i].iter().flatten().map(|&j| v[j]).sum::<f64>()
+    };
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let mut v = vec![pull.iter().sum::<f64>() / total; hold.len()];
+    let mut off: Vec<f64> = (0..v.len()).map(|i| pull[i] - left(&v, i)).collect();
+    let mut step: Vec<f64> = off.iter().zip(&own).map(|(o, d)| o / d).collect();
+    let mut size = dot(&off, &step);
+    let enough = size * 1e-9;
+    let mut to = step.clone();
+    let mut along = vec![0.0; v.len()];
+    for _ in 0..500 {
+        // Not a number compares as not over, and stops it too.
+        if !(size > enough && size > 1e-20) {
+            break;
+        }
+        for (i, a) in along.iter_mut().enumerate() {
+            *a = left(&to, i);
+        }
+        let far = size / dot(&to, &along);
+        for i in 0..v.len() {
+            v[i] += far * to[i];
+            off[i] -= far * along[i];
+            step[i] = off[i] / own[i];
+        }
+        let next = dot(&off, &step);
+        for (t, s) in to.iter_mut().zip(&step) {
+            *t = s + *t * (next / size);
+        }
+        size = next;
+    }
+    v
+}
+
+/// One box blur of `p` in place, a value a cell, the cells' `across` and
+/// `down` edges in pixels: at each cell's middle the mean over 2`r` + 1
+/// pixels, cut at the window's edge as [`box_pass`] cuts it, a cell the
+/// box ends in counted by the share of it inside.
+fn box_cells(p: &mut [f64], across: &[usize], down: &[usize], r: usize) {
+    let cw = across.len() - 1;
+    let reach = |edges: &[usize]| -> Vec<(Place, Place, f64)> {
+        let n = edges[edges.len() - 1] as f64;
+        let cell = edges[1];
+        // A place in pixels as a cell and the pixels into it.
+        let split = |e: f64| {
+            let i = (e as usize / cell).min(edges.len() - 2);
+            (i, e - edges[i] as f64)
+        };
+        edges
+            .windows(2)
+            .map(|e| {
+                let middle = (e[0] + e[1]) as f64 / 2.0;
+                let half = r as f64 + 0.5;
+                let (a, b) = ((middle - half).max(0.0), (middle + half).min(n));
+                (split(a), split(b), b - a)
+            })
+            .collect()
+    };
+    let (xs, ys) = (reach(across), reach(down));
+    let mut sum = vec![0.0f64; cw + 1];
+    let mut line = vec![0.0f64; cw];
+    for row in p.chunks_exact_mut(cw) {
+        for x in 0..cw {
+            sum[x + 1] = sum[x] + row[x] * (across[x + 1] - across[x]) as f64;
+        }
+        for (o, &((a, ia), (b, ib), n)) in line.iter_mut().zip(&xs) {
+            *o = (sum[b] + row[b] * ib - sum[a] - row[a] * ia) / n;
+        }
+        row.copy_from_slice(&line);
+    }
+    let rows = p.to_vec();
+    let mut sums = vec![0.0f64; rows.len() + cw];
+    for y in 0..down.len() - 1 {
+        let tall = (down[y + 1] - down[y]) as f64;
+        let (made, next) = sums.split_at_mut((y + 1) * cw);
+        for x in 0..cw {
+            next[x] = made[y * cw + x] + rows[y * cw + x] * tall;
+        }
+    }
+    for (row, &((a, ia), (b, ib), n)) in p.chunks_exact_mut(cw).zip(&ys) {
+        for (x, o) in row.iter_mut().enumerate() {
+            let to = |y: usize, into: f64| sums[y * cw + x] + rows[y * cw + x] * into;
+            *o = (to(b, ib) - to(a, ia)) / n;
+        }
+    }
+}
+
 /// A Gaussian blur of three-channel `data`, as three box blurs. With
 /// `weight` the blur is normalized by the blurred weight, so pixels
 /// weighted nothing take their value from those around them.
 fn blur(data: &[f32], w: usize, h: usize, sigma: f32, weight: Option<&[f32]>) -> Vec<f32> {
     use rayon::prelude::*;
-    let r = (((4.0 * sigma * sigma + 1.0).sqrt() - 1.0) / 2.0)
-        .round()
-        .max(1.0) as usize;
+    let r = box_radius(sigma);
     let mut v: Vec<f32> = match weight {
         Some(wt) => data
             .par_iter()
@@ -396,6 +962,27 @@ mod tests {
         (image, region)
     }
 
+    /// A source past what an `i32` holds arrives as its end, and reads
+    /// the picture's edge on that side, as any source off it does.
+    #[test]
+    fn a_far_source_reads_the_edge_on_its_side() {
+        for method in [Method::Clone, Method::Heal] {
+            let of = |offset: (i32, i32)| {
+                let (mut image, region) = scene();
+                apply(&mut image, &region, offset, method, 1.0);
+                image.data
+            };
+            for (far, near) in [
+                ((i32::MAX, 0), (1000, 0)),
+                ((i32::MIN, 0), (-1000, 0)),
+                ((0, i32::MAX), (0, 1000)),
+                ((i32::MIN, i32::MAX), (-1000, 1000)),
+            ] {
+                assert_eq!(of(far), of(near), "{method:?} {far:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_clone_copies_the_source_under_the_cover() {
         let (mut image, region) = scene();
@@ -552,6 +1139,367 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A round spot of radius `r` in the middle of a picture `n` wide,
+    /// its edge feathered over the outer 0.3 as the editor's is.
+    fn spot(n: usize, r: f32, at: (usize, usize)) -> Region {
+        stroke(n, r, at, 0)
+    }
+
+    /// [`spot`] drawn `half` pixels to the left and to the right.
+    fn stroke(n: usize, r: f32, (cx, cy): (usize, usize), half: usize) -> Region {
+        let reach = (r * 1.7).ceil() as usize + 1;
+        let (x, y) = (cx.saturating_sub(reach + half), cy.saturating_sub(reach));
+        let (width, height) = (
+            (cx + half + reach + 1).min(n) - x,
+            (cy + reach + 1).min(n) - y,
+        );
+        let (mut cover, mut ring) = (Vec::new(), Vec::new());
+        for j in 0..height {
+            for i in 0..width {
+                let dx = (x + i) as f32 - cx as f32;
+                let dx = (dx.abs() - half as f32).max(0.0);
+                let dy = (y + j) as f32 - cy as f32;
+                let q = dx.hypot(dy) / r;
+                let t = ((q - 0.7) / 0.3).clamp(0.0, 1.0);
+                cover.push(1.0 - t * t * (3.0 - 2.0 * t));
+                ring.push(if q > 1.0 && q <= 1.7 { 1.0 } else { 0.0 });
+            }
+        }
+        Region {
+            x,
+            y,
+            width,
+            height,
+            cover,
+            ring,
+        }
+    }
+
+    /// `n`×`n` of `of`, a value by the place, with noise of `noise`
+    /// either way, the same each time.
+    fn painted(n: usize, noise: f32, of: impl Fn(f32, f32) -> f32) -> WorkingImage {
+        let mut data = Vec::with_capacity(n * n * 3);
+        for i in 0..n * n {
+            let v = of((i % n) as f32, (i / n) as f32);
+            for (c, k) in [1.0, 0.9, 0.8].into_iter().enumerate() {
+                let bits = ((i * 3 + c) as u32).wrapping_mul(2654435761);
+                let bits = (bits ^ (bits >> 15)).wrapping_mul(0x85eb_ca6b);
+                let bits = bits ^ (bits >> 13);
+                data.push(v * k + noise * ((bits >> 8) as f32 / (1 << 23) as f32 - 1.0));
+            }
+        }
+        WorkingImage {
+            width: n,
+            height: n,
+            data,
+        }
+    }
+
+    /// The most and the root mean square of what a Heal of a spot of
+    /// radius `r` is off from `of` by, over its cover: a blemish healed
+    /// from three radii above, each error a mean over a small square so
+    /// noise does not stand for a step.
+    fn heal_error(
+        r: f32,
+        at: (usize, usize),
+        noise: f32,
+        of: impl Fn(f32, f32) -> f32,
+    ) -> (f32, f32) {
+        let n = (r * 10.0) as usize;
+        let mut image = painted(n, noise, &of);
+        let region = spot(n, r, at);
+        for y in 0..n {
+            for x in 0..n {
+                if (x as f32 - at.0 as f32).hypot(y as f32 - at.1 as f32) < r * 0.6 {
+                    image.data[(y * n + x) * 3..(y * n + x) * 3 + 3].fill(0.02);
+                }
+            }
+        }
+        let offset = if at.1 as f32 > r * 5.0 - 1.0 {
+            -3.2
+        } else {
+            3.2
+        };
+        apply(
+            &mut image,
+            &region,
+            (0, (offset * r) as i32),
+            Method::Heal,
+            1.0,
+        );
+        let k = if noise > 0.0 {
+            (r / 8.0).ceil() as usize
+        } else {
+            0
+        };
+        let (mut most, mut sum, mut count) = (0.0f32, 0.0f32, 0);
+        for (i, _) in region.cover.iter().enumerate().filter(|(_, c)| **c > 0.02) {
+            let (x, y) = (region.x + i % region.width, region.y + i / region.width);
+            let (mut e, mut m) = (0.0, 0.0);
+            for v in y.saturating_sub(k)..=(y + k).min(n - 1) {
+                for u in x.saturating_sub(k)..=(x + k).min(n - 1) {
+                    e += image.data[(v * n + u) * 3] - of(u as f32, v as f32);
+                    m += 1.0;
+                }
+            }
+            most = most.max((e / m).abs());
+            sum += (e / m).powi(2);
+            count += 1;
+        }
+        (most, (sum / count as f32).sqrt())
+    }
+
+    /// Heals of three sizes over what a sky or a wall does: a ramp comes
+    /// out as the ramp, up to the picture's edge too, and a glow within a
+    /// sixth of its rise over the radius. The blur alone was off by two
+    /// fifths of the rise at each rim, one side dark and the other light.
+    #[test]
+    fn a_heal_follows_a_soft_gradient() {
+        for r in [5.0f32, 12.0, 40.0] {
+            let mid = (r * 5.0) as usize;
+            let c = mid as f32;
+            let ramp = |x: f32, y: f32| 0.4 + 0.05 * (x - c) / r + 0.03 * (y - c) / r;
+            let glow = |x: f32, y: f32| {
+                0.5 - 0.02 * (((x - c) / r - 1.5).powi(2) + ((y - c) / r - 0.5).powi(2))
+            };
+            let (most, _) = heal_error(r, (mid, mid), 0.0, ramp);
+            assert!(most < 0.0012, "radius {r}, a ramp: off by {most}");
+            let (most, _) = heal_error(r, (mid, mid), 0.01, ramp);
+            assert!(most < 0.006, "radius {r}, a ramp with noise: off by {most}");
+            let (most, rms) = heal_error(r, (mid, mid), 0.0, glow);
+            assert!(
+                most < 0.014 && rms < 0.009,
+                "radius {r}, a glow: off by {most}, {rms}"
+            );
+            // Half off the picture's left side.
+            let (most, _) = heal_error(r, (2, mid), 0.0, ramp);
+            assert!(most < 0.003, "radius {r}, at the edge: off by {most}");
+        }
+    }
+
+    /// The most any channel of a Heal from `offset` is off by, over its
+    /// cover, where nothing was wrong with `image`, as a share of what
+    /// is there.
+    fn most_off(image: &WorkingImage, region: &Region, offset: (i32, i32)) -> f32 {
+        let mut healed = image.clone();
+        apply(&mut healed, region, offset, Method::Heal, 1.0);
+        healed
+            .data
+            .iter()
+            .zip(&image.data)
+            .map(|(h, i)| (h / i - 1.0).abs())
+            .fold(0.0, f32::max)
+    }
+
+    /// Shade with a sunlit, warmer band past the spot's rim, the source
+    /// beside the spot with the band past its own: the slope between the
+    /// two is no slope of the shade's, and alone it left the spot's side
+    /// by the band dark and blue.
+    #[test]
+    fn a_heal_near_a_bright_band_is_not_tilted_by_it() {
+        for r in [12.0f32, 40.0] {
+            let mid = (r * 5.0) as usize;
+            let mut image = painted(mid * 2, 0.0, |_, _| 0.2);
+            let band = (mid as f32 - 1.4 * r) as usize;
+            for y in 0..band {
+                for x in 0..mid * 2 {
+                    let i = (y * mid * 2 + x) * 3;
+                    image.data[i..i + 3].copy_from_slice(&[1.6, 1.0, 0.4]);
+                }
+            }
+            let region = spot(mid * 2, r, (mid, mid));
+            let from = ((2.4 * r) as i32, 0);
+            let off = most_off(&image, &region, from);
+            assert!(off < 0.03, "radius {r}: off by {off}");
+        }
+    }
+
+    /// A long stroke in a sky just above a roof, healed from the sky:
+    /// its light comes from across its width, not from along its length,
+    /// where a wider blur took in the roof.
+    #[test]
+    fn a_long_stroke_beside_an_edge_takes_little_of_it() {
+        for r in [6.0f32, 20.0] {
+            let n = (r * 22.0) as usize;
+            let mid = n / 2;
+            let sky = |_: f32, y: f32| {
+                let y = (y - mid as f32) / r;
+                if y > 1.4 { 0.05 } else { 0.5 + 0.02 * y }
+            };
+            let image = painted(n, 0.0, sky);
+            for half in [2.0, 8.0] {
+                let region = stroke(n, r, (mid, mid), (half * r) as usize);
+                let off = most_off(&image, &region, (0, (-3.2 * r) as i32));
+                assert!(
+                    off < 0.17,
+                    "radius {r}, {half} radii each way: off by {off}"
+                );
+            }
+        }
+    }
+
+    /// A region's half width is a spot's radius and a stroke's, however
+    /// long and however it lies, cut by the picture's edge or not; and a
+    /// spot's sigma is half its radius, as it was.
+    #[test]
+    fn a_strokes_width_is_not_its_length() {
+        let (n, r) = (400, 20.0f32);
+        let near = |region: &Region| {
+            let half = region.half_width();
+            assert!((half - r).abs() < 1.6, "{half}");
+        };
+        for at in [(200, 200), (0, 200)] {
+            let region = spot(n, r, at);
+            near(&region);
+            assert_eq!(region.sigma(), region.radius() / 2.0);
+        }
+        let long = stroke(n, r, (200, 200), 120);
+        near(&long);
+        assert!((long.sigma() - 14.0).abs() < 1.2, "{}", long.sigma());
+        // The same on its side.
+        let mut tall = long.clone();
+        (tall.width, tall.height) = (long.height, long.width);
+        for y in 0..tall.height {
+            for x in 0..tall.width {
+                tall.cover[y * tall.width + x] = long.cover[x * long.width + y];
+            }
+        }
+        near(&tall);
+        // Nothing covered, and all of it.
+        for cover in [0.0, 1.0] {
+            let mut region = spot(n, r, (200, 200));
+            region.cover.fill(cover);
+            assert!(region.half_width().is_finite());
+        }
+    }
+
+    /// Windows of a few pixels, with no ring, all covered or none, come
+    /// out finite.
+    #[test]
+    fn a_heal_of_next_to_nothing_is_finite() {
+        for (w, h) in [(1usize, 1usize), (2, 1), (3, 3), (1, 9)] {
+            for cover in [0.0f32, 0.5, 1.0] {
+                let data = (0..w * h * 3).map(|i| i as f32 * 0.01).collect();
+                let mut image = WorkingImage {
+                    width: w,
+                    height: h,
+                    data,
+                };
+                let region = Region {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                    cover: vec![cover; w * h],
+                    ring: vec![0.0; w * h],
+                };
+                apply(&mut image, &region, (0, 0), Method::Heal, 1.0);
+                assert!(image.data.iter().all(|v| v.is_finite()), "{w}x{h}, {cover}");
+            }
+        }
+    }
+
+    /// A Heal beside a dark edge takes less of it than the blur alone
+    /// did, and never goes past what is around it.
+    #[test]
+    fn a_heal_beside_an_edge_stays_within_its_surroundings() {
+        for r in [5.0f32, 40.0] {
+            let mid = (r * 5.0) as usize;
+            let roof = |x: f32, _: f32| {
+                if x > mid as f32 + 1.3 * r { 0.002 } else { 0.5 }
+            };
+            let (_, rms) = heal_error(r, (mid, mid), 0.0, roof);
+            assert!(rms < 0.012, "radius {r}: off by {rms}");
+            let n = mid * 2;
+            for at in [0.0, 0.5, 1.0, 1.3] {
+                let image = painted(
+                    n,
+                    0.0,
+                    |x, _| if x > mid as f32 + at * r { 0.002 } else { 0.5 },
+                );
+                let region = spot(n, r, (mid, mid));
+                let mut dst = Vec::new();
+                for y in 0..region.height {
+                    for x in 0..region.width {
+                        dst.extend(pixel(&image, region.x + x, region.y + y));
+                    }
+                }
+                let outside: Vec<f32> = region.cover.iter().map(|c| 1.0 - c).collect();
+                let low = low(
+                    &dst,
+                    region.width,
+                    region.height,
+                    (r / 2.0).max(1.5),
+                    Some(&outside),
+                );
+                for v in low.as_chunks::<3>().0 {
+                    assert!((0.0019..0.5001).contains(&v[0]), "edge at {at}: {}", v[0]);
+                }
+            }
+        }
+    }
+
+    /// Over an even field the low frequencies are the blur's to the bit,
+    /// so a Heal there is what it was.
+    #[test]
+    fn an_even_field_is_blurred_as_it_was() {
+        let image = painted(100, 0.0, |_, _| 0.37);
+        for r in [5.0f32, 25.0] {
+            let region = spot(100, r, (50, 50));
+            let (w, h) = (region.width, region.height);
+            let outside: Vec<f32> = region.cover.iter().map(|c| 1.0 - c).collect();
+            let data = &image.data[..w * h * 3];
+            for weight in [None, Some(&outside[..])] {
+                let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+                assert_eq!(
+                    bits(low(data, w, h, r / 2.0, weight)),
+                    bits(blur(data, w, h, r / 2.0, weight))
+                );
+            }
+        }
+    }
+
+    /// The tilt worked out on its grid is the one worked out at every
+    /// pixel, within what no picture shows.
+    #[test]
+    fn the_tilt_on_a_grid_is_the_one_at_every_pixel() {
+        let n = 301;
+        let image = painted(n, 0.01, |x, y| 0.2 + 0.001 * x + 0.1 * (y * 0.02).sin());
+        let region = spot(n, 80.0, (150, 150));
+        let (w, h) = (region.width, region.height);
+        let mut dst = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                dst.extend(pixel(&image, region.x + x, region.y + y));
+            }
+        }
+        let outside: Vec<f32> = region.cover.iter().map(|c| 1.0 - c).collect();
+        let of = |cell| {
+            let mut v = blur(&dst, w, h, 40.0, Some(&outside));
+            Tilt::of(&dst, w, h, 40.0, Some(&outside), cell).add_to(&mut v, w);
+            v
+        };
+        let every = of(1);
+        for cell in [2, 4] {
+            let of_cell = of(cell);
+            // Under the cover, where the picture takes it.
+            let diff = |i: usize| (of_cell[i * 3] - every[i * 3]).abs();
+            let under = (0..w * h)
+                .filter(|i| region.cover[*i] > 0.0)
+                .map(diff)
+                .fold(0.0f32, f32::max);
+            assert!(under < 6e-4, "cells of {cell}: off by {under}");
+        }
+    }
+
+    /// A window's low frequencies along its slope, before the rim has its
+    /// say.
+    fn low(data: &[f32], w: usize, h: usize, sigma: f32, weight: Option<&[f32]>) -> Vec<f32> {
+        let mut low = blur(data, w, h, sigma, weight);
+        Tilt::of(data, w, h, sigma, weight, grid_cell(sigma, w, h)).add_to(&mut low, w);
+        low
     }
 
     #[test]

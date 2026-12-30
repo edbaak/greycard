@@ -48,7 +48,7 @@ use std::time::Duration;
 use greycard_core::develop::sharpen::{self as reference, SharpenOptions, SharpenStats, Threshold};
 use greycard_core::image::WorkingImage;
 
-use crate::pace::{cap_for, cap_of, rate_of};
+use crate::pace::{Budget, cap_for, cap_of, is_short, rate_after, rate_of};
 use crate::plumbing::{
     PICTURE, PICTURE_OUT, SAMPLED, STORAGE_BUFFER, Uniforms, groups, layout, picture_texture,
     picture_view, pipeline, storage_texture, uniform,
@@ -143,9 +143,10 @@ fn atlas_shape(
 /// keeps a slider drag live on a slow GPU.
 pub const SUBMIT_BUDGET: Duration = Duration::from_millis(250);
 
-/// How long one submission of a sharpen nobody waits on (the settle
-/// after a first round that sharpened only what the window showed) is
-/// let run: half a frame at 60 Hz. The window's frames share the queue
+/// How long one submission of a sharpen the window draws beside (the
+/// settle after a first round that sharpened only what the window
+/// showed, and a develop made while its slider is held) is let run:
+/// half a frame at 60 Hz. The window's frames share the queue
 /// and wait behind whatever submission runs when they are sent; a pan
 /// drawn while the settle runs stays smooth with this, and stuttered
 /// at four frames a second under [`SUBMIT_BUDGET`] on a GPU whose
@@ -420,7 +421,7 @@ pub(crate) struct Pipelines {
     keep: AtomicBool,
     /// How many working sets have been made: for the tests.
     made: Arc<AtomicU32>,
-    pace: Pace,
+    pace: Arc<Pace>,
 }
 
 impl Pipelines {
@@ -587,7 +588,7 @@ impl Pipelines {
             work: Arc::new(Mutex::new(None)),
             keep: AtomicBool::new(keep),
             made: Arc::default(),
-            pace: Pace::default(),
+            pace: Arc::default(),
         }
     }
 
@@ -596,6 +597,7 @@ impl Pipelines {
         SharpenWatch {
             work: self.work.clone(),
             made: self.made.clone(),
+            pace: self.pace.clone(),
         }
     }
 
@@ -648,9 +650,23 @@ impl Pipelines {
 pub struct SharpenWatch {
     work: Arc<Mutex<Option<Work>>>,
     made: Arc<AtomicU32>,
+    pace: Arc<Pace>,
 }
 
 impl SharpenWatch {
+    /// The submissions the last sharpen's iterations took
+    /// ([`Context::sharpen_submissions`]).
+    pub fn submissions(&self) -> u32 {
+        self.pace.submits.load(Ordering::Relaxed)
+    }
+
+    /// Have the next sharpen paced as on a device that takes `rate`
+    /// seconds a pixel-iteration, until a run measures its own.
+    pub fn pace_by(&self, rate: f64) {
+        *self.pace.rate.lock().unwrap_or_else(|e| e.into_inner()) = Some(rate);
+        *self.pace.last.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     /// The bytes the working set holds now.
     pub fn bytes(&self) -> u64 {
         let guard = self.work.lock().unwrap_or_else(|e| e.into_inner());
@@ -814,6 +830,9 @@ fn band_rows(
     } else {
         h
     };
+    if fit >= h {
+        return None;
+    }
     let fewest = h.div_ceil(MOST_PLANE_BANDS);
     let rows = (fit / 16 * 16).max(fewest.div_ceil(16) * 16).max(16);
     (rows < h).then_some(rows)
@@ -922,7 +941,7 @@ impl Context {
                 clip_level,
                 Output::Half(out),
                 Also::SHARPEN,
-                (SUBMIT_BUDGET, &|| false),
+                (Budget::DEFAULT, &|| false),
             )
         })
     }
@@ -930,8 +949,7 @@ impl Context {
     /// The viewport's sharpen: [`Context::sharpen`], or with `delta`
     /// [`Context::sharpen_with_delta`], the picture sharpened only with
     /// `apply`; its iterations in submissions of `budget` at most
-    /// ([`SUBMIT_BUDGET`], or [`BACKGROUND_BUDGET`] for a sharpen
-    /// nobody waits on), asking `give_way` after each whether to stop
+    /// ([`Budget`]), asking `give_way` after each whether to stop
     /// there, which it does with [`Error::GaveWay`] and `out` part
     /// written.
     // The picture, its guide, the reference's three, the output, the
@@ -946,7 +964,7 @@ impl Context {
         clip_level: f32,
         out: &wgpu::Texture,
         (delta, apply): (bool, bool),
-        pace: (Duration, &dyn Fn() -> bool),
+        (budget, give_way): (impl Into<Budget>, &dyn Fn() -> bool),
     ) -> Result<(SharpenStats, Option<Vec<f32>>)> {
         if out.width() != image.width || out.height() != image.height {
             return Err(Error::Unsupported(format!(
@@ -972,7 +990,7 @@ impl Context {
                     apply,
                     delta: plane.as_ref(),
                 },
-                pace,
+                (budget.into(), give_way),
             )
         })?;
         let delta = match &plane {
@@ -1022,7 +1040,7 @@ impl Context {
                     apply,
                     delta: Some(&delta),
                 },
-                (SUBMIT_BUDGET, &|| false),
+                (Budget::DEFAULT, &|| false),
             )
         })?;
         Ok((
@@ -1204,7 +1222,7 @@ impl Context {
                     clip_level,
                     Output::Nothing,
                     also,
-                    (SUBMIT_BUDGET, &|| false),
+                    (Budget::DEFAULT, &|| false),
                 )
             })?;
             (None, stats)
@@ -1273,7 +1291,7 @@ impl Context {
                     mask: &mask,
                 },
                 also,
-                (SUBMIT_BUDGET, &|| false),
+                (Budget::DEFAULT, &|| false),
             )?;
             Ok((rgb, mask, stats))
         })
@@ -1372,8 +1390,8 @@ impl Context {
             for row0 in (0..h).step_by(band as usize) {
                 let mut e = self.encoder("sharpen band");
                 record(&mut e, pass, row0, band.min(h - row0));
-                self.queue.submit(Some(e.finish()));
-                self.wait()?;
+                let sent = self.queue.submit(Some(e.finish()));
+                self.wait_for(sent)?;
                 if give_way() {
                     return Err(Error::GaveWay);
                 }
@@ -1394,7 +1412,7 @@ impl Context {
         clip_level: f32,
         out: Output<'_>,
         also: Also<'_>,
-        (budget, give_way): (Duration, &dyn Fn() -> bool),
+        (budget, give_way): (Budget, &dyn Fn() -> bool),
     ) -> Result<SharpenStats> {
         let p = &self.sharpen;
         let (w, h) = (image.width, image.height);
@@ -1467,15 +1485,21 @@ impl Context {
         let mut rate = *p.pace.rate.lock().unwrap_or_else(|e| e.into_inner());
         let mut last = *p.pace.last.lock().unwrap_or_else(|e| e.into_inner());
         let px = f64::from(full) * f64::from(full);
+        let tiles = f64::from(cols.end - cols.start) * f64::from(rows.end - rows.start);
+        let budget = budget.submission(rate.map(|r| r * tiles * options.iterations as f64 * px));
         // The atlas's batches; under the background budget no more
         // tiles than one iteration of fits it at the rate last measured,
         // since an iteration of a batch is never split, yet never so few
         // that the run makes more than `MOST_BACKGROUND_SUBMITS`. A tile
         // is worked alike in any batch.
-        let background = budget < SUBMIT_BUDGET;
+        let background = is_short(budget);
+        // A run under a short budget goes by the rate it starts with: its
+        // submissions wait behind the window's frames, which their times
+        // hold ([`rate_after`]), and a batch whose blocks had all stopped
+        // reads fast. With none it goes by the fastest it has timed.
+        let holds_rate = background && rate.is_some();
         let (batch_cols, batch_rows) = match (batching, rate) {
             (Batching::Paced, Some(r)) if background => {
-                let tiles = f64::from(cols.end - cols.start) * f64::from(rows.end - rows.start);
                 let fewest = (tiles * options.iterations as f64 / MOST_BACKGROUND_SUBMITS).ceil();
                 batch_shape(
                     (work.cap_cols, work.cap_rows),
@@ -1831,6 +1855,8 @@ impl Context {
         let mut longest = std::time::Duration::ZERO;
         let iterations = options.iterations as u32;
         let mut queued = 0f64;
+        // The run's submissions together: their time and their work.
+        let (mut spent, mut worked) = (std::time::Duration::ZERO, 0f64);
         let last_batch = batches.len().saturating_sub(1);
         for (i, &(c0, b0, cols, rows)) in batches.iter().enumerate() {
             let tiles = cols * rows;
@@ -1918,16 +1944,23 @@ impl Context {
                 if flush && !end {
                     let started = std::time::Instant::now();
                     let full_encoder = std::mem::replace(&mut encoder, self.encoder("sharpen"));
-                    self.queue.submit(Some(full_encoder.finish()));
-                    self.wait()?;
+                    let sent = self.queue.submit(Some(full_encoder.finish()));
+                    self.wait_for(sent)?;
+                    let took = started.elapsed();
                     if give_way() {
                         return Err(Error::GaveWay);
                     }
-                    let took = started.elapsed();
                     longest = longest.max(took);
+                    spent += took;
+                    worked += queued;
                     submits += 1;
-                    rate = Some(rate_of(took, queued));
-                    last = Some(queued);
+                    if !holds_rate {
+                        rate = Some(rate_after(background, rate, rate_of(took, queued)));
+                    }
+                    last = Some(
+                        last.filter(|_| background)
+                            .map_or(queued, |l| l.max(queued)),
+                    );
                     queued = 0.0;
                 }
                 if done == iterations {
@@ -1974,13 +2007,25 @@ impl Context {
                 rate = Some(rate_of(took, queued));
                 last = Some(queued);
             }
-            // A background run's timing holds the window's frames it
-            // waited behind, and its submissions say nothing of how far
-            // the default's may grow: the next run is paced from the last
-            // run under the default, as if the background's never ran.
+            let mut kept = p.pace.rate.lock().unwrap_or_else(|e| e.into_inner());
             if !background {
-                *p.pace.rate.lock().unwrap_or_else(|e| e.into_inner()) = rate;
+                *kept = rate;
                 *p.pace.last.lock().unwrap_or_else(|e| e.into_inner()) = last;
+            } else if let Some(known) = *kept {
+                // A background run's submissions say nothing of how far
+                // the default's may grow, and slow the next run by
+                // nothing. Where the whole of it was quicker than its
+                // rate said, the rate was read behind other work (an
+                // open's, the window's), and it is mended. In bands the
+                // last iterations went with the first of them, not
+                // timed.
+                if band.is_none() {
+                    spent += took;
+                    worked += queued;
+                }
+                if worked > 0.0 {
+                    *kept = Some(known.min(rate_of(spent, worked)));
+                }
             }
         }
         if submits > 1 {
@@ -2462,6 +2507,11 @@ mod tests {
         assert_eq!(band_rows(false, Some(slow), SUBMIT_BUDGET, size), None);
         assert_eq!(band_rows(true, None, BACKGROUND_BUDGET, size), None);
         assert_eq!(band_rows(true, Some(1e-15), BACKGROUND_BUDGET, size), None);
+        // Nor one of a height no multiple of the workgroup's.
+        assert_eq!(
+            band_rows(true, Some(1e-15), BACKGROUND_BUDGET, (8192, 5464)),
+            None
+        );
         let rows = band_rows(true, Some(slow), BACKGROUND_BUDGET, size).expect("bands");
         assert_eq!(rows % 16, 0);
         assert!(size.1.div_ceil(rows) <= MOST_PLANE_BANDS, "{rows}");

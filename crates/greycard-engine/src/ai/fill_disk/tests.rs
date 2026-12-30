@@ -137,6 +137,23 @@ fn a_fill_of_one_stroke_keeps_its_slot_and_print() {
         [old_slot(root, arw, &patch, &region, size, window)]
     );
     assert_eq!(earlier_sony_decodes(), [None]);
+    // A picture file's, likewise.
+    let tif = Path::new("/f/scan.tif");
+    let slot = fill_slot_under(
+        root,
+        tif,
+        &patch,
+        &region,
+        size,
+        window,
+        Some("picture-decode-1"),
+    );
+    assert_eq!(fill_slot(root, tif, &patch, &region, size, window), slot);
+    assert_eq!(
+        earlier_fill_slots(root, tif, &patch, &region, size, window),
+        [old_slot(root, tif, &patch, &region, size, window)]
+    );
+    assert_eq!(earlier_picture_decodes(), [None]);
     // A RAF's slot is the one it had.
     let raf = Path::new("/f/DSCF0001.RAF");
     assert_eq!(
@@ -363,7 +380,7 @@ fn a_fill_comes_back_from_disk() {
         &varied,
         window,
         (image.width, image.height),
-        "refused".into(),
+        NoFill::Failed("refused".into()),
     );
     ai.forget(Some(file));
     assert!(ai.failed_before(&varied, &region, &image).is_none());

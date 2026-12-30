@@ -166,7 +166,7 @@ fn the_golden_file_s_source_keys_are_their_patches_as_written() {
 
 /// Writes the golden file again. Only before schema 10's cut.
 #[test]
-#[ignore]
+#[ignore = "writes the golden file fixture"]
 fn write_the_golden_file() {
     if !crate::testing::may_write_golden() {
         return;

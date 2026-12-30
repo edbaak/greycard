@@ -339,6 +339,13 @@ pub(crate) const TABLE: &[Group] = &[
             ),
             act("zoom-1to1", &["Space"], marked::tr!("Fit or 1:1")),
             act("zoom-3to1", &["Z"], marked::tr!("Fit or 3:1")),
+            // Shift isolates the active frame in Compare (`follow_view`),
+            // including the zoom keys.
+            shown(
+                &["Shift+Space", "Shift+Z"],
+                "Shift+Space, Shift+Z",
+                marked::tr!("In Compare, fit or zoom the open frame alone"),
+            ),
             act(
                 "mat",
                 &["F"],
@@ -395,11 +402,14 @@ pub(crate) const TABLE: &[Group] = &[
                 marked::tr!("1 to 5, 0"),
                 marked::tr!("Set a rating, or clear it"),
             ),
+            act("pick", &["P"], marked::tr!("Pick")),
+            act("reject", &["X"], marked::tr!("Reject")),
+            act("unflag", &["U"], marked::tr!("Unflag")),
             // With Shift too: a hand that holds it for the stars of
-            // another application still flags.
-            shown(
-                &["P", "X", "U", "Shift+P", "Shift+X", "Shift+U"],
-                "P, X, U",
+            // another application still flags. These follow the three
+            // above (`SHIFT_FORMS`).
+            line(
+                &["Shift+P", "Shift+X", "Shift+U"],
                 marked::tr!("Pick, reject, unflag"),
             ),
             shown(
@@ -600,6 +610,12 @@ pub(crate) const TABLE: &[Group] = &[
                     "Nudge the focused slider, or its typed value with ↑ ↓; Shift on an arrow for more, Ctrl on the slider for less, and Shift on a drag for finer"
                 ),
             ),
+            shown(
+                &[],
+                "Alt+drag",
+                // Keys sheet: Alt held on a tone slider, Dehaze, or the histogram
+                marked::tr!("On a tone slider, Dehaze, or the histogram, show what clips"),
+            ),
             shown(&[], ", .", marked::tr!("The previous or the next slider")),
             shown(
                 &[],
@@ -748,10 +764,14 @@ static ACTIONS: LazyLock<Vec<Action>> = LazyLock::new(|| {
 const LOUPE_ONLY: &[&str] = &["previous-frame", "next-frame"];
 
 /// The fixed chords that follow an action as its Shift form: the
-/// step's Shift adds to the selection, on whatever key steps.
+/// step's Shift adds to the selection, on whatever key steps, and a
+/// flag's still flags.
 const SHIFT_FORMS: &[(&str, &str)] = &[
     ("Shift+Left", "previous-frame"),
     ("Shift+Right", "next-frame"),
+    ("Shift+P", "pick"),
+    ("Shift+X", "reject"),
+    ("Shift+U", "unflag"),
 ];
 
 /// The chord with Shift on it, `None` for none bound, a chord that
@@ -785,8 +805,8 @@ const LOUPE: View = View {
 
 /// A line's own keys in the window's words: two chords either of
 /// which does it joined by "or", the chords as they are; a click's
-/// chord, the wheel's, or the side buttons' with the word after it;
-/// the rest translated as one.
+/// chord, a drag's, the wheel's, or the side buttons' with the word
+/// after it; the rest translated as one.
 fn shown_words(s: &str) -> String {
     if let Some((a, b)) = s.split_once(" or ") {
         // Keys sheet: two keys that do the same
@@ -795,6 +815,8 @@ fn shown_words(s: &str) -> String {
     match s.rsplit_once('+') {
         // The pointer's word, after its chord: "Ctrl+click".
         Some((mods, "click")) => format!("{mods}+{}", tr!("click")),
+        // A drag's word, after its chord: "Alt+drag".
+        Some((mods, "drag")) => format!("{mods}+{}", tr!("drag")),
         // The mouse wheel's word, after its chord: "Alt+wheel".
         Some((mods, "wheel")) => format!("{mods}+{}", tr!("wheel")),
         // A mouse's back and forward buttons, after a chord.
@@ -965,19 +987,21 @@ impl Keymap {
             return n.to_string();
         }
         let map = self.in_view(view.loupe);
-        // The Shift form on `name`, and whether its step was moved.
+        // The Shift form on `name`, a moved action's before another's.
         let form = SHIFT_FORMS
             .iter()
-            .find(|(_, id)| shift_form(map.chord_of_id(id)).as_deref() == Some(name))
-            .map(|(form, id)| (form.to_string(), map.moved.contains_key(id)));
+            .filter(|(_, id)| shift_form(map.chord_of_id(id)).as_deref() == Some(name))
+            .min_by_key(|(_, id)| !map.moved.contains_key(id));
         // Outside the Loupe the step is the selection's, on its
         // defaults: its Shift form comes before an action there.
         if !view.loupe
-            && let Some((form, _)) = form
+            && let Some((form, id)) = form
+            && LOUPE_ONLY.contains(id)
         {
-            return form;
+            return form.to_string();
         }
-        // A chord the user put an action on, or a moved step's Shift
+        let form = form.map(|(form, id)| (form.to_string(), map.moved.contains_key(id)));
+        // A chord the user put an action on, or a moved one's Shift
         // form, before one an action holds by default; the table's
         // order between two of a kind.
         let holder = |moved: bool| {
@@ -1035,7 +1059,7 @@ impl Keymap {
                 }
             }
             for b in TABLE.iter().flat_map(|g| g.lines) {
-                // The Shift forms' line is the step's, below.
+                // The Shift forms' lines are their actions', below.
                 let forms = b
                     .chords
                     .iter()
@@ -1058,7 +1082,7 @@ impl Keymap {
                     others.push(b.does);
                 }
             }
-            // A step's Shift form on the chord.
+            // An action's Shift form on the chord.
             for (form, id) in SHIFT_FORMS {
                 if *id != a.id && shift_form(self.chord_of_id(id)).as_deref() == Some(chord) {
                     others.extend(
@@ -1078,7 +1102,7 @@ impl Keymap {
             let mut others = Vec::new();
             for c in self.chords(a) {
                 on(a, c, &mut others);
-                // A step's own Shift form takes its chord too.
+                // An action's own Shift form takes its chord too.
                 if SHIFT_FORMS.iter().any(|(_, id)| *id == a.id)
                     && let Some(f) = shift_form(c)
                 {
@@ -1104,6 +1128,18 @@ thread_local! {
     /// is looked up. The defaults at each window's install, then
     /// settings.json's as the start reads them.
     static KEYMAP: RefCell<Keymap> = RefCell::new(Keymap::default());
+}
+
+/// One action moved to `chord`, for another module's tests.
+#[cfg(test)]
+pub(crate) fn set_for_tests(id: &str, chord: &str) {
+    assert!(KEYMAP.with(|m| m.borrow_mut().set(id, chord)));
+}
+
+/// The defaults back, after [`set_for_tests`].
+#[cfg(test)]
+pub(crate) fn reset_for_tests() {
+    KEYMAP.with(|m| m.borrow_mut().reset());
 }
 
 fn with_map<R>(f: impl FnOnce(&Keymap) -> R) -> R {
@@ -1571,8 +1607,9 @@ pub(crate) fn load(app: &App, saved: &BTreeMap<String, String>) {
 /// Only modifier chords (`Ctrl`/`Cmd`, `Alt`, `Meta`) plus bare `Tab` and
 /// function keys (`F1`–`F24`) are returned. Other bare single keys stay in
 /// the window key handler. Returns empty when `live` is false (e.g., while a
-/// text field or shortcut recorder has focus), when the action is unbound, or
-/// when another action has been rebound onto the same chord.
+/// text field or shortcut recorder has focus), when the action is unbound,
+/// when another action has been rebound onto the same chord, or when Windows'
+/// menu would refuse it on the active keyboard layout ([`layout`]).
 pub(crate) fn menu_keys(default: &str, live: bool) -> slint::Keys {
     menu_keys_on(default, live, cfg!(target_os = "macos"))
 }
@@ -1584,6 +1621,17 @@ pub(crate) fn menu_keys(default: &str, live: bool) -> slint::Keys {
 /// each repeat would run the item again. The window's key handler
 /// does it there, once.
 fn menu_keys_on(default: &str, live: bool, mac: bool) -> slint::Keys {
+    menu_keys_but(default, live, mac, layout::refuses)
+}
+
+/// [`menu_keys_on`], with `refuses` saying which shortcuts the menu does
+/// not take.
+fn menu_keys_but(
+    default: &str,
+    live: bool,
+    mac: bool,
+    refuses: impl Fn(&slint::Keys) -> bool,
+) -> slint::Keys {
     if !live {
         return slint::Keys::default();
     }
@@ -1600,6 +1648,7 @@ fn menu_keys_on(default: &str, live: bool, mac: bool) -> slint::Keys {
     });
     now.filter(|c| !(mac && (NOT_MAC.contains(&c.as_str()) || is_menu_bare_key(c))))
         .and_then(|c| menu_chord_keys(&c))
+        .filter(|k| !refuses(k))
         .unwrap_or_default()
 }
 
@@ -1675,6 +1724,13 @@ fn changed(app: &App, state: &Rc<Shared>) {
     show_bindings(app);
     crate::sidebars::show(app);
     app.set_keys_rev(app.get_keys_rev() + 1);
+}
+
+/// The menu's shortcuts asked for again if the keyboard layout changed.
+pub(crate) fn follow_layout(app: &App) {
+    if layout::changed() {
+        app.set_keys_rev(app.get_keys_rev() + 1);
+    }
 }
 
 /// Current chord bound to the action with id `action_id`, or empty if unbound or unknown.
@@ -1825,6 +1881,7 @@ pub(crate) fn install(app: &App) {
     }
 }
 
+mod layout;
 pub(crate) mod menu_repeat;
 
 #[cfg(test)]

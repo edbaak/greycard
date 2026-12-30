@@ -1,0 +1,5 @@
+<?xml version="1.0"?>
+<!-- a -->
+<x:a xmlns:x="u:x" xmlns="u:d" x:b="1" c='&lt;2>'>
+ <d xmlns:y="u:y" y:e="3"><![CDATA[<f>]]></d>text<g/>
+</x:a>

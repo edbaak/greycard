@@ -16,7 +16,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -104,6 +104,81 @@ pub fn names_in(dir: &Path) -> std::io::Result<Vec<OsString>> {
         .map(|e| e.file_name())
         .collect();
     with_kept(|k| k.names.insert(dir.to_path_buf(), names.clone()));
+    Ok(names)
+}
+
+/// One listing of a folder, its names by stem, for a pass over the
+/// folder's files that asks who shares each one's stem: a listing a file
+/// is the folder's length for each, which over tens of thousands of
+/// files is minutes. In place on a thread for the length of
+/// [`Names::among`] and no longer.
+///
+/// The folder as it was listed: a file come or gone since is not seen.
+/// For reads whose answer a later pass puts right, and never for one that
+/// decides a write.
+#[derive(Debug)]
+pub struct Names {
+    dir: PathBuf,
+    by_stem: HashMap<String, Vec<OsString>>,
+}
+
+thread_local! {
+    static AMONG: RefCell<Option<Arc<Names>>> = const { RefCell::new(None) };
+}
+
+impl Names {
+    /// `names`, what `dir` was listed as holding.
+    pub fn of(dir: &Path, names: impl IntoIterator<Item = OsString>) -> Self {
+        let mut by_stem: HashMap<String, Vec<OsString>> = HashMap::new();
+        for name in names {
+            if let Some(stem) = folded_stem(&name) {
+                by_stem.entry(stem).or_default().push(name);
+            }
+        }
+        Names {
+            dir: dir.to_path_buf(),
+            by_stem,
+        }
+    }
+
+    /// `f` with [`same_stem_in`] answered from `names` for their folder;
+    /// from the disk where there are none.
+    pub fn among<T>(names: Option<&Arc<Names>>, f: impl FnOnce() -> T) -> T {
+        struct Back(Option<Arc<Names>>);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                let was = self.0.take();
+                AMONG.with(|a| *a.borrow_mut() = was);
+            }
+        }
+        let _back = Back(AMONG.with(|a| a.replace(names.cloned())));
+        f()
+    }
+}
+
+/// A name's stem, without case, as the pairs compare stems.
+fn folded_stem(name: &OsStr) -> Option<String> {
+    let stem = Path::new(name).file_stem()?;
+    Some(stem.to_string_lossy().to_lowercase())
+}
+
+/// The names in `dir` of the stem `name` has, compared without case, its
+/// own among them when it is there: from the listing in place
+/// ([`Names::among`]), else from [`names_in`].
+pub fn same_stem_in(dir: &Path, name: &OsStr) -> std::io::Result<Vec<OsString>> {
+    let Some(stem) = folded_stem(name) else {
+        return Ok(Vec::new());
+    };
+    let listed = AMONG.with(|a| {
+        let names = a.borrow();
+        let names = names.as_ref().filter(|n| n.dir == dir)?;
+        Some(names.by_stem.get(&stem).cloned().unwrap_or_default())
+    });
+    if let Some(listed) = listed {
+        return Ok(listed);
+    }
+    let mut names = names_in(dir)?;
+    names.retain(|n| folded_stem(n).as_ref() == Some(&stem));
     Ok(names)
 }
 
@@ -230,6 +305,53 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("greycard-kept-{what}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The names of a stem come out of a listing in place as the disk
+    /// gives them, without reading it; another folder's, and any once it
+    /// is out of place again, come from the disk.
+    #[test]
+    fn a_stems_names_come_from_the_listing_in_place() {
+        let dir = crate::testing::Scratch::new("kept-stems");
+        let other = crate::testing::Scratch::new("kept-stems-other");
+        for name in [
+            "A.NEF",
+            "a.jpg",
+            "a.b.xmp",
+            "ab.NEF",
+            "a",
+            ".a",
+            "\u{c9}.NEF",
+            "\u{e9}.xmp",
+        ] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+            std::fs::write(other.join(name), b"x").unwrap();
+        }
+        let of = |dir: &Path, name: &str| {
+            let mut names = same_stem_in(dir, OsStr::new(name)).unwrap();
+            names.sort();
+            names
+        };
+        let asked = ["A.NEF", "a.b.xmp", ".a", "\u{c9}.NEF", "none.NEF"];
+        let disk: Vec<_> = asked.iter().map(|n| of(&dir, n)).collect();
+        assert!(disk[0].contains(&"a".into()) && disk[4].is_empty());
+        let names = Arc::new(Names::of(&dir, names_in(&dir).unwrap()));
+        watch_reads_under(&dir, std::time::Duration::ZERO);
+        watch_reads_under(&other, std::time::Duration::ZERO);
+        Names::among(Some(&names), || {
+            let listed: Vec<_> = asked.iter().map(|n| of(&dir, n)).collect();
+            assert_eq!(listed, disk);
+            assert_eq!(reads_of(&dir), 0);
+            // None in place within: the disk is asked.
+            Names::among(None, || of(&dir, "A.NEF"));
+            assert_eq!(reads_of(&dir), 1);
+            assert_eq!(of(&other, "A.NEF"), disk[0]);
+            assert_eq!(reads_of(&other), 1);
+        });
+        of(&dir, "A.NEF");
+        assert_eq!(reads_of(&dir), 2);
+        unwatch_reads_under(&dir);
+        unwatch_reads_under(&other);
     }
 
     fn read(p: &Path) -> std::io::Result<Vec<u8>> {

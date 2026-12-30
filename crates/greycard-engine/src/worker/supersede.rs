@@ -9,7 +9,8 @@
 //! point ([`crate::walk::would_resume`]). A base a slider's develop
 //! needs anyway is made through and kept; the stages after it, whose
 //! picture the newer develop makes again, are not. An open of another
-//! file needs nothing of this one's, and is given way to at once.
+//! file needs nothing of this one's, and is given way to at once; so is
+//! the editor stopping, which would otherwise wait out a denoise.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -50,12 +51,16 @@ pub(super) struct Superseded<'a> {
     at: Cell<usize>,
     /// Set once the walk is to stop, and so for the rest of it.
     stop: Stop,
+    /// The develop is of a slider still held.
+    under_slider: bool,
 }
 
 /// What the slot holds, as a first round weighs it.
 enum Newer {
     /// Nothing the walk gives way to.
     Nothing,
+    /// The editor is stopping: nobody is left to take the picture.
+    Leaving,
     /// An open of another file: nothing of this walk serves it.
     Elsewhere,
     /// A develop of this frame of this generation, with its edit and
@@ -83,6 +88,15 @@ impl<'a> Superseded<'a> {
             walk: RefCell::new((Vec::new(), Vec::new())),
             at: Cell::new(0),
             stop: Stop::new(),
+            under_slider: false,
+        }
+    }
+
+    /// The develop is of a slider still held, or not.
+    pub(super) fn under_slider(self, under_slider: bool) -> Self {
+        Self {
+            under_slider,
+            ..self
         }
     }
 
@@ -102,6 +116,9 @@ impl<'a> Superseded<'a> {
         }
         #[cfg(not(test))]
         let _ = stage;
+        if q.stopping {
+            return Newer::Leaving;
+        }
         match &q.develop {
             Some(Job::Open { path, .. }) if self.path != Some(path.as_path()) => Newer::Elsewhere,
             Some(Job::Develop {
@@ -166,7 +183,7 @@ impl<'a> Superseded<'a> {
         let known = self.newer.borrow().as_ref().map(|(g, _)| *g);
         let stops = match self.newer(name, known) {
             Newer::Nothing => false,
-            Newer::Elsewhere => true,
+            Newer::Leaving | Newer::Elsewhere => true,
             Newer::Develop(generation, made) => {
                 let mut newer = self.newer.borrow_mut();
                 if let Some((edit, turn)) = made {
@@ -178,7 +195,8 @@ impl<'a> Superseded<'a> {
         };
         if stops {
             tracing::debug!(
-                "a newer request has no use for this develop: it gives way at the {name}"
+                "nothing wants this develop now (a newer request, or the editor stopping): \
+                 it gives way at the {name}"
             );
             #[cfg(test)]
             self.lock
@@ -232,5 +250,19 @@ impl Hold for Superseded<'_> {
             .position(|s| matches!(s, Step::Op(op) if op == stage))
             .map_or(from, |k| from + k);
         self.asked(at)
+    }
+
+    /// The slider's handle, drawn as it moves, waits behind each
+    /// submission of a develop made under it, so an op of that develop's
+    /// that takes over two frames goes in submissions as short as the
+    /// settle's: at the default's the handle moved four times a second on
+    /// a slow card (issue 972). Any other first round is what the window
+    /// is waiting for.
+    fn budget(&self) -> greycard_gpu::Budget {
+        if self.under_slider {
+            greycard_gpu::Budget::HELD
+        } else {
+            greycard_gpu::Budget::DEFAULT
+        }
     }
 }

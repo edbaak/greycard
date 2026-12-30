@@ -1,8 +1,8 @@
 //! The jobs list: the work that runs while the window goes on, one row
 //! each, behind the top bar's jobs button. Its producers: the export's
 //! sets, a card's import, a Lightroom catalog's write, the merges,
-//! camera match, the archives' copies, the model downloads, and the
-//! index's passes. Each keeps its own Stop where it has one; the row's
+//! camera match, the archives' copies, the model downloads, the
+//! index's passes, and the masks made for frames not open. Each keeps its own Stop where it has one; the row's
 //! reaches it.
 //!
 //! The list is the UI thread's. A producer starts a job, says how far
@@ -60,6 +60,9 @@ pub(crate) enum Kind {
     Film,
     /// Local previews made ahead (`panel::local_previews`).
     Previews,
+    /// The learned masks of frames not open, made for their pictures
+    /// ([`masks_waiting`]).
+    Masks,
 }
 
 /// What a job is of: an export's set, which its row's Stop reaches
@@ -80,11 +83,18 @@ pub(crate) struct Job {
     pub(crate) of: Of,
     /// Something of it did not go: it ends failed.
     pub(crate) failed_any: bool,
+    /// Each frame that did not go and why, a line each, listed under
+    /// its line once it has ended. Empty for work that keeps none.
+    failures: slint::SharedString,
     /// Its Stop reaches the work: false for work that runs to its end.
     pub(crate) stops: bool,
     /// What the producer finds it again by (a root's path), when a kind
     /// runs more than one at a time.
     pub(crate) key: String,
+    /// Begun, and held back by something that is not on the list (the
+    /// masks of other frames while one is open in the editor): its row
+    /// waits as one queued behind another does.
+    pub(crate) held: bool,
     /// When it ended: a job done or stopped leaves the list [`LINGER`]
     /// after, by itself.
     pub(crate) ended: Option<std::time::Instant>,
@@ -129,6 +139,7 @@ impl Job {
             Of::Work(Kind::Models) => tr!("Downloading model"),
             Of::Work(Kind::Film) => tr!("Downloading film data"),
             Of::Work(Kind::Previews) => tr!("Making local previews"),
+            Of::Work(Kind::Masks) => tr!("Finding masks"),
         }
     }
 
@@ -146,6 +157,7 @@ impl Job {
             can_stop: self.phase == Phase::Running && self.stops,
             waiting,
             can_dismiss: self.phase == Phase::Failed,
+            failures: self.failures.clone(),
         }
     }
 }
@@ -196,9 +208,11 @@ impl Jobs {
             phase: Phase::Running,
             of,
             failed_any: false,
+            failures: Default::default(),
             stops: true,
             ended: None,
             key: String::new(),
+            held: false,
             beside: false,
         });
         self.next
@@ -276,6 +290,23 @@ impl Jobs {
         }
     }
 
+    /// The frames of job `id` that failed, by name, and why: kept on
+    /// its row until it is dismissed, the first [`MOST_FAILURES`] of
+    /// them, with a last line of "…" when there are more.
+    pub(crate) fn keep_failures(&mut self, id: i32, failed: &[(String, String)]) {
+        if let Some(j) = self.get_mut(id) {
+            let mut lines: Vec<String> = failed
+                .iter()
+                .take(MOST_FAILURES)
+                .map(|(name, why)| failure_line(name, why))
+                .collect();
+            if failed.len() > MOST_FAILURES {
+                lines.push("…".into());
+            }
+            j.failures = lines.join("\n").into();
+        }
+    }
+
     pub(crate) fn get(&self, id: i32) -> Option<&Job> {
         self.list.iter().find(|j| j.id == id)
     }
@@ -303,6 +334,13 @@ impl Jobs {
         }
     }
 
+    /// Whether job `id` is held back by something not on the list.
+    pub(crate) fn hold(&mut self, id: i32, held: bool) {
+        if let Some(j) = self.get_mut(id) {
+            j.held = held;
+        }
+    }
+
     /// Job `id` told to stop.
     pub(crate) fn stopping(&mut self, id: i32) {
         if let Some(j) = self.get_mut(id).filter(|j| j.phase == Phase::Running) {
@@ -311,13 +349,14 @@ impl Jobs {
     }
 
     /// Job `id` at its end, `line` saying how it went: stopped, failed
-    /// when anything did not go, done otherwise.
+    /// when anything did not go, done otherwise. One stopped with frames
+    /// that had failed before ends failed, so that they stay to be read.
     pub(crate) fn finish(&mut self, id: i32, stopped: bool, line: String) {
         if let Some(j) = self.get_mut(id) {
             let failed = j.failed_any;
-            j.phase = if stopped {
+            j.phase = if stopped && j.failures.is_empty() {
                 Phase::Stopped
-            } else if failed {
+            } else if failed || !j.failures.is_empty() {
                 Phase::Failed
             } else {
                 Phase::Done
@@ -381,18 +420,23 @@ impl Jobs {
 
     /// Average progress across active jobs with a known total, for the
     /// button's ring; none when no running job reports a total.
+    /// A root's walk takes hours and an export minutes, so walks count only
+    /// where nothing else has a total.
     pub(crate) fn share_done(&self) -> Option<f32> {
+        let known = |j: &&Job| !j.phase.finished() && j.total > 0;
+        let others = self.list.iter().filter(known).any(|j| !j.queued_pass());
         let mut sum = 0.0f32;
         let mut count = 0usize;
         for j in self
             .list
             .iter()
-            .filter(|j| !j.phase.finished() && j.total > 0)
+            .filter(known)
+            .filter(|j| !others || !j.queued_pass())
         {
             sum += j.done as f32 / j.total as f32;
             count += 1;
         }
-        (count > 0).then(|| sum / count as f32)
+        (count > 0).then_some(sum / count as f32)
     }
 
     /// The list shown: its rows, the words beside the ring, the count
@@ -413,12 +457,15 @@ impl Jobs {
         // is doing, then how many more run and how many are pending.
         let mut lead: Option<String> = None;
         let (mut running, mut pending, mut failed) = (0usize, 0usize, 0usize);
+        // A row's bar slides: work under way with no total.
+        let mut slides = false;
         let rows: Vec<JobRow> = self
             .list
             .iter()
             .map(|j| {
                 let line = j.in_turn();
-                let waiting = line.is_some_and(|l| ahead.contains(&l));
+                let waiting =
+                    line.is_some_and(|l| ahead.contains(&l)) || (j.held && !j.phase.finished());
                 let row = j.row(waiting);
                 if let Some(l) = line.filter(|l| !ahead.contains(l)) {
                     ahead.push(l);
@@ -429,6 +476,7 @@ impl Jobs {
                     _ if waiting => pending += 1,
                     _ => {
                         running += 1;
+                        slides |= row.progress < 0.0 && j.phase == Phase::Running;
                         lead.get_or_insert_with(|| j.verb());
                     }
                 }
@@ -442,7 +490,10 @@ impl Jobs {
         keep_rows(app, rows);
         app.set_jobs_running(self.running() as i32);
         app.set_jobs_failed(self.any_failed());
-        app.set_jobs_share(self.share_done().unwrap_or(-1.0));
+        let share = self.share_done();
+        app.set_jobs_share(share.unwrap_or(-1.0));
+        // The ring turns when no work can say how far it is.
+        app.set_jobs_turning(slides || (self.running() > 0 && share.is_none()));
     }
 }
 
@@ -504,6 +555,25 @@ fn jobs_label(
     }
 }
 
+/// The most failed frames an export's row lists. Its words are one text
+/// laid out whole, and a folder unplugged fails every frame of it: the
+/// row's line counts them all, and the log names them all.
+pub(crate) const MOST_FAILURES: usize = 500;
+
+/// The most characters of a frame's reason its row shows.
+const MOST_REASON: usize = 300;
+
+/// A failed frame's line on its export's row: one line, as a break in
+/// it would read as another frame.
+fn failure_line(name: &str, why: &str) -> String {
+    let mut line = format!("{name}: ");
+    line.extend(why.chars().take(MOST_REASON));
+    if why.chars().nth(MOST_REASON).is_some() {
+        line.push('…');
+    }
+    line.replace(char::is_control, " ")
+}
+
 /// How long a job done or stopped stays on the list before it goes by
 /// itself.
 pub(crate) const LINGER: std::time::Duration = std::time::Duration::from_secs(3);
@@ -529,13 +599,31 @@ fn let_go_after(weak: slint::Weak<App>, wait: std::time::Duration) {
 }
 
 /// An export set's job name: its frames, and where they go, as the
-/// set says it ("to Exports", "beside their files").
+/// set says it (`queue::place`: "to Exports", "beside their files"),
+/// here a whole sentence each, for the catalog.
 pub(crate) fn export_name(set: &queue::Set) -> String {
     let n = set.total;
-    tr!(
-        "Export {n} frame {place}" | "Export {n} frames {place}" % n,
-        place = set.place()
-    )
+    let folder = set.folder.as_ref().map(|folder| match &set.sub {
+        Some(sub) => folder.join(sub),
+        None => folder.clone(),
+    });
+    match (&folder, &set.sub) {
+        // Jobs list: an export into one folder
+        (Some(folder), _) => tr!(
+            "Export {n} frame to {folder}" | "Export {n} frames to {folder}" % n,
+            folder = folder.display()
+        ),
+        // Jobs list: an export into a subfolder of each file's own folder
+        (None, Some(sub)) => tr!(
+            "Export {n} frame into {folder} beside their files"
+                | "Export {n} frames into {folder} beside their files" % n,
+            folder = sub.display()
+        ),
+        // Jobs list: an export into each file's own folder
+        (None, None) => {
+            tr!("Export {n} frame beside their files" | "Export {n} frames beside their files" % n)
+        }
+    }
 }
 
 /// A root's pass begun (a root added): its row, shown.
@@ -558,6 +646,22 @@ pub(crate) fn index_root_queued(st: &mut crate::State, root: &std::path::Path) -
         tr!("Index {name}", name = name),
         0,
     )
+}
+
+/// A root's walk is `done` files into the `total` the index held under
+/// it: its row's bar, if it has a row (a timer's walk has none).
+pub(crate) fn index_root_progress(
+    st: &mut crate::State,
+    app: &App,
+    root: &std::path::Path,
+    done: usize,
+    total: usize,
+) {
+    let jobs = &mut st.work.jobs;
+    if let Some(id) = jobs.running_key(Kind::Index, &root.display().to_string()) {
+        jobs.progress_of(id, done, total, String::new());
+        jobs.show(app);
+    }
 }
 
 /// A root's pass set aside reads again: its row, dropped when it was set
@@ -691,6 +795,55 @@ pub(crate) fn index_folder_done(st: &mut crate::State, app: &App, error: Option<
         return;
     };
     index_ended(st, app, id, error);
+}
+
+/// The masks of frames not open, which the worker makes behind
+/// everything else so their pictures show their edits (a paste or a
+/// sync onto many frames): `frames` still wait on theirs, `held` back
+/// while a frame is open in the editor. Their row is begun at the
+/// first word of them, its total grows by the frames queued since, and
+/// it ends when none is left.
+pub(crate) fn masks_waiting(st: &mut crate::State, app: &App, frames: usize, held: bool) {
+    let jobs = &mut st.work.jobs;
+    let running = jobs.running_of(Kind::Masks);
+    if frames == 0 {
+        if let Some(id) = running {
+            jobs.hold(id, false);
+            jobs.finish(id, false, String::new());
+            jobs.show(app);
+        }
+        return;
+    }
+    let id = running.unwrap_or_else(|| {
+        // Jobs list: the masks of frames other than the open one, made for their thumbnails
+        jobs.start_work(
+            tr!("Find masks on other frames"),
+            frames,
+            Kind::Masks,
+            false,
+        )
+    });
+    let (done, total) = jobs.get(id).map_or((0, frames), |j| (j.done, j.total));
+    // A frame queued since is one more of them; one made, one more done.
+    let total = total.max(done + frames);
+    let done = total - frames;
+    let line = if held {
+        tr!(
+            // Jobs list: the masks of other frames, by frames, held back by the frame being edited
+            "{done} of {n} frame · waiting while a frame is open"
+                | "{done} of {n} frames · waiting while a frame is open" % total,
+            done = done
+        )
+    } else {
+        // Jobs list: the masks of other frames, by frames
+        tr!(
+            "{done} of {n} frame" | "{done} of {n} frames" % total,
+            done = done
+        )
+    };
+    jobs.hold(id, held);
+    jobs.progress_of(id, done, total, line);
+    jobs.show(app);
 }
 
 #[cfg(test)]

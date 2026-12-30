@@ -134,7 +134,7 @@ pub fn words(xml: &str) -> BTreeMap<String, String> {
     if xml.len() > MOST {
         return words;
     }
-    let Ok(doc) = roxmltree::Document::parse(xml) else {
+    let Ok(doc) = crate::xml::parse(xml) else {
         return words;
     };
     for desc in tops(&doc) {
@@ -170,7 +170,7 @@ pub fn says_merged_panorama(packet: &[u8]) -> bool {
     if xml.len() > MOST {
         return false;
     }
-    let Ok(doc) = roxmltree::Document::parse(xml) else {
+    let Ok(doc) = crate::xml::parse(xml) else {
         return false;
     };
     let yes = |v: &str| v.trim().eq_ignore_ascii_case("true");

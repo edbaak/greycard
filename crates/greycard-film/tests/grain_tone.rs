@@ -28,10 +28,6 @@
 //!   nothing about the tone. Checked against the sheets on the two
 //!   VISION3 stocks, and at two settings of its uniformity.
 //!
-//! What the pack lacks is left out or stood in for, and said so: the
-//! cine print films' projector lamp (they are left out), and the
-//! tungsten films' taking light (a 3200 K black body).
-//!
 //! # The data it reads
 //!
 //! Film profiles, none of them in this repository (they are CC BY-SA,
@@ -75,8 +71,9 @@ use greycard_film::color::RgbSpace;
 use greycard_film::exposure::{self, GREYCARD_GREY_DISPLAY, GreyMatch};
 use greycard_film::frame::SpatialParams;
 use greycard_film::grain::GrainParams;
+use greycard_film::pack::Support;
 use greycard_film::spatial::{Plane, Rect};
-use greycard_film::{DATA_ENV, Film, Illuminant, Model, Pack, Params, Path, Profile};
+use greycard_film::{DATA_ENV, Film, Model, Pack, Params, Path, Profile};
 use rayon::prelude::*;
 
 const EXTRA_ENV: &str = "GREYCARD_FILM_EXTRA";
@@ -382,21 +379,6 @@ fn pack() -> Pack {
                 Err(e) => eprintln!("{}: not read: {e}", f.display()),
             }
         }
-    }
-    // The tungsten-balanced films name colour-science's "Incandescent"
-    // light, which this crate has no table for: a 3200 K black body,
-    // the light they are balanced for, stands in. The light only
-    // places the film's exposure; the grain is read against the
-    // output's tone.
-    let lights: Vec<String> = pack
-        .profiles
-        .values()
-        .filter(|p| p.reference_illuminant == Illuminant::Incandescent)
-        .map(|p| p.id.clone())
-        .collect();
-    for id in lights {
-        println!("{id}: its taking light is a 3200 K black body here");
-        pack.profiles.get_mut(&id).unwrap().reference_illuminant = Illuminant::BlackBody(3200.0);
     }
     pack
 }
@@ -716,8 +698,6 @@ fn film_grain_follows_the_tone() {
         .filter(|p| p.is_slide())
         .map(|p| p.id.as_str())
         .collect();
-    // The cine print films are viewed under a projector lamp this
-    // crate has no table for, so they are left out.
     let prints = |bw: bool| -> Vec<&str> {
         pack.profiles
             .values()
@@ -792,6 +772,10 @@ fn film_grain_follows_the_tone() {
     );
     // Each group: its name, and its curves' figures.
     let mut groups: Vec<(String, Vec<(String, Figures)>)> = Vec::new();
+    // The Tonal band was measured on color papers (§1006). Cine
+    // prints reach deeper blacks and can keep more grain at 0.1.
+    // Report their curves separately, as we do for scanned slides.
+    let mut cine = Vec::new();
     let mut sheets = Vec::new();
     for sheet in SHEETS.iter().filter(|s| !s.density.is_empty()) {
         for print in &color_prints {
@@ -799,7 +783,12 @@ fn film_grain_follows_the_tone() {
                 continue;
             };
             let f = figures(&sheet_curve(&pack, sheet, &params, print));
-            sheets.push((format!("{} on {print}, sheet", sheet.stock), f));
+            let row = (format!("{} on {print}, sheet", sheet.stock), f);
+            if p(print).support == Support::Film {
+                cine.push(row);
+            } else {
+                sheets.push(row);
+            }
         }
     }
     groups.push(("color negatives, the sheets' grain".into(), sheets));
@@ -819,12 +808,15 @@ fn film_grain_follows_the_tone() {
             let name = format!("{film} on {print}");
             if mono {
                 bw[k].1.push((name, f));
+            } else if p(print).support == Support::Film {
+                cine.push((name, f));
             } else {
                 color.push((name, f));
             }
         }
     }
     groups.push(("color negatives, the model's grain".into(), color));
+    groups.push(("cine prints, sheet and model grain".into(), cine));
     for (paper, fs) in bw {
         groups.push((
             format!("black and white negatives on {paper}, the model's grain"),

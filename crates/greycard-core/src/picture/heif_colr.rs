@@ -53,7 +53,7 @@ pub(super) fn boxes(mut buf: &[u8]) -> impl Iterator<Item = Item<'_>> {
 /// draw such a file and call it done. A cut between two boxes, or
 /// inside a box's first bytes, is not told here; the image data is the
 /// last box and by far the largest, so a cut file ends inside it.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", test, feature = "testing"))]
 pub(super) fn cut_short(file: &[u8]) -> bool {
     boxes(file).any(|b| !b.whole)
 }

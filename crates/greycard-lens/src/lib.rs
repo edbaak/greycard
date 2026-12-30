@@ -39,7 +39,10 @@ pub use store::{Progress, Store};
 /// 3: a body is found under any of its maker's names (lensfun's Pentax
 /// bodies filed under Ricoh), and a Pentax DNG's lens is read from its
 /// maker note, 2026-11-22.
-pub const MATCHING: u32 = 3;
+///
+/// 4: a Sony ARW's lens is matched by the decoder's name, then by its
+/// EXIF name, 2026-12-27.
+pub const MATCHING: u32 = 4;
 
 use db::{DistortionModel, Lens as DbLens};
 use greycard_core::develop::lens::{
@@ -114,10 +117,21 @@ impl Database {
     /// decides a compact's fixed lens (see [`Database::fixed_lens`]).
     pub fn lookup_shot(&self, make: &str, model: &str, shot: &Shot, raw: bool) -> Lookup<'_> {
         let camera = self.camera(make, model);
+        let find =
+            |name: &str| self.lens(camera, shot.lens_make.as_deref(), name, shot.focal_length);
+        // The decoder's name first, then the file's own: the decoder's
+        // is looked up by the lens's id and says which version it is,
+        // where a camera's short name can resemble another version's
+        // entry. The database may know the lens by either spelling.
         let named = shot
-            .lens_model
+            .decoder_lens_model
             .as_deref()
-            .and_then(|name| self.lens(camera, shot.lens_make.as_deref(), name, shot.focal_length));
+            .and_then(|name| {
+                let found = find(name)?;
+                log::debug!("lens matched by the decoder's name, {name}");
+                Some(found)
+            })
+            .or_else(|| shot.lens_model.as_deref().and_then(find));
         // A file that names no lens, or names one the database does
         // not know, may be a compact's, whose lens is its body's: a
         // CHDK DNG names the lens by its focal range, which is in no
@@ -942,6 +956,68 @@ mod tests {
         // An interchangeable body naming an unknown lens still gets none.
         let l = db.lookup_shot("Canon", "EOS R6", &shot, true);
         assert!(l.lens.is_none() && !l.from_body);
+    }
+
+    /// The decoder's name for a lens is tried first, the file's own
+    /// when that finds nothing. The entries are named as lensfun names
+    /// them; the A063's name in the file is our guess, after the B061's.
+    #[test]
+    fn the_decoders_lens_name_is_tried_before_the_files_own() {
+        let lens = |model: &str, mount: &str, crop: &str, focals: [u32; 2]| {
+            let [wide, tele] = focals;
+            format!(
+                "<lens><maker>Tamron</maker><model>{model}</model><mount>{mount}</mount>\
+                 <cropfactor>{crop}</cropfactor><calibration>\
+                 <distortion model=\"poly3\" focal=\"{wide}\" k1=\"0.01\"/>\
+                 <distortion model=\"poly3\" focal=\"{tele}\" k1=\"0.01\"/>\
+                 </calibration></lens>"
+            )
+        };
+        let first = "E 28-75mm F2.8-2.8";
+        let second = "Tamron E 28-75mm F/2.8 Di III VXD G2 A063Z";
+        let zoom = "E 18-300mm F3.5-6.3 B061";
+        let mut db = Database::default();
+        db.read_xml(&format!(
+            "<lensdatabase version=\"2\"><mount><name>Sony E</name></mount>\
+             <mount><name>Fujifilm X</name></mount>\
+             <camera><maker>Sony</maker><model>ILCE-7M4</model>\
+             <mount>Sony E</mount><cropfactor>1</cropfactor></camera>{}{}{}{}</lensdatabase>",
+            lens(first, "Sony E", "1", [28, 75]),
+            lens(second, "Sony E", "1", [28, 75]),
+            lens(zoom, "Sony E", "1.534", [18, 300]),
+            lens(
+                "18-300mm F3.5-6.3 DiIII-A VC VXD B061X",
+                "Fujifilm X",
+                "1.534",
+                [18, 300]
+            ),
+        ))
+        .unwrap();
+        let found = |own: &str, decoders: Option<&str>| {
+            let shot = Shot {
+                lens_make: Some("Tamron".into()),
+                lens_model: Some(own.into()),
+                decoder_lens_model: decoders.map(String::from),
+                focal_length: Some(50.0),
+                ..Default::default()
+            };
+            db.profile_for("Sony", "ILCE-7M4", &shot, true)
+                .map(|p| p.name().to_string())
+        };
+        // The file's own name resembles the first version's; the
+        // decoder's is the second's.
+        let own = "E 28-75mm F2.8 A063";
+        assert_eq!(found(own, None).as_deref(), Some(first));
+        assert_eq!(
+            found(own, Some("28-75mm F2.8 Di III VXD G2")).as_deref(),
+            Some(second)
+        );
+        // The decoder's name finds nothing, the file's own the lens.
+        let decoders = "18-300mm F3.5-6.3 Di III-A VC VXD";
+        assert_eq!(found(decoders, None), None);
+        assert_eq!(found(zoom, Some(decoders)).as_deref(), Some(zoom));
+        // Neither known.
+        assert_eq!(found("E 10mm F9", Some("10mm F9 Di III")), None);
     }
 
     #[test]

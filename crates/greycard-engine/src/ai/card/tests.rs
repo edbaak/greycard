@@ -1,5 +1,5 @@
 use super::*;
-use crate::ai::test_support::{GIB, remove_patch};
+use crate::ai::test_support::{GIB, remove_patch, store_with};
 
 /// A fill whose model is to run is asked first whether to run now:
 /// told not, it is left for later with nothing made or kept, and
@@ -200,6 +200,11 @@ fn a_dropped_cpu_session_clears_the_cpu_choice() {
         sam3: true,
         subject: true,
         sky: true,
+        lama: true,
+    };
+    let lama = CpuChosen {
+        lama: true,
+        ..CpuChosen::default()
     };
     let mut ai = Ai::for_test(Store::at("no-store"), vec![Provider::WebGpu, Provider::Cpu]);
     ai.cpu_chosen = all;
@@ -216,8 +221,137 @@ fn a_dropped_cpu_session_clears_the_cpu_choice() {
     ai.forget_subject();
     assert!(!ai.cpu_chosen.subject);
     // With the room again the choice is spent, nothing held to drop.
+    // LaMa's is its own to spend.
     ai.mask_room(MaskModel::People).expect("the room");
-    assert_eq!(ai.cpu_chosen, CpuChosen::default());
+    assert_eq!(ai.cpu_chosen, lama);
+}
+
+/// A store with LaMa's file at its size, nothing in it.
+fn lama_store(dir: &std::path::Path) -> Store {
+    store_with(dir, &greycard_ai::FILL)
+}
+
+/// A Fill of its own on `ai`, `radius` of the picture's width across,
+/// made by LaMa with nothing said short; and what each load on the way
+/// was given.
+fn lama_fill(ai: &mut Ai, id: u64, radius: f32) -> Vec<Vec<Provider>> {
+    let image = WorkingImage::new(2000, 1400);
+    let patch = Patch {
+        remove: false,
+        radius,
+        ..remove_patch(id)
+    };
+    let region = patch.region(image.width, image.height).unwrap();
+    let (_, engine) = ai.fill(&patch, &region, &image).expect("made");
+    assert_eq!(engine, Engine::Lama);
+    assert!(ai.take_short().is_none() && !ai.take_fill_short());
+    assert!(!ai.short_failed() && !ai.hit_short() && !ai.take_mask_short());
+    greycard_ai::fill::take_loads_by_test()
+}
+
+/// Radii of a Fill whose tile is under the warm-up's, and one past it.
+const SPOT: f32 = 0.01;
+const PATCH: f32 = 0.1;
+
+/// LaMa is loaded where the card has the room for one fill: on the card
+/// with it, or where the card does not say, or without WebGPU where it
+/// would be; on the CPU once short with what the engine can let go gone.
+/// There it stays, nothing more let go or loaded, across a round's
+/// give-back and a small mask's room, until the card has the room.
+#[test]
+fn lama_is_loaded_on_the_cpu_where_the_card_is_short_of_it() {
+    use std::sync::atomic::Ordering;
+    let dir = crate::testing::scratch_dir("lama-load");
+    let both = || vec![Provider::WebGpu, Provider::Cpu];
+    let cpu = || vec![Provider::Cpu];
+    let need = lama_needs(None, 0);
+    greycard_ai::fill::load_by_test();
+    let on = |free, freed| {
+        let (mut ai, released, told) = mask_on_card(free, freed);
+        ai.store = Some(lama_store(&dir));
+        (ai, released, told)
+    };
+
+    let (mut ai, released, _) = on(need, vec![("a", GIB)]);
+    assert_eq!(lama_fill(&mut ai, 1, SPOT), [both()], "to the byte");
+    assert_eq!(released.load(Ordering::Relaxed), 0);
+
+    let (mut ai, released, _) = on(need - GIB, vec![("a", GIB)]);
+    assert_eq!(lama_fill(&mut ai, 1, SPOT), [both()], "the engine's went");
+    assert_eq!(released.load(Ordering::Relaxed), 1);
+
+    let (mut ai, released, told) = on(need - 1, Vec::new());
+    assert_eq!(lama_fill(&mut ai, 1, SPOT), [cpu()], "short by a byte");
+    assert_eq!(released.load(Ordering::Relaxed), 1);
+    assert_eq!(told.load(Ordering::Relaxed), 0, "no mask's word said");
+    assert!(
+        !give_back_card(&mut [&mut ai], false),
+        "nothing of the card's"
+    );
+    assert!(lama_fill(&mut ai, 2, PATCH).is_empty(), "held across it");
+    ai.mask_room(MaskModel::Sky).expect("room for a small mask");
+    assert!(!ai.masks_on_cpu());
+    assert!(lama_fill(&mut ai, 3, SPOT).is_empty(), "and across a mask");
+    assert_eq!(released.load(Ordering::Relaxed), 1, "asked for once");
+    ai.free_memory_by_test = Some(need);
+    assert_eq!(lama_fill(&mut ai, 4, SPOT), [both()], "the card's again");
+
+    // An export's does not wait, and has the engine's sets kept.
+    let (mut ai, released, _) = on(1, vec![("a", 8 * GIB)]);
+    ai.set_patience(Some(Patience::of(PATIENT_TRIES)));
+    let waits = waits_by_test();
+    assert_eq!(lama_fill(&mut ai, 1, SPOT), [cpu()]);
+    assert!(ai.patience.is_some());
+    assert_eq!(waits_by_test(), waits);
+    assert_eq!(released.load(Ordering::Relaxed), 0);
+
+    // Not known, the card is not judged; nor asked where there is none.
+    let (mut ai, ..) = on(1, Vec::new());
+    crate::ai::card::set_free_by_test(Some(vec![None]));
+    ai.free_memory_by_test = None;
+    assert_eq!(lama_fill(&mut ai, 1, SPOT), [both()]);
+    crate::ai::card::set_free_by_test(None);
+    let (mut ai, ..) = on(1, Vec::new());
+    ai.providers = cpu();
+    assert_eq!(lama_fill(&mut ai, 1, SPOT), [cpu()]);
+    assert!(!ai.cpu_chosen.lama);
+}
+
+/// A session held on the card asks for what the next fill adds: little
+/// where its tile is no larger than the last, more where it is. Short of
+/// that, the session goes, and LaMa is loaded again where a fill from
+/// nothing has the room.
+#[test]
+fn lama_held_on_the_card_asks_for_what_a_fill_adds() {
+    let dir = crate::testing::scratch_dir("lama-held");
+    let both = || vec![Provider::WebGpu, Provider::Cpu];
+    let (again, grows) = (lama_needs(Some(1), 1), lama_needs(Some(1), 2));
+    assert!(again < grows && grows < lama_needs(None, 2));
+    greycard_ai::fill::load_by_test();
+    let held = || {
+        let (mut ai, ..) = mask_on_card(8 * GIB, Vec::new());
+        ai.store = Some(lama_store(&dir));
+        assert_eq!(lama_fill(&mut ai, 1, SPOT), [both()]);
+        ai
+    };
+
+    let mut ai = held();
+    ai.free_memory_by_test = Some(again);
+    assert!(lama_fill(&mut ai, 2, SPOT).is_empty(), "no larger: kept");
+    ai.free_memory_by_test = Some(grows);
+    assert!(lama_fill(&mut ai, 3, PATCH).is_empty(), "larger: kept");
+    ai.free_memory_by_test = Some(again);
+    assert!(lama_fill(&mut ai, 4, PATCH).is_empty(), "as large: kept");
+    ai.free_memory_by_test = Some(again - 1);
+    assert_eq!(lama_fill(&mut ai, 5, PATCH), [vec![Provider::Cpu]]);
+    assert!(ai.cpu_chosen.lama);
+
+    // What the session held gives a fill from nothing its room.
+    let mut ai = held();
+    ai.free_memory_by_test = Some(grows - 1);
+    ai.freed_by_test = GIB;
+    assert_eq!(lama_fill(&mut ai, 2, PATCH), [both()], "loaded again");
+    assert!(!ai.cpu_chosen.lama);
 }
 
 /// A learned mask that may not fall to the CPU (a frame's masks made
@@ -1088,10 +1222,238 @@ fn denoiser_on_card(free: u64, bytes: u64) -> (Ai, Arc<std::sync::atomic::Atomic
     (ai, calls)
 }
 
+/// The learned denoiser is loaded only where the card has the room for
+/// its load, or does not say, or runs no model: to the byte, and after
+/// what the engine can let go is gone. Short, no load is begun, and it is
+/// refused in the words a run short at every tile is, an export's after
+/// its waits, for the walk to take the engine's own denoise.
+#[test]
+fn the_denoiser_is_not_loaded_on_a_card_short_of_it() {
+    use greycard_ai::{DENOISE_BEST, denoise};
+    let dir = crate::testing::scratch_dir("denoiser-load");
+    let need = denoise_load_needs(&DENOISE_BEST, None);
+    set_test_off_card(Some(false));
+    // Whether a load was begun, and the refusal if one was made.
+    let ask = |ai: &mut Ai| {
+        denoise::load_by_test(false);
+        let short = match ai.denoiser(&DENOISE_BEST).err().expect("no model here") {
+            NoDenoiser::Short(short) => Some(short.0),
+            NoDenoiser::Failed(_) => None,
+            NoDenoiser::Missing => panic!("the model is there"),
+        };
+        assert_eq!(short, ai.take_short());
+        assert_eq!(short.is_some(), ai.short_failed());
+        (denoise::loads_by_test().unwrap(), short)
+    };
+    let on = |free, bytes| {
+        let (mut ai, calls) = denoiser_on_card(free, bytes);
+        ai.store = Some(store_with(&dir, &DENOISE_BEST));
+        (ai, calls)
+    };
+
+    let (mut ai, calls) = on(need, GIB);
+    assert_eq!(ask(&mut ai), (vec![CardLoad::AsGiven], None), "to the byte");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+    let (mut ai, calls) = on(need - 1, GIB);
+    assert_eq!(
+        ask(&mut ai),
+        (vec![CardLoad::AsGiven], None),
+        "the engine's sets went"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let (mut ai, _) = on(need - 1, 0);
+    ai.freed_by_test = 1;
+    assert_eq!(
+        ask(&mut ai),
+        (vec![CardLoad::AsGiven], None),
+        "our own models went"
+    );
+
+    let refused = "the card has 0.4 GiB free, short of the 4.3 GiB the learned denoiser at a tile of 1024 needs; another program may be using it";
+    let (mut ai, _) = on(4 * GIB / 10, 0);
+    assert_eq!(ask(&mut ai), (vec![], Some(refused.to_string())));
+    let (mut ai, _) = on(4 * GIB / 10, 0);
+    ai.set_patience(Some(Patience {
+        tries: PATIENT_TRIES,
+        wait: std::time::Duration::ZERO,
+        canceled: Arc::new(|| false),
+    }));
+    let waits = waits_by_test();
+    assert_eq!(ask(&mut ai), (vec![], Some(refused.to_string())));
+    assert_eq!(waits_by_test() - waits, PATIENT_TRIES as usize - 1);
+
+    // Not known, the card is not judged; nor asked where no model runs
+    // on it.
+    let (mut ai, _) = on(0, 0);
+    ai.free_memory_by_test = None;
+    set_free_by_test(Some(vec![None]));
+    assert_eq!(ask(&mut ai), (vec![CardLoad::AsGiven], None));
+    set_free_by_test(None);
+    let (mut ai, _) = on(0, 0);
+    ai.providers = vec![Provider::Cpu];
+    assert_eq!(ask(&mut ai), (vec![CardLoad::AsGiven], None));
+    set_test_off_card(None);
+}
+
+/// Where an NPU is offered, by the record of earlier loads: with the race
+/// still to run and the card short of a whole tile, the NPU is loaded
+/// without the card, and WebGPU on a small input only if that fails;
+/// where WebGPU won, or the NPU failed the file, WebGPU on a small input;
+/// where the NPU won, nothing is asked. With the room, or the card's
+/// memory not known, the load is as it was. None is refused while a
+/// smaller tile may run, and nothing is given back for the whole one.
+#[test]
+fn a_load_short_of_a_whole_tile_runs_the_npu_or_warms_up_small() {
+    use greycard_ai::{DENOISE_BEST, DENOISE_XTRANS_BEST, denoise};
+    use {CardLoad::*, Provider::*};
+    set_test_off_card(Some(false));
+    for model in [&DENOISE_BEST, &DENOISE_XTRANS_BEST] {
+        let dir = crate::testing::scratch_dir("denoiser-npu");
+        let given = [WebGpu, Cpu];
+        // The loads begun with `free` free and `record` on record, and
+        // whether the denoiser was refused.
+        let ask = |what: &str, free: Option<u64>, record: &[(Provider, Option<u64>)]| {
+            let store = store_with(&dir.join(what), model);
+            denoise::load_by_test(true);
+            for &(provider, run_us) in record {
+                denoise::record_by_test(&store, model, &given, provider, run_us);
+            }
+            let (mut ai, calls) = denoiser_on_card(free.unwrap_or(0), 0);
+            ai.store = Some(store);
+            if free.is_none() {
+                ai.free_memory_by_test = None;
+                set_free_by_test(Some(vec![None]));
+            }
+            let e = ai.denoiser(model).err().expect("no model here");
+            set_free_by_test(None);
+            let calls = calls.load(std::sync::atomic::Ordering::Relaxed);
+            let short = matches!(e, NoDenoiser::Short(_));
+            (denoise::loads_by_test().unwrap(), short, calls)
+        };
+        let whole = denoise_load_needs(model, Some(1024));
+        let small = denoise_load_needs(model, None);
+        let npu_won = [(Npu, Some(200)), (WebGpu, Some(500))];
+        let card_won = [(Npu, Some(900)), (WebGpu, Some(500))];
+        let npu_failed = [(Npu, None)];
+
+        let raced = (vec![AsGiven], false, 0);
+        assert_eq!(ask("race", Some(whole), &[]), raced, "to the byte");
+        assert_eq!(ask("unknown", None, &[]), raced);
+        let alone = (vec![Without, Small], false, 0);
+        assert_eq!(ask("short", Some(whole - 1), &[]), alone);
+        assert_eq!(ask("least", Some(small), &[]), alone);
+        // The NPU alone asks nothing of the card.
+        let (loads, short, _) = ask("full", Some(0), &[]);
+        assert_eq!((loads, short), (vec![Without], true));
+
+        for (what, record) in [("won", &card_won[..]), ("failed", &npu_failed[..])] {
+            assert_eq!(ask(what, Some(whole), record), raced, "{what}");
+            let warmed_small = (vec![Small], false, 0);
+            assert_eq!(ask(what, Some(whole - 1), record), warmed_small, "{what}");
+            assert_eq!(ask(what, Some(small), record), warmed_small, "{what}");
+        }
+        assert_eq!(ask("npu", Some(0), &npu_won), raced, "nothing asked");
+    }
+    denoise::load_by_test(false);
+    set_test_off_card(None);
+}
+
+/// On unified memory a load that would warm up on a whole tile asks for
+/// the run's peak alone, to the byte, of what is free as it stands with
+/// other models' sessions held: nothing is let go for it, and short, it
+/// loads as on a card short of it. The card's own figure is not read.
+#[test]
+fn a_load_on_unified_memory_asks_for_its_peak() {
+    use greycard_ai::{DENOISE_BEST, denoise};
+    use {CardLoad::*, Provider::*};
+    set_test_off_card(Some(false));
+    let dir = crate::testing::scratch_dir("denoiser-shared");
+    let given = [WebGpu, Cpu];
+    let peak = denoise_peak_of(&DENOISE_BEST, 1024);
+    let card_won = [(Npu, Some(900)), (WebGpu, Some(500))];
+    let ask = |what: &str, room: u64, held: u64, record: &[(Provider, Option<u64>)]| {
+        let store = store_with(&dir.join(what), &DENOISE_BEST);
+        denoise::load_by_test(true);
+        for &(provider, run_us) in record {
+            denoise::record_by_test(&store, &DENOISE_BEST, &given, provider, run_us);
+        }
+        let (mut ai, calls) = denoiser_on_card(0, 0);
+        ai.store = Some(store);
+        ai.free_memory_by_test = None;
+        ai.freed_by_test = held;
+        ai.machine_by_test = Some(SharedMachine {
+            ram: 24 * GIB,
+            available: None,
+            apple: true,
+        });
+        ai.set_fill_room(Some(crate::memory::Beside {
+            room,
+            during: 0,
+            need: 0,
+            shelf: 0,
+        }));
+        let e = ai.denoiser(&DENOISE_BEST).err().expect("no model here");
+        assert!(matches!(e, NoDenoiser::Failed(_)), "{what}: not refused");
+        assert_eq!(ai.freed_by_test, held, "{what}: nothing let go");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+        denoise::loads_by_test().unwrap()
+    };
+    assert_eq!(ask("room", peak, 0, &[]), [AsGiven], "to the byte");
+    assert_eq!(ask("short", peak - 1, 0, &[]), [Without, Small]);
+    assert_eq!(ask("beside", peak + GIB, GIB, &[]), [AsGiven]);
+    assert_eq!(ask("held", peak + GIB - 1, GIB, &[]), [Without, Small]);
+    assert_eq!(ask("won", peak - 1, 0, &card_won), [Small]);
+    denoise::load_by_test(false);
+    set_test_off_card(None);
+}
+
+/// A denoiser on the card given back for a smaller tile is loaded again
+/// for that tile, on a small input, where WebGPU won its race with the
+/// NPU: not refused for the room of the tile it does not run at.
+#[test]
+fn a_denoiser_given_back_for_a_smaller_tile_is_loaded_again() {
+    use greycard_ai::{DENOISE_BEST, denoise};
+    let dir = crate::testing::scratch_dir("denoiser-reload");
+    set_test_off_card(Some(false));
+    denoise::load_by_test(true);
+    let store = store_with(&dir, &DENOISE_BEST);
+    for (provider, run_us) in [(Provider::Npu, 900), (Provider::WebGpu, 500)] {
+        let given = [Provider::WebGpu, Provider::Cpu];
+        denoise::record_by_test(&store, &DENOISE_BEST, &given, provider, Some(run_us));
+    }
+    let (mut ai, _) = denoiser_on_card(3 * GIB, 0);
+    ai.card_by_test = Some(Some(6 * GIB));
+    ai.store = Some(store);
+    let on = ai.denoise_room_at(&DENOISE_BEST, 1024).unwrap();
+    assert_eq!(on, DenoiseOn::Tile(512));
+    let again = ai.denoiser(&DENOISE_BEST).err().expect("no model here");
+    assert!(matches!(again, NoDenoiser::Failed(_)), "not refused");
+    assert_eq!(denoise::loads_by_test().unwrap(), [CardLoad::Small]);
+    assert!(ai.take_short().is_none() && !ai.short_failed());
+    denoise::load_by_test(false);
+    set_test_off_card(None);
+}
+
+/// Raced against the NPU, the card warms up on a whole tile, and the
+/// load asks for a run's room; elsewhere for less than any run does.
+#[test]
+fn a_whole_tiles_warm_up_asks_for_a_runs_room() {
+    for (_, model) in greycard_ai::DENOISERS
+        .iter()
+        .chain(greycard_ai::XTRANS_DENOISERS)
+    {
+        for tile in [256, 384, 512, 1024] {
+            let run = denoise_needs_of(model, tile);
+            assert!(denoise_load_needs(model, Some(tile)) > run);
+            assert!(denoise_load_needs(model, None) < run);
+        }
+    }
+}
+
 /// Each X-Trans tier asks the card for its own peak: on a 6 GB card
 /// with 4.5 GiB free the best tier (5.6 GiB at 1024) runs at 512,
-/// the fast one (2.7) at its own 1024; the Bayer tiers' answers, by
-/// the Bayer best's table (4.35), are what they were.
+/// the fast one (2.7) at its own 1024; the Bayer tiers all run at
+/// theirs, the best by its own table (4.35).
 #[test]
 fn each_xtrans_tier_asks_for_its_own_peak() {
     let six = || {
@@ -1109,9 +1471,9 @@ fn each_xtrans_tier_asks_for_its_own_peak() {
     assert_eq!(on(&DENOISE_XTRANS_FAST), DenoiseOn::Card);
     for bayer in [&DENOISE_FAST, &DENOISE_BALANCED, &DENOISE_BEST] {
         assert_eq!(on(bayer), DenoiseOn::Card);
-        for tile in [256, 384, 512, 1024, 2048] {
-            assert_eq!(denoise_needs_of(bayer, tile), denoise_needs(tile));
-        }
+    }
+    for tile in [256, 384, 512, 1024, 2048] {
+        assert_eq!(denoise_needs_of(&DENOISE_BEST, tile), denoise_needs(tile));
     }
     assert_eq!(
         gib_said(denoise_needs_of(&DENOISE_XTRANS_BEST, 1024)),
@@ -1156,6 +1518,30 @@ fn each_xtrans_tier_asks_for_its_own_peak() {
                 < denoise_needs_of(&DENOISE_XTRANS_BEST, tile)
         );
     }
+}
+
+/// Each Bayer tier asks for its own peak: a 6 GB card with 3.5 GiB free
+/// runs the fast tier (2.4) and the balanced one (3.4) at their own
+/// 1024 and steps the best one (4.4) down.
+#[test]
+fn each_bayer_tier_asks_for_its_own_peak() {
+    use greycard_ai::{DENOISE_BALANCED, DENOISE_BEST, DENOISE_FAST};
+    let on = |model| {
+        let (mut ai, _) = denoiser_on_card(35 * GIB / 10, 0);
+        ai.card_by_test = Some(Some(6 * GIB));
+        ai.denoise_room_at(model, 1024).unwrap()
+    };
+    assert_eq!(on(&DENOISE_FAST), DenoiseOn::Card);
+    assert_eq!(on(&DENOISE_BALANCED), DenoiseOn::Card);
+    assert_eq!(on(&DENOISE_BEST), DenoiseOn::Tile(512));
+    let said = |model| [1024, 512, 384, 256].map(|t| gib_said(denoise_needs_of(model, t)));
+    assert_eq!(said(&DENOISE_FAST), ["2.4", "1.1", "0.9", "0.7"]);
+    assert_eq!(said(&DENOISE_BALANCED), ["3.4", "1.3", "1.0", "0.8"]);
+    let area = |t| denoise_needs_of(&DENOISE_FAST, t) - CARD_MARGIN;
+    assert!(
+        area(2048).abs_diff(4 * area(1024)) < 4,
+        "past 1024, by area"
+    );
 }
 
 /// A tester's 2 GB card, 1.5 GiB free with nothing of the engine's
@@ -2146,4 +2532,600 @@ fn sessions_go_when_the_store_followed_moves() {
     greycard_ai::store::choose_user_folder(Some(std::path::PathBuf::from("/nowhere/models")));
     ai.follow_user_store();
     assert!(!ai.depth_test_loaded);
+}
+
+/// What a test's card saw of a removal: each graph loaded, as it was,
+/// and each let go.
+type Seen = Arc<std::sync::Mutex<Vec<String>>>;
+
+/// An Ai on a card with `free` bytes free, sessions kept holding `kept`
+/// more, whose remove loads graphs with no model; as each graph named in
+/// `takes` is loaded, that many bytes of the card are gone, for good.
+fn loading_on(free: u64, kept: u64, takes: &[(&'static str, u64)]) -> (Ai, Seen) {
+    let card = greycard_ai::remove::Machine {
+        memory: Some(16 * GIB),
+        unified: Some(false),
+        source: None,
+    };
+    loading_as(card, free, kept, takes, false)
+}
+
+/// [`loading_on`] with the remove `machine` chooses; with `back`, what a
+/// graph took comes back as it is let go.
+fn loading_as(
+    machine: greycard_ai::remove::Machine,
+    free: u64,
+    kept: u64,
+    takes: &[(&'static str, u64)],
+    back: bool,
+) -> (Ai, Seen) {
+    use greycard_ai::remove::Remove;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    struct Loaded(String, Seen, u64, Arc<AtomicU64>);
+    impl Drop for Loaded {
+        fn drop(&mut self) {
+            self.1.lock().unwrap().push(format!("{} let go", self.0));
+            self.3.fetch_sub(self.2, Ordering::Relaxed);
+        }
+    }
+    let mut ai = on_card(free, kept);
+    ai.unet_held_by_test = Some(false);
+    let gone = Arc::new(AtomicU64::new(0));
+    ai.held_by_test = Some(gone.clone());
+    let seen = Seen::default();
+    let (log, takes) = (seen.clone(), takes.to_vec());
+    ai.set_remove_by_test(
+        Remove::for_test(Some(machine), true).loading_by_test(Arc::new(move |load| {
+            let name = format!("{:?} at {}", load.part, load.size);
+            log.lock().unwrap().push(name.clone());
+            let took = takes.iter().find(|(at, _)| *at == name);
+            let took = took.map_or(0, |(_, bytes)| *bytes);
+            gone.fetch_add(took, Ordering::Relaxed);
+            let returned = if back { took } else { 0 };
+            Box::new(Loaded(name, log.clone(), returned, gone.clone()))
+        })),
+    );
+    (ai, seen)
+}
+
+/// A flat middle grey, and a removal in it whose window runs at 1024.
+fn large_removal(id: u64) -> (WorkingImage, Patch, Arc<Region>) {
+    let mut image = WorkingImage::new(3000, 2000);
+    image.data.fill(0.18);
+    let patch = Patch {
+        radius: 0.15,
+        ..remove_patch(id)
+    };
+    let region = patch.region(image.width, image.height).unwrap();
+    (image, patch, region)
+}
+
+fn whole_run(size: usize) -> Vec<String> {
+    ["Encoder", "Unet", "Decoder"]
+        .iter()
+        .flat_map(|p| [format!("{p} at {size}"), format!("{p} at {size} let go")])
+        .collect()
+}
+
+/// The card has a removal's need when it is checked, and another program
+/// takes some of it as the encoder is loaded: the UNet is not loaded,
+/// the encoder is let go, and the removal is refused in the words of the
+/// check before it, not remembered as failed. The worker then gives the
+/// card back and asks again, and with the memory still gone it runs at
+/// 512, or at 1024 with it back.
+#[test]
+fn a_card_short_by_the_unets_load_refuses_the_removal() {
+    let (image, patch, region) = large_removal(71);
+    let (mut ai, seen) = loading_on(77 * GIB / 10, 0, &[("Encoder at 1024", 12 * GIB / 10)]);
+    match ai.fill(&patch, &region, &image) {
+        Err(NoFill::Failed(why)) => assert_eq!(
+            why,
+            "the card has 6.5 GiB free, short of the 7.1 GiB a removal at 1024 needs; another program may be using it"
+        ),
+        other => panic!("{:?}", other.map(|(_, e)| e)),
+    }
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["Encoder at 1024", "Encoder at 1024 let go"]
+    );
+    assert!(ai.failed_before(&patch, &region, &image).is_none());
+    assert!(!ai.fill_kept(&patch, &region, &image));
+    assert!(ai.asks_again_at_512(&patch));
+    assert!(ai.take_short().is_some());
+    assert_eq!(
+        ai.take_short_figures().map(|(need, _)| need),
+        Some(remove_needs(1024, false))
+    );
+    // As the worker does after a round (`ask_fills_again`).
+    assert!(ai.take_fill_short() && ai.card_given_back());
+    ai.clear_shorts();
+    seen.lock().unwrap().clear();
+    let (_, engine) = ai.fill(&patch, &region, &image).expect("made at 512");
+    assert_eq!(engine, Engine::Remove);
+    assert_eq!(*seen.lock().unwrap(), whole_run(512));
+    assert!(ai.take_stepped_down());
+}
+
+/// At its last ask at 1024, a removal the card falls short of while it
+/// runs goes to 512 there and then, where the card has the room, with
+/// nothing said refused; short of 512 too, it is refused at 512.
+#[test]
+fn a_last_ask_short_by_the_unets_load_runs_at_512() {
+    let (image, patch, region) = large_removal(72);
+    let (mut ai, seen) = loading_on(77 * GIB / 10, 0, &[("Encoder at 1024", 12 * GIB / 10)]);
+    ai.set_fill_fallback(true);
+    ai.fill(&patch, &region, &image).expect("made at 512");
+    let mut ran = vec![
+        "Encoder at 1024".to_string(),
+        "Encoder at 1024 let go".to_string(),
+    ];
+    ran.extend(whole_run(512));
+    assert_eq!(*seen.lock().unwrap(), ran);
+    assert!(!ai.take_fill_short() && ai.take_short().is_none());
+    assert!(!ai.short_failed() && ai.refused.is_empty());
+    assert!(ai.take_stepped_down());
+    let (mut ai, _) = loading_on(77 * GIB / 10, 0, &[("Encoder at 1024", 2 * GIB)]);
+    ai.set_fill_fallback(true);
+    match ai.fill(&patch, &region, &image) {
+        Err(NoFill::Failed(why)) => assert!(why.contains("a removal at 512"), "{why}"),
+        other => panic!("{:?}", other.map(|(_, e)| e)),
+    }
+    assert!(ai.take_fill_short());
+}
+
+/// With the memory still there at each load, the three graphs are
+/// loaded and let go in turn, as before, and what the session keeps
+/// stays; and where the card does not say what is free, the same,
+/// whatever is taken.
+#[test]
+fn a_card_with_room_or_unknown_loads_every_graph() {
+    let (image, patch, region) = large_removal(73);
+    let (mut ai, seen) = loading_on(77 * GIB / 10, GIB, &[]);
+    let (_, engine) = ai.fill(&patch, &region, &image).expect("made");
+    assert_eq!(engine, Engine::Remove);
+    assert_eq!(*seen.lock().unwrap(), whole_run(1024));
+    assert!(ai.holds_sessions() && ai.freed_by_test == GIB);
+    assert!(ai.take_short().is_none() && !ai.take_stepped_down());
+    let (mut ai, seen) = loading_on(0, GIB, &[("Encoder at 1024", 9 * GIB)]);
+    ai.free_memory_by_test = None;
+    ai.fill(&patch, &region, &image).expect("made");
+    assert_eq!(*seen.lock().unwrap(), whole_run(1024));
+    assert_eq!(ai.freed_by_test, GIB);
+}
+
+/// Short at the UNet's load, what the models keep is given back first,
+/// this one's and those lent for the round, and the removal goes on.
+#[test]
+fn a_give_back_at_the_unets_load_lets_the_removal_go_on() {
+    let (image, patch, region) = large_removal(74);
+    let takes = [("Encoder at 1024", 12 * GIB / 10)];
+    let (mut ai, seen) = loading_on(77 * GIB / 10, GIB, &takes);
+    ai.fill(&patch, &region, &image).expect("made");
+    assert_eq!(*seen.lock().unwrap(), whole_run(1024));
+    assert_eq!(ai.freed_by_test, 0);
+    assert!(ai.remove.is_some() && ai.removes_ran());
+    assert!(ai.take_short().is_none() && !ai.take_fill_short());
+    let (mut ai, seen) = loading_on(77 * GIB / 10, 0, &takes);
+    ai.lend_others(vec![Some(on_card(0, GIB))]);
+    ai.fill(&patch, &region, &image).expect("made");
+    assert_eq!(*seen.lock().unwrap(), whole_run(1024));
+}
+
+/// What the removal's own earlier graphs left in a context kept alive
+/// is not a shortage: the next graph takes it up, and nothing is given
+/// back for it. The decoder asks no more than its own.
+#[test]
+fn what_the_removal_took_itself_is_no_shortage() {
+    let (image, patch, region) = large_removal(75);
+    let (mut ai, seen) = loading_on(
+        72 * GIB / 10,
+        GIB,
+        &[("Encoder at 1024", 3 * GIB), ("Unet at 1024", 3 * GIB)],
+    );
+    ai.budget_by_test = Some(8 * GIB);
+    ai.fill(&patch, &region, &image).expect("made");
+    assert_eq!(*seen.lock().unwrap(), whole_run(1024));
+    assert_eq!(ai.freed_by_test, GIB, "kept");
+    // With no session but the removal's, 3 GiB is room for the decoder.
+    let (mut ai, seen) = loading_on(72 * GIB / 10, 0, &[("Unet at 1024", 42 * GIB / 10)]);
+    ai.fill(&patch, &region, &image).expect("made");
+    assert_eq!(*seen.lock().unwrap(), whole_run(1024));
+}
+
+/// A window past four times the remove's side, short at a later load,
+/// is LaMa's, as where the card was short of it before it began.
+#[test]
+fn a_removal_past_four_short_by_a_load_is_lamas() {
+    let mut image = WorkingImage::new(9000, 6000);
+    image.data.fill(0.18);
+    let patch = Patch {
+        radius: 0.2,
+        ..remove_patch(76)
+    };
+    let region = patch.region(image.width, image.height).unwrap();
+    let (mut ai, seen) = loading_on(77 * GIB / 10, 0, &[("Encoder at 1024", 12 * GIB / 10)]);
+    let (window, _) = ai.window_of(&patch, &region, &image);
+    assert!(past_four(window), "{window:?}");
+    let (_, engine) = ai.fill(&patch, &region, &image).expect("made");
+    assert_eq!(engine, Engine::Lama);
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert!(ai.take_short().is_none() && !ai.take_fill_short());
+    assert!(ai.refused.is_empty());
+}
+
+/// What keeps ONNX Runtime's context may be out of sight: another
+/// model's session beside an export's own models, or a merge's denoiser.
+/// The buffers the UNet left there
+/// are the removal's all the same: the decoder is not refused for them,
+/// an export's patience is not spent, and nothing falls to 512.
+#[test]
+fn the_unets_buffers_kept_out_of_sight_refuse_no_decoder() {
+    let (image, patch, region) = large_removal(77);
+    let run = |set: &dyn Fn(&mut Ai)| {
+        let (mut ai, seen) = loading_on(72 * GIB / 10, 0, &[("Unet at 1024", 66 * GIB / 10)]);
+        ai.budget_by_test = Some(8 * GIB);
+        set(&mut ai);
+        ai.fill(&patch, &region, &image).expect("made");
+        assert_eq!(*seen.lock().unwrap(), whole_run(1024));
+        assert!(!ai.hit_short() && !ai.take_fill_short() && !ai.take_stepped_down());
+    };
+    let before = waits_by_test();
+    run(&|ai| ai.set_patience(Some(Patience::of(1))));
+    assert_eq!(waits_by_test(), before);
+    {
+        let _merge = MergeRunning::new();
+        run(&|_| ());
+    }
+}
+
+/// The first of a queue at 512 loads the UNet and holds it: its weights
+/// are in use, so the decoder asks for its own beside them, 0.8 GiB with
+/// the UNet's peak reached. Under it, beside a merge, where nothing can
+/// be given back, it is loaded all the same, with nothing said short and
+/// no export's wait; else the UNet is let go, for an export that met a
+/// short before too, and with the context kept all the same its buffers
+/// are the decoder's to take up.
+#[test]
+fn a_decoder_beside_the_unet_held_asks_for_its_own() {
+    let mut image = WorkingImage::new(400, 300);
+    image.data.fill(0.18);
+    let patch = remove_patch(78);
+    let region = patch.region(image.width, image.height).unwrap();
+    let run = |free, export: bool| {
+        let (mut ai, seen) = loading_on(free, 0, &[("Unet at 512", 58 * GIB / 10)]);
+        ai.budget_by_test = Some(8 * GIB);
+        ai.fills_queued(true);
+        if export {
+            ai.set_patience(Some(Patience::of(2)));
+            ai.hit_short = true;
+        }
+        let made = ai.fill(&patch, &region, &image).map(|(_, e)| e);
+        assert_eq!(made.expect("made"), Engine::Remove);
+        assert!(!ai.take_fill_short() && ai.take_short().is_none());
+        assert!(!ai.short_failed() && ai.refused.is_empty());
+        assert_eq!(ai.hit_short(), export);
+        assert_eq!(ai.patience.is_some(), export);
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(
+            seen[..3],
+            ["Encoder at 512", "Encoder at 512 let go", "Unet at 512"]
+        );
+        seen
+    };
+    let before = waits_by_test();
+    for export in [false, true] {
+        {
+            let _merge = MergeRunning::new();
+            // 0.6 GiB is short of the decoder's, 0.9 is not.
+            for free in [64, 67] {
+                assert_eq!(run(free * GIB / 10, export)[3], "Decoder at 512");
+            }
+        }
+        assert_eq!(
+            run(64 * GIB / 10, export)[3..5],
+            ["Unet at 512 let go", "Decoder at 512"]
+        );
+    }
+    assert_eq!(waits_by_test(), before);
+}
+
+/// The decoder whole at 1024 beside a UNet kept open, as only the
+/// environment has it, asks the cold peak, more than the check before
+/// the removal did: the UNet is let go for it, and beside a merge it is
+/// loaded all the same. The UNet, before which
+/// little has run, is still refused beside a merge.
+#[test]
+fn a_whole_decoder_beside_the_unet_kept_is_never_refused_for_it() {
+    use greycard_ai::remove::{Load, Part, UNET_ON_CARD};
+    let patch = remove_patch(82);
+    let load = |part| Load {
+        part,
+        size: 1024,
+        graph: 1024,
+    };
+    let ask = |part| {
+        let mut ai = on_card(57 * GIB / 10, 0);
+        ai.budget_by_test = Some(12 * GIB);
+        ai.unet_by_test = Some((1024, UNET_ON_CARD));
+        let began = ai.began();
+        let room = ai.room_for_load(&patch, LARGE, load(part), began);
+        (room, ai)
+    };
+    let (room, ai) = ask(Part::Decoder);
+    assert!(room.is_ok() && ai.unet_by_test.is_none());
+    let _merge = MergeRunning::new();
+    let (room, mut ai) = ask(Part::Decoder);
+    assert!(room.is_ok() && ai.unet_by_test.is_some());
+    assert!(!ai.take_fill_short() && ai.take_short().is_none());
+    assert!(ai.refused.is_empty());
+    let (room, mut ai) = ask(Part::Unet);
+    assert!(room.is_err() && ai.take_fill_short());
+}
+
+/// No load asks for the margin the removal's own check asked: on a card
+/// that passed it by little, what another program takes under that
+/// margin refuses nothing, and at the UNet's peak alone it loads.
+#[test]
+fn a_load_asks_for_the_peak_without_the_margin() {
+    let (image, patch, region) = large_removal(80);
+    for (free, takes) in [(72, 15), (76, 99)] {
+        let (mut ai, seen) = loading_on(
+            free * GIB / 10,
+            0,
+            &[("Encoder at 1024", takes * GIB / 100)],
+        );
+        ai.fill(&patch, &region, &image).expect("made");
+        assert_eq!(*seen.lock().unwrap(), whole_run(1024));
+    }
+    assert_eq!(running_asks(1024, false, 0), 66 * TENTH_GIB);
+    assert_eq!(running_asks(1024, false, 66 * TENTH_GIB), 0);
+}
+
+/// Falling to 512 while it runs, a removal's own leavings from 1024
+/// count as its own: the check before a removal would refuse it for
+/// them. Under the peak at 512 less those, it is refused.
+#[test]
+fn a_fall_to_512_counts_what_1024_left() {
+    let patch = remove_patch(81);
+    let began = Began {
+        used: Some(GIB / 2),
+        unet: false,
+    };
+    // Four GiB used now, 3.5 of them the removal's, of a budget another
+    // program has cut.
+    let asks = running_asks(512, false, 35 * GIB / 10);
+    let at = |free: u64| {
+        let mut ai = cold_on(free);
+        ai.budget_by_test = Some(free + 4 * GIB);
+        ai
+    };
+    assert!(at(asks).room_for_remove_at(&patch, LARGE, 512).is_err());
+    assert!(at(asks).room_to_fall(&patch, LARGE, began).is_ok());
+    let mut ai = at(asks - 1);
+    let why = ai.room_to_fall(&patch, LARGE, began).unwrap_err();
+    assert!(why.contains("a removal at 512"), "{why}");
+    assert!(ai.take_fill_short());
+}
+
+/// A UNet held as the removal began and let go since leaves its weights
+/// for the next graph, where the context keeps them; held since, they
+/// are in use.
+#[test]
+fn a_held_unets_weights_are_taken_only_once_let_go() {
+    use greycard_ai::remove::UNET_ON_CARD;
+    let mut ai = cold_on(GIB);
+    ai.budget_by_test = Some(7 * GIB);
+    let taken = |ai: &Ai, unet, used| {
+        ai.taken_since(Began {
+            used: Some(used),
+            unet,
+        })
+    };
+    assert_eq!(taken(&ai, true, 6 * GIB), UNET_ON_CARD);
+    assert_eq!(taken(&ai, false, GIB), 5 * GIB);
+    ai.unet_by_test = Some((512, 0));
+    assert_eq!(taken(&ai, true, 6 * GIB), 0);
+    assert_eq!(taken(&ai, false, GIB), 5 * GIB - UNET_ON_CARD);
+}
+
+/// With all three kept open, a UNet refused beside the encoder and given
+/// room by letting it go leaves nothing said refused on the removal made.
+#[test]
+fn room_made_by_the_removes_own_sessions_is_no_refusal() {
+    let (image, patch, region) = large_removal(79);
+    let machine = greycard_ai::remove::Machine {
+        memory: Some(64 * GIB),
+        unified: Some(true),
+        source: None,
+    };
+    let takes = [("Encoder at 1024", 3 * GIB)];
+    let (mut ai, seen) = loading_as(machine, 77 * GIB / 10, 0, &takes, true);
+    ai.fill(&patch, &region, &image).expect("made");
+    assert_eq!(
+        seen.lock().unwrap()[..3],
+        ["Encoder at 1024", "Encoder at 1024 let go", "Unet at 1024"]
+    );
+    assert!(!ai.take_fill_short() && ai.take_short().is_none());
+    assert!(ai.refused.is_empty() && !ai.short_failed());
+}
+
+/// Sessions let go for an op that the card stayed short of stay when
+/// they are loaded again, until what they gave would do beside what is
+/// free, by more free or a smaller op, or another session is held too.
+#[test]
+fn a_let_go_that_did_not_help_an_op_is_not_made_again() {
+    let mut ai = Ai::for_test(Store::at("no-store"), vec![Provider::WebGpu]);
+    let need = 5 * GIB - CARD_MARGIN;
+    // Asked with `free` there, `after` once they went: whether they did.
+    let mut ask = |need: u64, unet: bool, free: u64, after: u64| {
+        ai.freed_by_test = GIB;
+        ai.unet_by_test = unet.then_some((1024, GIB));
+        set_free_by_test(Some(vec![Some(after)]));
+        let went = ai.give_back_for_op(&mut [], need, free);
+        set_free_by_test(None);
+        assert_eq!(ai.holds_webgpu(), !went);
+        assert_eq!(ai.unet_by_test.is_some(), unet && !went);
+        went
+    };
+    assert!(ask(need, false, 2 * GIB, 3 * GIB), "not known yet");
+    assert!(!ask(need, false, 2 * GIB, 3 * GIB), "a GiB is not enough");
+    assert!(!ask(need + GIB, false, 2 * GIB, 3 * GIB), "nor for more");
+    assert!(ask(need, true, 2 * GIB, 4 * GIB), "the UNet held too");
+    assert!(!ask(need, false, 2 * GIB, 3 * GIB), "fewer give no more");
+    assert!(ask(need - GIB, true, 2 * GIB, 4 * GIB), "a smaller op");
+    assert!(ask(need, true, 2 * GIB, 4 * GIB), "it landed: forgotten");
+    assert!(!ask(need, true, 2 * GIB, 4 * GIB));
+    assert!(ask(need, true, 3 * GIB, 5 * GIB), "more free");
+}
+
+/// A removal refused for the card's room is asked again once an op of
+/// the develop has had the sessions let go, as after every give-back.
+#[test]
+fn sessions_let_go_for_an_op_clear_a_removals_refusal() {
+    let (image, patch, region) = large_removal(78);
+    let mut ai = Ai::for_test(Store::at("no-store"), vec![Provider::WebGpu]);
+    let (window, _) = ai.window_of(&patch, &region, &image);
+    ai.freed_by_test = GIB;
+    ai.refused.insert(
+        patch.id,
+        (patch.clone(), window, GIB, 9 * GIB, "short".into(), false),
+    );
+    set_free_by_test(Some(vec![Some(3 * GIB)]));
+    let went = ai.give_back_for_op(&mut [], GIB, 0);
+    set_free_by_test(None);
+    assert!(went && ai.refused.is_empty());
+}
+
+/// A denoise run ahead takes only what is free: at its own tile, or the
+/// largest smaller one with the room, its weights counted while it is
+/// not loaded, and beside another model's session with the floor to
+/// spare. Short of all, or where the free figure is not known, it is
+/// refused. Nothing is given back for it in any case, the engine's sets
+/// stay, no short is left behind, and none begins beside a merge or a
+/// UNet, held or being opened.
+#[test]
+fn a_denoise_run_ahead_takes_only_what_is_free() {
+    use greycard_ai::DENOISE_BEST;
+    let model = &DENOISE_BEST;
+    let tile = greycard_ai::denoise::DEFAULT_TILE;
+    let need = |t| denoise_needs_of(model, t) + DENOISE_WEIGHTS;
+    let least = denoise_least(tile);
+    let ask = |free: u64, freed: u64| {
+        let (mut ai, calls) = denoiser_on_card(free, GIB);
+        ai.freed_by_test = freed;
+        let on = ai.denoise_ahead_room(model);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+        assert!(ai.take_short().is_none() && !ai.short_failed());
+        assert_eq!(ai.freed_by_test, freed, "another model's kept");
+        on
+    };
+    assert_eq!(ask(need(tile), 0), Ok(DenoiseOn::Card));
+    assert_eq!(ask(need(least), 0), Ok(DenoiseOn::Tile(least)));
+    assert!(ask(need(least) - 1, 0).is_err(), "to the byte");
+    assert!(ask(need(least) - 1, GIB).is_err());
+    assert!(ask(need(least) + KEEP_FLOOR - 1, GIB).is_err());
+    assert_eq!(
+        ask(need(least) + KEEP_FLOOR, GIB),
+        Ok(DenoiseOn::Tile(least)),
+        "beside another model's, with the floor to spare"
+    );
+
+    let unet = Err("the remove's model is open or being opened".to_string());
+    let (mut ai, _) = denoiser_on_card(u64::MAX, GIB);
+    ai.unet_by_test = Some((512, GIB));
+    assert_eq!(ai.denoise_ahead_room(model), unet);
+    assert!(ai.unet_by_test.is_some());
+    ai.unet_by_test = None;
+    greycard_ai::remove::while_unet_opens_by_test(|| {
+        assert_eq!(ai.denoise_ahead_room(model), unet);
+    });
+
+    let merge = MergeRunning::new();
+    assert_eq!(
+        ai.denoise_ahead_room(model),
+        Err("a merge runs".to_string())
+    );
+    drop(merge);
+    assert!(ai.denoise_ahead_room(model).is_ok());
+    ai.free_memory_by_test = None;
+    set_free_by_test(Some(vec![None]));
+    assert_eq!(
+        ai.denoise_ahead_room(model),
+        Err("the card's free memory is not known".to_string())
+    );
+    set_free_by_test(None);
+}
+
+/// While a run ahead is under way, not even the denoiser's own load,
+/// short of the card, lets another model go; asked for by the open frame
+/// it does, as it always has.
+#[test]
+fn a_run_ahead_lets_no_model_go_for_its_load() {
+    let model = &greycard_ai::DENOISE_BEST;
+    let (mut ai, _) = denoiser_on_card(0, 0);
+    ai.freed_by_test = 8 * GIB;
+    ai.unet_by_test = Some((512, GIB));
+    let open_s = ai.ahead_begins(model);
+    assert!(ai.denoise_small_load_room(model).is_err());
+    ai.ahead_ends(open_s);
+    assert_eq!(ai.freed_by_test, 8 * GIB);
+    assert!(ai.unet_by_test.is_some());
+    assert!(ai.denoise_small_load_room(model).is_ok());
+    assert_eq!((ai.freed_by_test, ai.unet_by_test), (0, None));
+}
+
+/// An AMD card under Mesa has no free figure, whatever the kernel counts
+/// of it for where a model's weights go: nothing is refused on it, taken
+/// smaller, or judged by an offer, at any size, as before that count was
+/// read. The same table on a card of 5.4 GiB free is refused in part, so
+/// it is one that can be.
+#[test]
+fn a_card_with_no_free_figure_is_refused_nothing() {
+    let refused = |free: Option<u64>| {
+        set_free_by_test(Some(vec![free]));
+        let mut no = Vec::new();
+        for (_, model) in greycard_ai::DENOISERS
+            .iter()
+            .chain(greycard_ai::registry::XTRANS_DENOISERS)
+        {
+            for tile in [256, 384, 512, 1024] {
+                if denoise_room(model, tile).is_err() {
+                    no.push(format!("{} at {tile}", model.id));
+                }
+            }
+        }
+        let mut ai = Ai::for_test(Store::at("no-store"), vec![Provider::WebGpu, Provider::Cpu]);
+        let mut ask = |what: &str, need: u64| {
+            if ai
+                .room(what, &|_| need, &|_| None, false, false, false)
+                .is_err()
+            {
+                no.push(what.to_string());
+            }
+        };
+        for size in [512, 1024] {
+            for held in [false, true] {
+                ask(&format!("removal {size} {held}"), remove_needs(size, held));
+            }
+        }
+        for (what, model) in [
+            ("sky", MaskModel::Sky),
+            ("subject", MaskModel::Subject),
+            ("sam", MaskModel::Sam),
+            ("people", MaskModel::People),
+            ("depth", MaskModel::Depth),
+        ] {
+            ask(what, mask_needs(model));
+        }
+        assert_eq!(ai.card_budget(), None);
+        if !op_fits(64 * GIB) {
+            no.push("an op".into());
+        }
+        set_free_by_test(None);
+        no
+    };
+    assert_eq!(refused(None), Vec::<String>::new());
+    let some = refused(Some(54 * GIB / 10));
+    assert!(some.iter().any(|w| w == "removal 1024 false") && some.iter().any(|w| w == "subject"));
+    assert!(!some.iter().any(|w| w == "sky"));
 }

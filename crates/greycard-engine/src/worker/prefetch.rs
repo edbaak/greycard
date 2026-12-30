@@ -23,17 +23,23 @@
 //! has: the request then waits for one stage at most. The one request
 //! it does not give way to is the open of the very frame it is making,
 //! which the rest of the base serves sooner than a base begun again.
+//!
+//! A neighbor under the learned denoiser is made from the network's
+//! answer in the disk cache; without one, the network runs for the next
+//! frame alone, at rest, and the others have their decode kept
+//! ([`super::ahead`]).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::ahead::{Denoises, Nearness};
 use super::engine::file_label;
 use super::shelf::{Decoded, Ends, FileKey, Shelf};
 use super::*;
 use crate::stages::{Facts, Purpose, Stage, Step, stages};
-use crate::walk::{Hold, Kept, NoModels, Place, Stopped, plan, walk};
+use crate::walk::{Hold, Kept, NoLearned, Place, Stopped, plan, walk};
 
 /// Which way from the open frame a neighbor is, in the strip's order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +169,7 @@ pub struct Neighbor {
 /// What the worker needs to read a neighbor's edit from its sidecar:
 /// which line of it the strip's cell is, a version's id or none for the
 /// file's own.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ReadFirst {
     pub version: Option<Arc<str>>,
     /// What a raw's line nobody developed starts with, as the window's
@@ -194,6 +200,12 @@ pub(super) struct Neighbors {
     pub named: Option<Vec<PathBuf>>,
     /// The depth it was trimmed to.
     pub depth: Option<Depth>,
+    /// The next frame's learned denoise is not on disk, and it waits,
+    /// last in line, for the editor to be at rest to have the network
+    /// run ([`Neighbors::run_at_rest`]).
+    pub run: bool,
+    /// How many times that run was cut off ([`CUTS_MOST`]).
+    pub cuts: u8,
     /// Which list this is, of all the worker was sent: a neighbor that
     /// gave way goes back only onto its own list, not one sent since.
     pub round: u64,
@@ -236,6 +248,8 @@ impl Neighbors {
             quiet: QUIET,
             named: None,
             depth: None,
+            run: false,
+            cuts: 0,
             round: ROUNDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
@@ -263,7 +277,7 @@ impl Neighbors {
         self.waiting
             .front()
             .filter(|n| n.side == self.heading.ahead && n.steps <= 1)
-            .filter(|_| self.heading.streak > 0 && self.quiet == QUIET)
+            .filter(|_| self.heading.streak > 0 && self.quiet == QUIET && !self.run)
             .map(|n| n.path.as_path())
     }
 
@@ -285,6 +299,46 @@ impl Neighbors {
         self.depth = Some(depth);
     }
 
+    /// The next frame, found with no denoise on disk while others wait or
+    /// the editor is not at rest: last in line for its run, once. The
+    /// others cost a fraction of a second each, and a run cut off again
+    /// and again would keep them from ever being made.
+    pub(super) fn run_at_rest(&mut self, n: Neighbor, round: u64) {
+        if round == self.round && !self.run {
+            self.run = true;
+            self.waiting.push_back(n);
+        }
+    }
+
+    /// Whether the network may run for the frame just taken from the
+    /// line, the next one: none other waits, and it was not cut off too
+    /// often.
+    pub(super) fn may_run(&self) -> bool {
+        self.waiting.is_empty() && self.cuts < CUTS_MOST
+    }
+
+    /// Whether the only frame left waits for its run.
+    fn only_the_run_left(&self) -> bool {
+        self.run && self.waiting.len() == 1
+    }
+
+    /// The network's run for `n` was cut off: last in line again, the
+    /// quiet doubled as for any ([`Self::gave_way`]), and let go after
+    /// [`CUTS_MOST`]. Whether it is to be begun again.
+    pub(super) fn run_cut(&mut self, n: Neighbor, round: u64) -> bool {
+        if round != self.round {
+            return true;
+        }
+        self.run = true;
+        self.cuts += 1;
+        self.quiet = (self.quiet * 2).min(QUIET * 8);
+        let again = self.cuts < CUTS_MOST;
+        if again {
+            self.waiting.push_back(n);
+        }
+        again
+    }
+
     /// One of them gave way to a request and is to be begun again: the
     /// quiet asked of the window before it doubles, to eight times
     /// [`QUIET`]. Someone at work on the open frame, a slider moved
@@ -299,6 +353,11 @@ impl Neighbors {
         self.quiet = (self.quiet * 2).min(QUIET * 8);
     }
 }
+
+/// How many times the network's run for the next frame is cut off before
+/// it is let go for as long as the frame is open: someone at work on it
+/// would pay for the card's seconds and never have the answer.
+pub(super) const CUTS_MOST: u8 = 3;
 
 /// How long the window is left alone (no develop asked for, none
 /// landing) before a prefetch begins: the reduced develop's own wait
@@ -397,6 +456,8 @@ pub(super) struct Idle<'a> {
     /// The frame the next step reaches ([`Neighbors::next_step`]) is on
     /// a network share ([`Peeks::far`]).
     pub far: bool,
+    /// The network may run for the next frame ([`super::ahead::at_rest`]).
+    pub at_rest: bool,
     /// A frame is open in the editor: not culling, the grid, or none.
     pub frame_open: bool,
     /// The window's device was lost, and the worker has not yet taken
@@ -450,6 +511,11 @@ pub(super) fn due(
     let quiet = neighbors.wait(now);
     if now.idle < quiet {
         return Due::Wait(quiet - now.idle);
+    }
+    // The run alone is left, and is not to begin: looked at again later,
+    // its frame not decoded and walked each time to find that out.
+    if neighbors.only_the_run_left() && !now.at_rest {
+        return Due::Wait(quiet);
     }
     // Counted in bases as a prefetch makes them, without the guide
     // plane the open frame's carries and with the decode kept beside
@@ -605,7 +671,7 @@ pub(super) fn read_first(n: &Neighbor, peeks: &mut Peeks, asked: &dyn Fn() -> bo
     touched();
     let (sidecar, trouble) = greycard_edit_io::on_disk::peek_sidecar(
         &n.path,
-        first.fresh,
+        &first.fresh,
         greycard_edit_io::on_disk::Lift::Read,
     );
     let why = match trouble {
@@ -635,7 +701,8 @@ pub(super) fn read_first(n: &Neighbor, peeks: &mut Peeks, asked: &dyn Fn() -> bo
     let ready = Neighbor {
         edit: line.current().clone(),
         turn: sidecar.turn,
-        seed_blend: greycard_edit_io::on_disk::line_never_developed(line),
+        seed_blend: greycard_edit_io::on_disk::line_never_developed(line)
+            && !greycard_core::picture::is_picture_path(&n.path),
         read_first: None,
         ..n.clone()
     };
@@ -794,11 +861,13 @@ fn others(q: &Queue, frame_open: bool) -> bool {
         || q.people
         || q.landscape
         || q.mask_picture.is_some()
+        || q.edges.is_some()
         || !q.masks.is_empty()
         || super::masks::settling_left(&q.settling, Instant::now())
             .is_some_and(|left| left.is_zero())
         || !q.exports.is_empty()
         || !q.people_on.is_empty()
+        || !q.merge_asks.is_empty()
 }
 
 /// What a prefetch gives way to: what the queue holds (`queued`, from
@@ -938,26 +1007,100 @@ pub(super) enum Fetched {
     Abandoned(&'static str, Box<Facts>),
     /// Not begun, or its base not made, for this reason.
     Skipped(String),
+    /// Its learned denoise is not to be had ahead of its open, for this
+    /// reason: its decode is kept, where the shelf has the room.
+    Undenoised(String),
 }
 
-/// Make neighbor `n`'s base and put it on `shelf`, as an open of it
-/// would make it under the edit it carries, unless it is not worth a
-/// place: an edit asking for the learned denoiser (whose model runs for
-/// seconds and cannot stop part way), a picture's file (whose base is
-/// its decode),
-/// a frame whose base is the one in hand (`in_hand`, the open file and
-/// what its walks kept), or one already on the shelf. The base is a
-/// walk of the frame's list to it ([`Purpose::Prefetch`]); `ahead` is
-/// asked before each stage what has been asked of the worker since,
-/// and on anything but the open of this frame the prefetch stops there
-/// and nothing is kept. The CA and the lens correction run on `gpu`
-/// when there is one, which holds nothing of the base after; a device
-/// that declines the picture leaves this base to the CPU, and any other
-/// device error lets the context go for the session, as a develop's
-/// does. No base is made, or put, whose place on the shelf would push
-/// out a base of a file in `keep` (the list's own and the frame just
-/// left): the neighbor's size is known from its decode, and may be
-/// larger than the open frame's the depth was counted in.
+/// What making a base adds in memory where the learned denoiser is its
+/// demosaic, a pixel, over [`crate::memory::COST`]'s making: the
+/// network's picture beside the plain one, and a copy of it as its file
+/// is written, three floats each.
+pub(super) const LEARNED_MAKING: u64 = 24;
+
+/// A prefetch's models: the learned denoiser alone, and why it had no
+/// answer, which ends the walk there ([`Hold::give_way_inside`]) rather
+/// than have the engine's own denoise stand in.
+struct Asks<'a> {
+    learned: &'a mut dyn Denoises,
+    none: &'a RefCell<Option<NoLearned>>,
+    near: &'a Nearness,
+}
+
+impl crate::walk::Models for Asks<'_> {
+    fn can_denoise(&mut self, model: &'static greycard_ai::Model) -> Result<(), NoLearned> {
+        self.learned.there(model)
+    }
+
+    fn denoise(
+        &mut self,
+        model: &'static greycard_ai::Model,
+        frame: &greycard_core::raw::RawFrame,
+        prepared: &Prepared,
+    ) -> Result<Vec<f32>, NoLearned> {
+        self.denoise_until(model, frame, prepared, &|| false)
+    }
+
+    fn denoises_by(&mut self, model: &'static greycard_ai::Model) -> crate::walk::DenoisedBy {
+        self.learned.by(model)
+    }
+
+    fn denoise_until(
+        &mut self,
+        model: &'static greycard_ai::Model,
+        frame: &greycard_core::raw::RawFrame,
+        prepared: &Prepared,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Vec<f32>, NoLearned> {
+        let answer = self.learned.answer(model, frame, prepared, stop, self.near);
+        // Asked for something meanwhile, it is a give-way, and the frame
+        // is begun again.
+        if let Err(why) = &answer
+            && !stop()
+        {
+            *self.none.borrow_mut() = Some(why.clone());
+        }
+        answer
+    }
+
+    fn denoise_steps(&mut self) -> crate::walk::StepTimes {
+        self.learned.steps()
+    }
+
+    fn fill(
+        &mut self,
+        _: &greycard_edit::retouch::Patch,
+        _: &greycard_core::develop::retouch::Region,
+        _: &WorkingImage,
+    ) -> Option<crate::ai::FillValues> {
+        None
+    }
+
+    fn could_fill_more(&mut self, _: &Retouch, _: &WorkingImage) -> bool {
+        false
+    }
+
+    fn rasters(
+        &mut self,
+        _: crate::stages::Masks,
+        _: &Arc<WorkingImage>,
+        _: Option<crate::walk::Patched<'_>>,
+        _: &crate::walk::Meta,
+    ) -> crate::walk::Rasters {
+        crate::walk::Rasters::new()
+    }
+}
+
+/// Why the learned denoiser had no answer, for the log.
+fn no_answer(why: &NoLearned) -> String {
+    match why {
+        NoLearned::Missing(model) => format!("{} is not downloaded", model.name),
+        NoLearned::Failed(why) | NoLearned::Short(why) => why.clone(),
+    }
+}
+
+/// [`prefetch_with`] with no learned denoiser to be had.
+#[cfg(test)]
 pub(super) fn prefetch(
     n: &Neighbor,
     in_hand: Option<(&Path, &FrameKept)>,
@@ -965,6 +1108,44 @@ pub(super) fn prefetch(
     shelf: &mut Shelf,
     gpu: &mut Option<greycard_gpu::Context>,
     lenses: Option<&greycard_lens::Database>,
+    ahead: &dyn Fn(&Facts) -> Ahead,
+) -> Fetched {
+    let none = &mut super::ahead::NotHere;
+    prefetch_with(n, in_hand, keep, shelf, gpu, lenses, none, ahead)
+}
+
+/// Make neighbor `n`'s base and put it on `shelf`, as an open of it
+/// would make it under the edit it carries, unless it is not worth a
+/// place: an edit asking for a learned denoiser that is not here, a
+/// picture's file (whose base is its decode), a frame whose base is the
+/// one in hand (`in_hand`, the open file and what its walks kept), or one already on the shelf. The base is a
+/// walk of the frame's list to it ([`Purpose::Prefetch`]); `ahead` is
+/// asked before each stage what has been asked of the worker since,
+/// and on anything but the open of this frame the prefetch stops there
+/// and nothing is kept; on that open too inside the network's run, but
+/// near its end ([`Nearness`]). The CA and the lens correction run on `gpu`
+/// when there is one, which holds nothing of the base after; a device
+/// that declines the picture leaves this base to the CPU, and any other
+/// device error lets the context go for the session, as a develop's
+/// does. No base is made, or put, whose place on the shelf would push
+/// out a base of a file in `keep` (the list's own and the frame just
+/// left): the neighbor's size is known from its decode, and may be
+/// larger than the open frame's the depth was counted in.
+///
+/// An edit that asks for the learned denoiser has its answer from
+/// `learned`, which says whether the network may run where the disk
+/// cache has none. Without an answer no base is made and none stands in:
+/// the decode alone is kept for the open ([`Shelf::keep_decode`]), as it
+/// is where a run gave way, so it is not decoded again.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn prefetch_with(
+    n: &Neighbor,
+    in_hand: Option<(&Path, &FrameKept)>,
+    keep: &[PathBuf],
+    shelf: &mut Shelf,
+    gpu: &mut Option<greycard_gpu::Context>,
+    lenses: Option<&greycard_lens::Database>,
+    learned: &mut dyn Denoises,
     ahead: &dyn Fn(&Facts) -> Ahead,
 ) -> Fetched {
     let name = file_label(&n.path);
@@ -977,8 +1158,21 @@ pub(super) fn prefetch(
         ));
         Fetched::Skipped(why)
     };
-    if n.edit.noise.tier().is_some() {
-        return skipped("its edit asks for the learned denoiser".into());
+    // For either mosaic, which the decode will say, the Bayer one named.
+    let tier = n.edit.noise.tier();
+    if let Some(tier) = tier
+        && let Err(why) = [true, false]
+            .map(|xtrans| greycard_ai::denoiser_for(tier, xtrans))
+            .into_iter()
+            .flatten()
+            .map(|model| learned.there(model))
+            .reduce(Result::or)
+            .unwrap_or_else(|| Err(NoLearned::Failed("there is no such tier".into())))
+    {
+        return skipped(format!(
+            "its edit asks for the learned denoiser: {}",
+            no_answer(&why)
+        ));
     }
     if is_picture_path(&n.path) {
         return skipped("it is not a raw".into());
@@ -1006,10 +1200,18 @@ pub(super) fn prefetch(
     let mut stages_ran = Stages::new();
     // Hashed before the decode, as the worker's open hashes them.
     let ends = Ends::of(&n.path);
-    let (input, metadata) = match timed(&mut stages_ran, "decode", || super::decode::open(&n.path))
-    {
-        Ok((input, metadata)) => (input, Arc::new(metadata)),
-        Err(e) => return skipped(format!("its decode failed: {e:#}")),
+    // Decoded already, where its denoise was not to be had before.
+    let decoded = ends
+        .as_ref()
+        .and_then(|ends| shelf.decoded(&n.path, &key.stat, ends));
+    let (input, metadata) = match decoded {
+        Some(kept) => (kept.input, kept.metadata),
+        None => match timed(&mut stages_ran, "decode", || {
+            super::decode::open_for(&n.path, Opened::Background)
+        }) {
+            Ok((input, metadata)) => (input, Arc::new(metadata)),
+            Err(e) => return skipped(format!("its decode failed: {e:#}")),
+        },
     };
     if !input.is_raw() {
         return skipped("it is not a raw".into());
@@ -1044,7 +1246,8 @@ pub(super) fn prefetch(
             kind,
             super::shelf::Uses::of_frame(&n.edit, &facts).xtrans_blend,
         )
-        .saturating_add(sharpen);
+        .saturating_add(sharpen)
+        .saturating_add(tier.map_or(0, |_| pixels.saturating_mul(LEARNED_MAKING)));
     let made_room = match shelf.room_to_make(&key, (estimate, making), keep) {
         Ok(gone) => gone,
         Err(short) => {
@@ -1071,6 +1274,10 @@ pub(super) fn prefetch(
         /// Only cheap stages are left ([`only_cheap_left`]): the window
         /// at work is not given way to.
         cheap_tail: Cell<bool>,
+        /// Why the learned denoiser had no answer, once it had none.
+        none: &'a RefCell<Option<NoLearned>>,
+        /// How near its end the network's run is.
+        near: &'a Nearness,
     }
     impl Hold for Asked<'_> {
         fn give_way(&self, next: &Stage) -> bool {
@@ -1111,9 +1318,33 @@ pub(super) fn prefetch(
             }
         }
 
-        // Inside the highlight fill, the same ask, said nowhere.
+        // Inside the highlight fill, or between the learned denoiser's
+        // tiles, the same ask; and past a denoiser with no answer, the
+        // walk's end.
         fn give_way_inside(&self, _stage: &Stage) -> bool {
-            matches!((self.ahead)(self.facts), Ahead::Work | Ahead::Window)
+            if self.none.borrow().is_some() {
+                return true;
+            }
+            match (self.ahead)(self.facts) {
+                Ahead::Nothing => false,
+                // The user's step wins over all but the last tiles.
+                Ahead::ItsOpen => {
+                    let far = self.near.far();
+                    if far {
+                        self.to
+                            .set("it is the frame being opened, and the run is not near its end");
+                    }
+                    far
+                }
+                Ahead::Work => {
+                    self.to.set("the worker was asked for something");
+                    true
+                }
+                Ahead::Window => {
+                    self.to.set("the window is at work on the open frame");
+                    true
+                }
+            }
         }
 
         // A neighbor nobody waits on does not cost the session its
@@ -1122,6 +1353,8 @@ pub(super) fn prefetch(
             true
         }
     }
+    let none = RefCell::new(None);
+    let near = Nearness::default();
     let asked = Asked {
         path: &n.path,
         name: &name,
@@ -1130,23 +1363,61 @@ pub(super) fn prefetch(
         told: Cell::new(false),
         to: Cell::new("the worker was asked for something"),
         cheap_tail: Cell::new(false),
+        none: &none,
+        near: &near,
     };
     let edit = seeded(&n.edit, n.seed_blend, Some(&input));
     let purpose = Purpose::Prefetch;
     let steps = stages(&edit, &purpose, &facts, lenses);
     let places = plan(&steps, &purpose, gpu.is_some());
+    // Kept with the base, so the open of this frame need not decode it;
+    // or alone, where the learned denoiser had no answer.
+    let decoded = ends.map(|ends| Decoded {
+        input: input.clone(),
+        metadata,
+        ends,
+    });
+    let undenoised = |shelf: &mut Shelf, decoded: Option<Decoded>, why: &NoLearned| {
+        let kept = decoded.is_some_and(|d| shelf.keep_decode(&key, d));
+        let why = no_answer(why);
+        note(format!(
+            "the {side} frame, {name}, is not denoised ahead: {why}; its decode {}",
+            if kept { "is kept" } else { "is not kept" }
+        ));
+        Fetched::Undenoised(why)
+    };
+    // This mosaic's own model, before the walk has another stand in.
+    if let Some(why) = steps.ops().find_map(|s| match s {
+        Stage::Learned(model) => learned.there(model).err(),
+        _ => None,
+    }) {
+        return undenoised(shelf, decoded, &why);
+    }
+    let mut models = Asks {
+        learned,
+        none: &none,
+        near: &near,
+    };
     let mut kept = Kept::new();
     let walked = match walk(
         &steps,
         &places,
         &walking,
         &mut kept,
-        &mut NoModels,
+        &mut models,
         gpu,
         &asked,
     ) {
         Ok(walked) => walked,
         Err(Stopped::GaveWay(stage)) => {
+            if let Some(why) = none.borrow().as_ref() {
+                return undenoised(shelf, decoded, why);
+            }
+            if tier.is_some()
+                && let Some(d) = decoded
+            {
+                shelf.keep_decode(&key, d);
+            }
             note(format!(
                 "the prefetch of the {side} frame, {name}, abandoned before its {stage}: {}",
                 asked.to.get()
@@ -1167,12 +1438,6 @@ pub(super) fn prefetch(
         held.image = image.clone();
     }
     let key = key.decoded(&input);
-    // Kept with the base, so the open of this frame need not decode it.
-    let decoded = ends.map(|ends| Decoded {
-        input,
-        metadata,
-        ends,
-    });
     drop(walking);
     // As the shelf will hold it, its working copies let go.
     held.kept.shelve();
@@ -1182,7 +1447,8 @@ pub(super) fn prefetch(
             file_label(&out)
         ));
     }
-    // A prefetch makes no learned frame's base, so none stands in.
+    // A learned frame's base is of the denoiser's own answer: none
+    // stands in.
     if !shelf.put_decoded(key, held, false, decoded) {
         return skipped("its base is over the shelf's whole budget".into());
     }
@@ -1381,6 +1647,7 @@ mod tests {
             settling: false,
             quick: true,
             far: false,
+            at_rest: true,
             frame_open: true,
             device_lost: false,
         }
@@ -1583,6 +1850,77 @@ mod tests {
                 neighbor("z.CR3", Side::Previous),
             ],
         ))
+    }
+
+    /// The next frame sent back for the network's run is last in line,
+    /// once, behind every other neighbor, and may run only as the last:
+    /// it waits the whole quiet though a step opened the open frame, and
+    /// for the editor to be at rest; one of a list since replaced is not
+    /// sent back.
+    #[test]
+    fn the_next_frame_s_run_waits_behind_the_other_neighbors() {
+        let open = base(40, 30);
+        let shelf = Shelf::new(Budget::Bytes(size(40, 30) * 5));
+        let at = |idle: Duration, at_rest: bool| Idle {
+            untouched: true,
+            at_rest,
+            ..now(Some(3), Some(&open), false, Some(&shelf), idle)
+        };
+        let mut queued = both(3);
+        let fetch = |queued: &mut Option<Neighbors>, idle, at_rest| match due(
+            queued,
+            &mut None,
+            &at(idle, at_rest),
+        ) {
+            Due::Fetch(n) => Ok(*n),
+            Due::Wait(wait) => Err(wait),
+            Due::Nothing => panic!("due"),
+        };
+        let n = fetch(&mut queued, AFTER_A_STEP, true).expect("after a step");
+        let list = queued.as_mut().unwrap();
+        assert!(!list.may_run(), "another waits");
+        let round = list.round;
+        list.run_at_rest(n.clone(), round + 1);
+        assert_eq!(list.waiting.len(), 1, "another list's");
+        list.run_at_rest(n.clone(), round);
+        assert_eq!(list.next_step(), None);
+        assert_eq!(
+            fetch(&mut queued, AFTER_A_STEP, true),
+            Err(QUIET - AFTER_A_STEP),
+            "the whole quiet"
+        );
+        // The other first, at rest or not.
+        let other = fetch(&mut queued, QUIET, false).expect("the other");
+        assert_eq!(other.path, PathBuf::from("z.CR3"));
+        assert_eq!(fetch(&mut queued, QUIET, false), Err(QUIET), "not at rest");
+        assert_eq!(fetch(&mut queued, QUIET, true), Ok(n.clone()));
+        let list = queued.as_mut().unwrap();
+        assert!(list.may_run());
+        list.run_at_rest(n, round);
+        assert!(list.waiting.is_empty(), "once");
+    }
+
+    /// A run cut off goes behind a neighbor that gave way meanwhile, asks
+    /// twice the quiet each time, and is let go at the third cut.
+    #[test]
+    fn a_run_cut_off_stays_last_and_is_let_go_at_the_third() {
+        let mut list = both(3).unwrap();
+        let (b, z) = (
+            list.waiting.pop_front().unwrap(),
+            list.waiting.pop_front().unwrap(),
+        );
+        let round = list.round;
+        assert!(list.run_cut(b.clone(), round));
+        assert_eq!(list.quiet, QUIET * 2);
+        list.gave_way(z.clone(), round);
+        assert_eq!(list.waiting, [z, b.clone()]);
+        list.waiting.clear();
+        assert!(list.run_cut(b.clone(), round + 1), "another list's");
+        assert!(list.waiting.is_empty());
+        assert!(list.run_cut(b.clone(), round));
+        list.waiting.clear();
+        assert!(!list.run_cut(b, round), "the third");
+        assert!(list.waiting.is_empty() && !list.may_run());
     }
 
     /// The bytes of a base of `width` by `height`, as the shelf counts
@@ -1978,12 +2316,24 @@ mod tests {
             edit: Edit::default(),
             turn: 0,
             iso: None,
+            start: None,
         };
         let mut q = Queue::default();
         assert_eq!(
             ahead(&q, true, !q.keeps.is_empty(), &n, &facts(), None),
             Ahead::Nothing
         );
+        q.edges = Some(Job::Edges {
+            reach: Default::default(),
+            generation: 1,
+            again: false,
+        });
+        assert_eq!(
+            ahead(&q, true, !q.keeps.is_empty(), &n, &facts(), None),
+            Ahead::Work,
+            "the open frame's corners"
+        );
+        q.edges = None;
         q.masks_for.push_back(Frame::file("c.CR3"));
         assert_eq!(
             ahead(&q, true, !q.keeps.is_empty(), &n, &facts(), None),

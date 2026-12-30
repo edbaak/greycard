@@ -14,7 +14,7 @@ use crate::raw::{Orientation, RawFrame};
 mod buffers;
 mod focus;
 mod pef;
-mod rating;
+pub(crate) mod rating;
 pub mod rawler_backend;
 mod sequence;
 mod sony;
@@ -24,7 +24,7 @@ pub(crate) mod tiff_budget;
 mod transparency;
 pub mod xmp_crop;
 
-pub(crate) use buffers::Filled;
+pub(crate) use buffers::{Filled, physical_memory};
 pub use buffers::{
     aside, expire as expire_pooled, foreground, reads_aside, release_pooled, reserve,
     set_physical_memory,
@@ -44,9 +44,11 @@ pub use rawler_backend::{
     CameraWhite, IndexRead, MosaicRead, Probe, RawMetadata, RawlerDecoder, inside_decoder,
 };
 pub use style::{
-    Adaptive, AdaptiveKind, AdaptiveValue, CameraStyle, DngStart, IfdFacts, Maker, MapFacts,
-    dng_facts_stream, exposure_lift_path, exposure_lift_stream,
-    focal_length_35mm_path as focal_length_35mm, style_debug_path, style_debug_stream,
+    Adaptive, AdaptiveKind, AdaptiveValue, CameraStyle, DngStart, ExternalJpegStyle,
+    FujifilmRawRef, IfdFacts, Maker, MapFacts, dng_facts_stream, exposure_lift_path,
+    exposure_lift_stream, focal_length_35mm_path as focal_length_35mm, read_fujifilm_external_jpeg,
+    read_fujifilm_external_jpeg_with_ref, read_fujifilm_raw_ref, style_debug_path,
+    style_debug_stream,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use style::{LIFT_HEAD_READS, lift_heads_read_under};
@@ -70,6 +72,51 @@ pub fn preview_path(path: impl AsRef<Path>) -> Result<Option<(image::RgbImage, O
     rawler_backend::preview_path(path.as_ref())
 }
 
+/// A standalone JPEG file decoded to RGB alongside its EXIF orientation,
+/// for matching against an external camera JPEG beside a raw. When
+/// `long_edge` is set and the JPEG exceeds it, downscales in `u8` before
+/// returning so full-resolution 40–100 MP exports avoid huge `f32`
+/// buffers downstream. Refused, as every picture's decode is
+/// ([`crate::picture::picture_decoder`]), where it would hold more than
+/// one may take of the machine's memory; a panic in the decoder is this
+/// file's error.
+pub fn jpeg_preview_path(
+    path: impl AsRef<Path>,
+    long_edge: Option<u32>,
+) -> Result<(image::RgbImage, Orientation)> {
+    let path = path.as_ref();
+    rawler_backend::guarded(
+        || rawler_backend::half_copy_at(path),
+        || jpeg_preview(path, long_edge),
+    )
+}
+
+fn jpeg_preview(path: &Path, long_edge: Option<u32>) -> Result<(image::RgbImage, Orientation)> {
+    use image::ImageDecoder;
+    let orientation = style::jpeg_orientation_path(path);
+    let decoder = crate::picture::picture_decoder(image::ImageReader::with_format(
+        std::io::BufReader::new(std::fs::File::open(path)?),
+        image::ImageFormat::Jpeg,
+    ))?;
+    let (w, h) = decoder.dimensions();
+    let shrunk = long_edge.filter(|&max| w.max(h) > max);
+    match shrunk {
+        // The resize's first pass keeps the full width at the new
+        // height, in four floats a pixel.
+        Some(max) => {
+            let rows = (u64::from(h) * u64::from(max)).div_ceil(u64::from(w.max(h)));
+            decoder.beside(u64::from(w) * rows * 16)?;
+        }
+        None => decoder.beside_rgb8()?,
+    }
+    let mut img = image::DynamicImage::from_decoder(decoder)
+        .map_err(|e| crate::error::Error::Decode(e.to_string()))?;
+    if let Some(max) = shrunk {
+        img = img.resize(max, max, image::imageops::FilterType::Triangle);
+    }
+    Ok((img.into_rgb8(), orientation))
+}
+
 /// [`preview_path`] for a picture made `long_edge` or smaller: a file
 /// with several previews gives the smallest that size or past it; see
 /// `rawler_backend::preview_path_at_least`.
@@ -85,11 +132,11 @@ pub fn decode_path(path: impl AsRef<Path>) -> Result<RawFrame> {
     RawlerDecoder.decode_path(path.as_ref())
 }
 
-/// [`decode_path`] from the file read whole into memory, never mapped:
+/// [`decode_path`] with the file's read waiting its turn at the gate:
 /// for a pass over a folder's files (the thumbnails' quick develop of a
-/// raw with no preview), whose volume can go away under it.
-pub fn decode_path_unmapped(path: impl AsRef<Path>) -> Result<RawFrame> {
-    RawlerDecoder.decode_path_unmapped(path.as_ref())
+/// raw with no preview).
+pub fn decode_path_in_turn(path: impl AsRef<Path>) -> Result<RawFrame> {
+    RawlerDecoder.decode_path_in_turn(path.as_ref())
 }
 
 /// The frame and the metadata rawler read beside it, for an output that
@@ -121,8 +168,8 @@ pub fn probe_path(path: impl AsRef<Path>) -> Result<Probe> {
     rawler_backend::probe_path(path.as_ref())
 }
 
-/// A raw's as-shot white and calibrations without its samples; see
-/// `rawler_backend::white_path`.
+/// A raw's as-shot white and calibrations without its samples, in its
+/// turn at the gate; see `rawler_backend::white_path`.
 pub fn white_path(path: impl AsRef<Path>) -> Result<CameraWhite> {
     rawler_backend::white_path(path.as_ref())
 }
@@ -183,6 +230,7 @@ pub(crate) fn read_rest(r: &mut dyn std::io::Read, buf: &mut Vec<u8>) -> std::io
 pub(crate) fn read_file_counted(path: &Path) -> std::io::Result<(Vec<u8>, buffers::Permit)> {
     let size = std::fs::metadata(path)?.len();
     let permit = buffers::global().permit(size);
+    rawler_backend::note_whole_read(path);
     Ok((read_file(path)?, permit))
 }
 
@@ -329,7 +377,7 @@ pub fn index_read_path(path: impl AsRef<Path>) -> Result<rawler_backend::IndexRe
 /// for a reader that has not the index's read of it: from the pieces a
 /// metadata read on this thread kept ([`crate::kept`]), and otherwise
 /// from the file, its head and the few pieces the rating is in. The
-/// packet a JPEG, a TIFF, or a PNG picture embeds is read the same way,
+/// packet a JPEG, a TIFF, a PNG, or a JPEG XL picture embeds is read the same way,
 /// for the words another program wrote into it and the mark of an export
 /// of ours ([`embeds_packet`]). Nothing for
 /// any other file, or one that will not open.
@@ -370,22 +418,22 @@ pub fn camera_rating_read(path: impl AsRef<Path>) -> std::io::Result<CameraRatin
 }
 
 /// Whether the file at `path` may embed an XMP packet where
-/// [`camera_rating_read`] looks: a raw, a JPEG, a TIFF, or a PNG
-/// picture. A HEIF's item is not read.
+/// [`camera_rating_read`] looks: a raw, a JPEG, a TIFF, a PNG, or a
+/// JPEG XL picture. A HEIF's item is not read.
 pub fn embeds_packet(path: &Path) -> bool {
     is_raw_path(path)
         || path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-            ["jpg", "jpeg", "tif", "tiff", "png"].contains(&e.to_ascii_lowercase().as_str())
+            ["jpg", "jpeg", "tif", "tiff", "png", "jxl"].contains(&e.to_ascii_lowercase().as_str())
         })
 }
 
 /// Whether the packet the file at `path` embeds may hold words another
-/// program wrote (a title, keywords): a JPEG, a TIFF, or a DNG, the files
+/// program wrote (a title, keywords): a JPEG, a TIFF, a JPEG XL, or a DNG, the files
 /// Lightroom saves its metadata into. A camera's own raw keeps a packet
 /// for its stars alone, so a reader after words reads none of them.
 pub fn may_hold_words(path: &Path) -> bool {
     path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
-        ["jpg", "jpeg", "tif", "tiff", "dng"].contains(&e.to_ascii_lowercase().as_str())
+        ["jpg", "jpeg", "tif", "tiff", "jxl", "dng"].contains(&e.to_ascii_lowercase().as_str())
     })
 }
 
@@ -465,6 +513,28 @@ pub fn sequence_path(path: impl AsRef<Path>) -> Result<Option<Sequence>> {
     rawler_backend::guarded(
         || rawler_backend::half_copy_at(path),
         || sequence::sequence_stream(std::io::BufReader::new(std::fs::File::open(path)?)),
+    )
+}
+
+/// Whether the raw at `path` was shot with the camera set to bracket its
+/// exposures, by its maker note: a Canon CR3's BracketMode, which it
+/// writes whatever EXIF's `ExposureMode` says (1, manual, for a bracket
+/// shot in manual). `None` for any other file, and a note that does not
+/// say. Read from the file's head with no decode.
+pub fn exposure_bracket_path(path: impl AsRef<Path>) -> Result<Option<bool>> {
+    let path = path.as_ref();
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cr3"))
+    {
+        return Ok(None);
+    }
+    rawler_backend::guarded(
+        || rawler_backend::half_copy_at(path),
+        || {
+            let file = std::fs::File::open(path)?;
+            Ok(style::canon_brackets(std::io::BufReader::new(file)))
+        },
     )
 }
 
@@ -849,7 +919,11 @@ pub fn owns_short_names<P: AsRef<Path>>(raw: &Path, names: impl IntoIterator<Ite
 /// [`short_names`] over `raw`'s folder as it is now; [`ShortNames::Alone`]
 /// for a folder that will not read.
 pub fn short_names_on_disk(raw: &Path) -> ShortNames {
-    let Some(names) = raw.parent().and_then(|d| crate::kept::names_in(d).ok()) else {
+    let names = raw
+        .parent()
+        .zip(raw.file_name())
+        .and_then(|(dir, name)| crate::kept::same_stem_in(dir, name).ok());
+    let Some(names) = names else {
         return ShortNames::Alone;
     };
     short_names(raw, names.into_iter().map(std::path::PathBuf::from))
@@ -1051,29 +1125,38 @@ pub fn stance_without_whole_read(path: impl AsRef<Path>) -> Result<Stance> {
     stance_path(path)
 }
 
-/// Count from now, on every thread, the raws under `dir` memory-mapped:
-/// for a test that a read meant for a volume that can go away
+/// Count from now, on every thread, the raws under `dir` read whole for
+/// the frame the user waits on, ahead of the gate: for a test that a read
+/// made for every file of a folder
 /// ([`probe_and_stance_counted`], [`probe_ends_path`], what the index
-/// and the thumbnails read) never maps one.
-pub fn watch_maps_under(dir: &Path) {
-    rawler_backend::watch_maps_under(dir)
+/// and the thumbnails read) waits its turn.
+pub fn watch_direct_reads_under(dir: &Path) {
+    rawler_backend::watch_direct_reads_under(dir)
 }
 
-/// How many raws under `dir` were memory-mapped since
-/// [`watch_maps_under`].
-pub fn maps_under(dir: &Path) -> u64 {
-    rawler_backend::maps_under(dir)
+/// How many raws under `dir` were read ahead of the gate since
+/// [`watch_direct_reads_under`].
+pub fn direct_reads_under(dir: &Path) -> u64 {
+    rawler_backend::direct_reads_under(dir)
+}
+
+/// How many raws under `dir` were read whole, in turn or not, since
+/// [`watch_direct_reads_under`].
+pub fn whole_reads_under(dir: &Path) -> u64 {
+    rawler_backend::whole_reads_under(dir)
 }
 
 /// The orientation tag a file carries, raw or picture, without
-/// decoding a pixel of it. A raw's is its probe's, read from its ends
-/// where its format allows ([`probe_ends_path`]) and never mapped: the
-/// tag the stance reads, from the same metadata, at a fraction of the
-/// bytes. A picture's, or a file named as neither, is the stance's.
+/// decoding a pixel of it. A raw's is its probe's, read from the pieces
+/// of the file its metadata is in ([`probe_pieces_counted`]) and never
+/// mapped: the tag the stance reads, from the same metadata, at a
+/// fraction of the bytes, the whole file read only where the pieces do
+/// not give it. A picture's, or a file named as neither, is the
+/// stance's.
 pub fn orientation_path(path: impl AsRef<Path>) -> Result<Orientation> {
     let path = path.as_ref();
     if is_raw_path(path) && !crate::picture::is_picture_path(path) {
-        return Ok(probe_ends_path(path)?.orientation);
+        return Ok(probe_pieces_counted(path)?.0.orientation);
     }
     Ok(stance_path(path)?.orientation)
 }
@@ -1081,6 +1164,42 @@ pub fn orientation_path(path: impl AsRef<Path>) -> Result<Orientation> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    /// A JPEG beside a raw is read as every picture is: one too short a
+    /// file for the size its frame claims is refused before its pixels
+    /// are set aside, and a panic in the decoder is that file's error.
+    #[test]
+    fn a_jpeg_beside_a_raw_is_judged_and_guarded() {
+        let dir = std::env::temp_dir().join(format!("greycard-ext-jpeg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.jpg");
+        image::RgbImage::from_pixel(400, 200, image::Rgb([90, 120, 150]))
+            .save(&path)
+            .unwrap();
+        let (rgb, _) = super::jpeg_preview_path(&path, Some(100)).unwrap();
+        assert_eq!(rgb.dimensions(), (100, 50));
+        let (rgb, _) = super::jpeg_preview_path(&path, None).unwrap();
+        assert_eq!(rgb.dimensions(), (400, 200));
+
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        super::rawler_backend::tests::RAWLER_PANICS.set(true);
+        let panicked = super::jpeg_preview_path(&path, Some(100));
+        super::rawler_backend::tests::RAWLER_PANICS.set(false);
+        std::panic::set_hook(hook);
+        let why = panicked.expect_err("a panic is an error").to_string();
+        assert!(why.contains("gave up"), "{why}");
+
+        let mut bytes = std::fs::read(&path).unwrap();
+        let sof = bytes.windows(2).position(|w| w == [0xff, 0xc0]).unwrap();
+        bytes[sof + 5..sof + 9].copy_from_slice(&[0x1f, 0x40, 0x1f, 0x40]);
+        std::fs::write(&path, &bytes).unwrap();
+        let why = super::jpeg_preview_path(&path, Some(100))
+            .expect_err("8000 by 8000 pixels in a file of a few KB")
+            .to_string();
+        assert!(why.contains("8000 by 8000"), "{why}");
+        crate::testing::remove_dir_retry(&dir);
+    }
 
     /// A stem's short names are a lone raw's, an ORF's over its ORI,
     /// and nobody's between two raws that are not siblings; an ORI's

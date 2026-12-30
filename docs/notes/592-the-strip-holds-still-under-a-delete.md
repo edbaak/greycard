@@ -54,3 +54,16 @@ now sets the flag too; it is `rows-held`, since the list is no longer
 only the old one less some frames but the old one changed in place,
 folded or unfolded. Unstacking makes the row longer, and the hold
 within the row is the same rule.
+
+**2026-12-28.** The hold was undone a moment later: after the list
+changed, the grid and the strip went to the selected frame wherever it
+was, so a stack's badge clicked far from the selection sent the view
+there (to the top of the folder, when the first frame was the one
+selected). A badge now leaves the view it was clicked in where it is;
+the other view keeps the selected frame in sight only if it was
+showing it. A fold from a far member's badge brings the stack's top
+into view by the least scroll, since the thing clicked would otherwise
+be gone. A version arriving from a read off the window's thread, and a
+stack healed after a rename on disk, hold both views the same way. S
+and the stack's menu commands act on the selected frame and still go
+to it.

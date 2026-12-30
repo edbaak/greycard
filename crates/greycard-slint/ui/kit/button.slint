@@ -183,7 +183,7 @@ export component PanelButton inherits Rectangle {
     if root.has-menu: Image {
         x: root.width - root.chevron-w + Theme.space-2;
         source: @image-url("../icons/chevron-down.svg");
-        colorize: !root.enabled ? Theme.text-muted : root.primary ? #101010 : Theme.text-secondary;
+        colorize: !root.enabled ? Theme.text-muted : root.primary && root.destructive ? Theme.on-warn : root.primary ? Theme.on-accent : Theme.text-secondary;
         width: Theme.icon;
         height: Theme.icon;
     }
@@ -212,7 +212,9 @@ export component PanelButton inherits Rectangle {
             // Disabled while it held the focus: its own keys taken and
             // nothing done, as a Switch's.
             if (e.text == " " || e.text == Key.Return) {
-                if (root.enabled) { root.clicked(); }
+                // Held, one click: Done reached by a click with Space
+                // down would open and close the crop at each repeat.
+                if (root.enabled && !e.repeat) { root.clicked(); }
                 return accept;
             }
             return ButtonKeys.pass(e) ? accept : reject;

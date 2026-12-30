@@ -235,7 +235,10 @@ impl<'a> Pace<'a> {
         self.submits += 1;
         self.longest = self.longest.max(took);
         if self.cap(kernel).is_none_or(|cap| 2.0 * units >= cap) {
-            self.rate[kernel] = Some((took.as_secs_f64() / units.max(1.0), units));
+            let short = crate::pace::is_short(self.budget);
+            let known = self.rate[kernel].map(|(rate, _)| rate);
+            let rate = took.as_secs_f64() / units.max(1.0);
+            self.rate[kernel] = Some((crate::pace::rate_after(short, known, rate), units));
         }
     }
 }
@@ -473,8 +476,8 @@ impl Context {
         // the pace.
         let timed = |pace: &mut Pace, kernel: usize, encoder: wgpu::CommandEncoder, units| {
             let started = Instant::now();
-            self.queue.submit(Some(encoder.finish()));
-            self.wait()?;
+            let sent = self.queue.submit(Some(encoder.finish()));
+            self.wait_for(sent)?;
             pace.took(kernel, units, started.elapsed());
             if (pace.give_way)() {
                 return Err(Error::GaveWay);

@@ -1,5 +1,6 @@
 //! The worker's thread: the loop that takes the queue's jobs in turn.
 
+use super::ahead;
 use super::handle::{Holds, holds};
 use super::prefetch::{self, Due, Fetched};
 use super::shelf::{Decoded, Ends, FileKey, Shelf};
@@ -13,10 +14,10 @@ enum Made {
     Done(crate::queue::Done),
     Write {
         unwritten: Box<super::export::Unwritten>,
-        path: PathBuf,
+        /// Where it goes, as the policy had it before the develop.
+        resolved: greycard_core::output::Resolved,
         /// When the frame was begun, for the seconds it took.
         start: Instant,
-        note: Option<String>,
         left_out: Vec<String>,
         /// A run made less than it asks for, for the card's memory
         /// ([`Ai::take_stepped_down`]): the file gets no fingerprint.
@@ -78,9 +79,14 @@ pub(super) fn left_out_words(
         ));
     }
     for (name, why) in &fills.failed {
-        out.push(format!(
-            "fill {name}: the fill model failed ({why}); left as it was"
-        ));
+        // Neither is a failure of the model's: the reason says it whole.
+        out.push(
+            if fills.no_memory.contains(name) || fills.cut_short.contains(name) {
+                format!("fill {name}: {why}; left as it was")
+            } else {
+                format!("fill {name}: the fill model failed ({why}); left as it was")
+            },
+        );
     }
     // The window's develop: an export says its own, naming the stages.
     if let DepthReport::Missing(why) = &fills.depth {
@@ -170,7 +176,8 @@ pub(super) fn run(
     // The same for a person picked on one frame and looked for on the
     // others (`Job::PersonOn`), dropped when none is waiting.
     let mut people_ai: Option<Ai> = None;
-    let cache = greycard_ai::DenoiseCache::user()
+    #[cfg_attr(not(test), allow(unused_mut))]
+    let mut cache = greycard_ai::DenoiseCache::user()
         .inspect_err(|e| tracing::warn!("no denoise cache: {e}"))
         .ok();
     let mut input: Option<Input> = None;
@@ -274,6 +281,9 @@ pub(super) fn run(
     // window showed it: the whole sharpen is to follow. A develop asked
     // for gives it up, and makes its own.
     let mut whole_due: Option<WholeDue> = None;
+    // A test's learned denoiser for the neighbors.
+    #[cfg(test)]
+    let mut denoises_by_test: Option<Box<dyn DenoisesByTest>> = None;
     // What a test has the open frame's fills let go of the card, where
     // the worker has no device.
     #[cfg(test)]
@@ -302,7 +312,7 @@ pub(super) fn run(
     // meanwhile; dropped first as the worker goes, its last frame
     // written and said.
     let mut writer = super::writer::Writer::default();
-    loop {
+    'jobs: loop {
         let mut device = None;
         let mut built = None;
         // A lost device, found by the ops (a wait that failed, an op's
@@ -337,6 +347,8 @@ pub(super) fn run(
                 // everything it holds are dropped here, on the thread
                 // that made them, before the process goes.
                 if q.stopping {
+                    // A merge waiting on us is held to what is free.
+                    q.merge_asks.clear();
                     // A save still waiting for the editor's quiet
                     // (`keep::due`) is made now, from what is in hand.
                     if let Some(job) = q.keeps.pop_front() {
@@ -362,6 +374,10 @@ pub(super) fn run(
                     test_store = Some(store);
                 }
                 #[cfg(test)]
+                if let Some(d) = q.denoises_by_test.take() {
+                    denoises_by_test = Some(d);
+                }
+                #[cfg(test)]
                 if let Some(v) = q.fill_by_test.take() {
                     ai.fill_by_test = Some(v);
                 }
@@ -384,6 +400,10 @@ pub(super) fn run(
                     });
                 }
                 #[cfg(test)]
+                if let (Some(shelf), Some(let_go)) = (shelf.as_mut(), q.let_go_by_test.take()) {
+                    shelf.let_go_by_test(let_go);
+                }
+                #[cfg(test)]
                 if let Some((free, freed)) = q.free_by_test.take() {
                     free_by_test_at = Some(free);
                     ai.free_memory_by_test = Some(free);
@@ -394,6 +414,10 @@ pub(super) fn run(
                     ]);
                 }
                 #[cfg(test)]
+                if let Some(v) = q.lama_by_test.take() {
+                    ai.fill_by_test = Some(v);
+                }
+                #[cfg(test)]
                 if let Some(held) = q.held_by_test.take() {
                     ai.held_by_test = Some(held);
                 }
@@ -402,12 +426,35 @@ pub(super) fn run(
                     ai.unet_by_test = Some(unet);
                 }
                 #[cfg(test)]
+                if let Some((load, tiling, at)) = q.denoiser_by_test.take() {
+                    ai.denoiser_by_test = Some(load);
+                    ai.tiling_by_test = Some(tiling);
+                    cache = Some(at);
+                }
+                #[cfg(test)]
+                if let Some(held) = q.others_by_test.take() {
+                    for (at, held) in [&mut people_ai, &mut set_ai, &mut masks_ai]
+                        .into_iter()
+                        .zip(held)
+                    {
+                        *at = held.then(|| fresh_ai(&test_store));
+                    }
+                }
+                #[cfg(test)]
                 if let Some(available) = q.available_by_test.take() {
                     available_by_test = Some(available);
                 }
                 #[cfg(test)]
+                q.rooms_lent_by_test.append(&mut ai.rooms_lent_by_test);
+                #[cfg(test)]
                 if let Some(here) = q.here_by_test.take() {
                     here_by_test = Some(here);
+                    // The models' guards count the same machine.
+                    ai.machine_by_test = here.fitted_ram().map(|ram| crate::ai::SharedMachine {
+                        ram,
+                        available: None,
+                        apple: true,
+                    });
                     // Offered WebGPU, as the remove wants.
                     ai.set_providers_by_test(vec![
                         greycard_ai::Provider::WebGpu,
@@ -467,6 +514,33 @@ pub(super) fn run(
                         }
                     }
                 }
+                // A merge short of memory, before the next job takes any:
+                // what can be made again let go, off the lock. The
+                // sessions stay for a round of fills under way.
+                if let Some(ask) = q.merge_asks.pop_front() {
+                    q.doing = Some(("a merge's memory", Instant::now()));
+                    drop(q);
+                    let here = unified::Here::of(here_by_test).or_by(gpu.as_ref());
+                    super::merge_memory::answer(
+                        ask,
+                        super::merge_memory::Held {
+                            base: base.as_mut(),
+                            shelf: shelf.as_mut(),
+                            open: opened_path.as_deref(),
+                            models: fills_due
+                                .is_none()
+                                .then_some((&mut ai, [&mut people_ai, &mut set_ai, &mut masks_ai])),
+                            shared: here.fitted_ram().is_some(),
+                        },
+                    );
+                    q = lock.lock().expect("worker queue");
+                    continue;
+                }
+                if q.merges_hold == 0
+                    && let Some(shelf) = shelf.as_mut()
+                {
+                    shelf.hold_no_more();
+                }
                 // A save's pictures once the editor is quiet, so their
                 // read back is not on the card while a slider moves;
                 // before anything that would replace the picture they
@@ -479,6 +553,13 @@ pub(super) fn run(
                     },
                     Err(wait) => wait,
                 };
+                // A loss told while we waited here is taken up before the
+                // develop, not after: planned with the lost device, a
+                // switch of the denoiser off would start from the pair
+                // the device made, and keep it.
+                if q.develop.is_some() && q.gpu_lost.is_some() && !gpu_gone {
+                    continue 'jobs;
+                }
                 if let Some(job) = q.develop.take() {
                     break job;
                 }
@@ -582,6 +663,24 @@ pub(super) fn run(
                         generation: due.generation,
                     };
                 }
+                // What the crop leaves empty past the picture's edge, once
+                // the picture is the edit's (its fills made, its whole
+                // sharpen done) and the editor is quiet: a drag turns the
+                // frame through many reaches, and each is a model run.
+                let edges_in = if q.edges.is_some() && fills_due.is_none() && whole_due.is_none() {
+                    let left = super::keep::QUIET.checked_sub(edited.idle_for());
+                    match left.filter(|d| !d.is_zero()) {
+                        Some(left) => Some(left),
+                        None => break q.edges.take().expect("looked at above"),
+                    }
+                } else {
+                    None
+                };
+                // A save's pictures and these, whichever is due sooner.
+                let keep_in = match (keep_in, edges_in) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
                 // An export before a person looked for: the export was
                 // asked first and is the thing delivered, while a frame
                 // the run has not reached yet can still be picked by
@@ -626,6 +725,27 @@ pub(super) fn run(
                         ai.held_beside(unified::Here::of(here_by_test).fitted_ram().is_some()),
                     );
                 }
+                // The learned pair kept while the denoiser is off, only
+                // in the room all of the above leaves.
+                if let (Some(shelf), Some(b)) = (shelf.as_ref(), base.as_mut()) {
+                    let pair = b.kept.rested_pair_bytes();
+                    let edit = b.developed_as.as_ref().map_or(&b.edit, |(e, _)| e);
+                    if pair > 0
+                        && !shelf.has_room_for_rested(
+                            pair,
+                            crate::memory::pixels(&b.facts),
+                            super::shelf::Gpu::of(gpu.as_ref()),
+                            super::shelf::Uses::of_frame(edit, &b.facts),
+                        )
+                    {
+                        shelf.let_go_rested(b);
+                        tracing::debug!(
+                            "the learned pair of a frame with its denoiser off let go: no room \
+                             for its {} MB",
+                            pair / 1_000_000
+                        );
+                    }
+                }
                 let untouched = rested.is_some_and(|at| !edited.touched_after(at));
                 let quick = gpu.is_some() && longest_stage.quick();
                 // Whether the next frame is on a share, asked once a list
@@ -652,7 +772,16 @@ pub(super) fn run(
                     q = lock.lock().expect("worker queue");
                     continue;
                 }
+                let at_rest = ahead::at_rest(
+                    [
+                        q.settling.is_some(),
+                        fills_due.is_some(),
+                        whole_due.is_some(),
+                    ],
+                    [&people_ai, &set_ai, &masks_ai],
+                );
                 let now = prefetch::Idle {
+                    at_rest,
                     landed,
                     open: base.as_ref(),
                     decode: input.as_ref().map_or(0, super::shelf::kept_bytes),
@@ -666,7 +795,13 @@ pub(super) fn run(
                     frame_open: edited.any_open(),
                     device_lost: q.gpu_lost.is_some(),
                 };
-                let due = prefetch::due(&mut q.neighbors, &mut depth_said, &now);
+                // None into what a merge was let have; it wakes us when
+                // it is over.
+                let due = if q.merges_hold > 0 {
+                    Due::Nothing
+                } else {
+                    prefetch::due(&mut q.neighbors, &mut depth_said, &now)
+                };
                 prefetch::settle_reservation(&due, &edited, wake);
                 match due {
                     Due::Fetch(n) => {
@@ -696,6 +831,16 @@ pub(super) fn run(
                             .as_ref()
                             .map(|w| (w.round, prefetch::keep(w, left_path.as_deref())))
                             .unwrap_or_default();
+                        // Whether the learned denoiser's network may run
+                        // for it, should its edit ask for one the disk
+                        // has no answer of: after the whole quiet, never
+                        // the short wait after a step.
+                        let next = q
+                            .neighbors
+                            .as_ref()
+                            .filter(|w| ahead::is_next(&n, w.heading));
+                        let run = next.is_some_and(|w| at_rest && idle >= w.quiet && w.may_run());
+                        let next = next.is_some();
                         q.doing = Some(("a neighbor's prefetch", Instant::now()));
                         drop(q);
                         let generation = landed;
@@ -757,14 +902,9 @@ pub(super) fn run(
                         // a base it skips as shelved among them.
                         shelf.bring_forward(&keep);
                         // The longest it runs between two asks.
-                        let asked_at = std::cell::Cell::new(Instant::now());
-                        let longest = std::cell::Cell::new(std::time::Duration::ZERO);
-                        let ran = || {
-                            let since = asked_at.replace(Instant::now()).elapsed();
-                            longest.set(longest.get().max(since));
-                        };
+                        let clock = ahead::StageClock::new();
                         let ahead = |facts: &crate::stages::Facts| {
-                            ran();
+                            clock.tick();
                             let q = lock.lock().expect("worker queue");
                             prefetch::with_window(
                                 prefetch::ahead(
@@ -779,20 +919,41 @@ pub(super) fn run(
                             )
                         };
                         let held = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            prefetch::prefetch(
-                                &ready,
-                                in_hand,
-                                &keep,
-                                shelf,
-                                &mut gpu,
-                                lenses.as_deref(),
-                                &ahead,
-                            )
+                            ai.shorts_apart(|ai| {
+                                let models = WorkerModels::new(ai, cache.as_ref(), &deliver, 0);
+                                let mut own = ahead::Own {
+                                    models,
+                                    run,
+                                    clock: &clock,
+                                };
+                                let learned: &mut dyn ahead::Denoises = &mut own;
+                                #[cfg(test)]
+                                let learned = match denoises_by_test.as_mut() {
+                                    Some(d) => {
+                                        d.may_run(run);
+                                        let d: &mut dyn ahead::Denoises = d.as_mut();
+                                        d
+                                    }
+                                    None => learned,
+                                };
+                                prefetch::prefetch_with(
+                                    &ready,
+                                    in_hand,
+                                    &keep,
+                                    shelf,
+                                    &mut gpu,
+                                    lenses.as_deref(),
+                                    learned,
+                                    &ahead,
+                                )
+                            })
                         }));
-                        ran();
+                        clock.tick();
                         match &held {
-                            Ok(Fetched::Landed) => longest_stage.ran(longest.get(), false),
-                            Ok(Fetched::Abandoned(..)) => longest_stage.ran(longest.get(), true),
+                            Ok(Fetched::Landed) => longest_stage.ran(clock.longest(), false),
+                            Ok(Fetched::Abandoned(..)) => {
+                                longest_stage.ran(clock.longest(), true);
+                            }
                             _ => {}
                         }
                         edited.set_prefetching(false);
@@ -815,7 +976,7 @@ pub(super) fn run(
                             // new one, and made under the old it would sit
                             // on the shelf past the drop, taking the room
                             // of the frame just left.
-                            Ok(Fetched::Abandoned(_, facts)) => {
+                            Ok(Fetched::Abandoned(stage, facts)) => {
                                 let moved =
                                     prefetch::moved_under(&q, &ready, &facts, lenses.as_deref());
                                 if moved {
@@ -828,7 +989,26 @@ pub(super) fn run(
                                     && let Some(waiting) = q.neighbors.as_mut()
                                     && Some(waiting.generation) == generation
                                 {
-                                    waiting.gave_way(n, round);
+                                    if stage != "learned denoiser" || !run {
+                                        waiting.gave_way(n, round);
+                                    } else if !waiting.run_cut(n, round) {
+                                        prefetch::note(format!(
+                                            "the next frame, {}, is not denoised ahead: \
+                                             cut off {} times",
+                                            file_label(&ready.path),
+                                            prefetch::CUTS_MOST
+                                        ));
+                                    }
+                                }
+                            }
+                            // The next frame's denoise is not on disk:
+                            // begun again to run the network, once the
+                            // others are made and the editor is at rest.
+                            Ok(Fetched::Undenoised(_)) if next && !run => {
+                                if let Some(waiting) = q.neighbors.as_mut()
+                                    && Some(waiting.generation) == generation
+                                {
+                                    waiting.run_at_rest(n, round);
                                 }
                             }
                             Ok(_) => {}
@@ -953,12 +1133,20 @@ pub(super) fn run(
             ),
             job => (job, None),
         };
+        // Its slider is held, whether or not it is made reduced.
+        let (under_slider, held_by) = (held_by.is_some(), held_by.flatten());
+        // Whether the last of a drag's prints is what this one is to show.
+        let mut print_up = false;
         if held_by.is_none()
             && matches!(
                 job,
                 Job::Open { .. } | Job::Develop { .. } | Job::DevelopAside { .. }
             )
         {
+            if let Job::Develop { edit, turn, .. } = &job {
+                let seen = lock.lock().expect("worker queue").seen;
+                print_up = super::held::print_up(held_frame.as_ref(), edit, *turn % 4, seen);
+            }
             held_frame = None;
         }
         // A develop asked for gives up the fills of the last; any job
@@ -1059,6 +1247,7 @@ pub(super) fn run(
             edit,
             turn,
             iso,
+            start,
         } = job
         {
             let hand = InHand {
@@ -1074,6 +1263,7 @@ pub(super) fn run(
                 edit,
                 turn,
                 iso,
+                start,
             };
             let held = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 keep_open(
@@ -1246,6 +1436,13 @@ pub(super) fn run(
             // Taken before the walk reads anything it names: a file
             // that changes after is then a fingerprint that differs.
             let print = crate::fingerprint::of(&set, &frame, lens_name.as_deref());
+            // The shelf lent to the frame's fills, which may need the
+            // memory of its bases, and that of a learned pair resting
+            // beside the open frame before any of them.
+            if let (Some(shelf), Some(b)) = (shelf.as_ref(), base.as_mut()) {
+                shelf.let_go_rested(b);
+            }
+            let lent = Arc::new(Mutex::new(shelf.take()));
             let mut work = || {
                 // The name the policy chose, which the status line says:
                 // the one written, not the one asked for; taken once a
@@ -1255,7 +1452,7 @@ pub(super) fn run(
                 deliver(Outcome::SetFrameStarted {
                     set: set.clone(),
                     index,
-                    name: file_label(resolved.path().unwrap_or(&frame.out)),
+                    name: file_label(resolved.path().unwrap_or(resolved.asked())),
                 });
                 // Short after its tries, the frame is tried once more
                 // with the card given back across the worker's models:
@@ -1285,16 +1482,16 @@ pub(super) fn run(
                         ai.free_memory_by_test = free_by_test_at;
                     }
                     ai.set_card_release(release);
+                    ai.set_shelf_let_go(Some(unified::shelf_let_go(&lent, opened_path.clone())));
                     // A step-down an earlier job met is not this try's.
                     ai.take_stepped_down();
                     if let Some(o) = set_ai.as_mut() {
                         o.take_stepped_down();
                     }
                     let held = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        let note = resolved.note();
                         let Some(path) = resolved.path().map(std::path::Path::to_path_buf) else {
                             return Made::Done(crate::queue::Done::Skipped {
-                                path: frame.out.clone(),
+                                path: resolved.asked().to_path_buf(),
                             });
                         };
                         // A subfolder (from Subfolder or a Name pattern with
@@ -1344,9 +1541,11 @@ pub(super) fn run(
                                 &mut gpu,
                                 Written {
                                     settings: set.settings.clone(),
-                                    path: path.clone(),
                                     source: opened_path.clone(),
                                     metadata: metadata.clone(),
+                                    camera: input
+                                        .as_ref()
+                                        .and_then(|i| i.identity().2.camera.clone()),
                                     time_shift: frame.time_shift,
                                     said: (*frame.said).clone(),
                                 },
@@ -1359,6 +1558,10 @@ pub(super) fn run(
                             other.set_cpu_fallback(fall);
                             other.set_fill_fallback(fall);
                             other.set_card_release(gpu.as_ref().map(card_release));
+                            other.set_shelf_let_go(Some(unified::shelf_let_go(
+                                &lent,
+                                opened_path.clone(),
+                            )));
                             ai.lend_parts(other);
                             let written = export_other(
                                 &frame,
@@ -1375,7 +1578,7 @@ pub(super) fn run(
                                 &mut gpu,
                                 &deliver,
                                 &set.settings,
-                                (&path, set.stop()),
+                                set.stop(),
                             );
                             other.lend_parts(&mut ai);
                             written.map(|(edit, unwritten, left_out)| {
@@ -1386,9 +1589,8 @@ pub(super) fn run(
                         match written {
                             Ok((unwritten, left_out)) => Made::Write {
                                 unwritten: Box::new(unwritten),
-                                path,
+                                resolved: resolved.clone(),
                                 start,
-                                note,
                                 left_out,
                                 stepped: ai.take_stepped_down()
                                     | set_ai.as_mut().is_some_and(Ai::take_stepped_down),
@@ -1403,8 +1605,10 @@ pub(super) fn run(
                         }
                     }));
                     ai.set_card_release(None);
+                    ai.set_shelf_let_go(None);
                     if let Some(o) = set_ai.as_mut() {
                         o.set_card_release(None);
+                        o.set_shelf_let_go(None);
                     }
                     let short = ai.short_failed() || set_ai.as_ref().is_some_and(Ai::short_failed);
                     if !tried_again
@@ -1458,6 +1662,7 @@ pub(super) fn run(
             } else {
                 work()
             };
+            shelf = unified::take_lent(&lent);
             // The frame's depth map, made for its lens blur: the
             // thumbnails the reduced develop made without it are made
             // again with it.
@@ -1528,9 +1733,9 @@ pub(super) fn run(
                 set,
                 index,
                 label,
-                source: frame.source,
+                source: frame.source.clone(),
                 edit: rendered,
-                version: frame.version.map(|v| v.id),
+                version: frame.version.as_ref().map(|v| v.id.clone()),
             };
             // The frame is said, and the set after its last, once its
             // file is written: on the writer's thread while the next
@@ -1540,18 +1745,13 @@ pub(super) fn run(
                 Made::Done(done) => writer.settle(owed, done, &deliver),
                 Made::Write {
                     unwritten,
-                    path,
+                    resolved,
                     start,
-                    note,
                     left_out,
                     stepped,
                 } => {
                     let held = unwritten.held();
-                    let reserve = super::writer::reserve(
-                        unwritten.developed(),
-                        crate::memory::Gpu::of(gpu.as_ref()),
-                        crate::memory::Uses::of(&owed.edit),
-                    );
+                    let reserve = unwritten.next(crate::memory::Gpu::of(gpu.as_ref()));
                     // What the system read, never the whole memory
                     // standing in for it.
                     let available = greycard_ai::ram::measured_available();
@@ -1574,22 +1774,44 @@ pub(super) fn run(
                     // A file written without something its edit names, or
                     // with a run made less for the card's memory, gets no
                     // fingerprint: no later export can take it for current.
-                    let fingerprint = (left_out.is_empty() && !stepped).then_some(print);
-                    let work: super::writer::Work = Box::new(move || match unwritten.write() {
-                        // What the record will know the file by, hashed as
-                        // it was written.
-                        Ok((bytes, hash)) => crate::queue::Done::Exported {
-                            path,
+                    let fingerprint = (left_out.is_empty() && !stepped).then(|| print.clone());
+                    let set = owed.set.clone();
+                    let work: super::writer::Work = Box::new(move || {
+                        use crate::queue::Done;
+                        let began = Instant::now();
+                        let bytes = match unwritten.encode() {
+                            Ok(bytes) => bytes,
+                            Err(message) => return Done::Failed { message },
+                        };
+                        // Where it went, which another program's file put
+                        // there since may have changed.
+                        let resolved =
+                            match crate::queue::put(&set, &frame, &print, resolved, &bytes) {
+                                Ok(resolved) => resolved,
+                                Err(message) => return Done::Failed { message },
+                            };
+                        let Some(path) = resolved.path() else {
+                            return Done::Skipped {
+                                path: resolved.asked().to_path_buf(),
+                            };
+                        };
+                        tracing::info!(
+                            "encoded and written in {:.2} s",
+                            began.elapsed().as_secs_f64()
+                        );
+                        Done::Exported {
+                            path: path.to_path_buf(),
                             seconds: start.elapsed().as_secs_f64(),
-                            note,
+                            note: resolved.note(),
                             left_out,
+                            // What the record will know the file by: the
+                            // bytes that went to the disk.
                             proof: crate::queue::Proof {
                                 fingerprint,
-                                bytes: Some(bytes),
-                                hash: Some(hash),
+                                bytes: Some(bytes.len() as u64),
+                                hash: Some(blake3::hash(&bytes).to_hex().to_string()),
                             },
-                        },
-                        Err(message) => crate::queue::Done::Failed { message },
+                        }
                     });
                     writer.hand(owed, work, &deliver, beside);
                 }
@@ -1598,6 +1820,7 @@ pub(super) fn run(
         }
         // A develop has the machine: the thumbnails' threads are held
         // to what `during_develop` allows until it is done.
+        let mut edged = false;
         let developing = matches!(
             job,
             Job::Open { .. }
@@ -1636,7 +1859,7 @@ pub(super) fn run(
         if developing && let Some(b) = &background {
             b.hold(true);
         }
-        let mut blame = Blame::of(&job);
+        let mut blame = Blame::of(&job, opened_path.as_deref());
         // The file an open is for: one that panics before the file is
         // the worker's is a failed open of it, as one whose read fails.
         let opening = match &job {
@@ -1775,9 +1998,6 @@ pub(super) fn run(
                             .as_deref()
                             .or(m.exif.create_date.as_deref())
                             .and_then(greycard_library::normalize_taken);
-                        // The leaving frame's, shelved with its base.
-                        let left_metadata = metadata.replace(m);
-                        let left_ends = std::mem::replace(&mut ends, coming_ends);
                         let blend = match &opened {
                             Input::Raw(f) if seed_blend => Some(Noise::blend_for_iso(f.shot.iso)),
                             _ => None,
@@ -1874,17 +2094,21 @@ pub(super) fn run(
                             super::shelf::Gpu::of(gpu.as_ref()),
                             super::shelf::Uses::of_frame(&edit, &opened.walked().facts(0)),
                         );
-                        let left_decode = input.clone().zip(left_metadata).zip(left_ends).map(
-                            |((input, metadata), ends)| Decoded {
-                                input,
-                                metadata,
-                                ends,
-                            },
-                        );
+                        // Copies of the leaving frame's: what the worker
+                        // holds stays that frame's until all of it is
+                        // this one's, below.
+                        let left_decode =
+                            input.clone().zip(metadata.clone()).zip(ends.clone()).map(
+                                |((input, metadata), ends)| Decoded {
+                                    input,
+                                    metadata,
+                                    ends,
+                                },
+                            );
                         swap_base_decoded(
                             &mut base,
                             on_shelf,
-                            (opened_file.take(), coming.as_ref().map(|k| (k, &opened))),
+                            (opened_file.clone(), coming.as_ref().map(|k| (k, &opened))),
                             left_decode,
                             (&edit, turn, &|e: &Edit, x| stands_in(&ai, e, x)),
                             gpu.as_ref(),
@@ -1894,10 +2118,26 @@ pub(super) fn run(
                         // at before its develop begins.
                         let switched = opened_path.as_ref() != Some(&path);
                         ai.forget(Some(path.clone()));
+                        #[cfg(test)]
+                        if lock
+                            .lock()
+                            .expect("worker queue")
+                            .open_panics_by_test
+                            .take_if(|at| *at == super::OpenPanic::Taking)
+                            .is_some()
+                        {
+                            panic!("a test's open, its base swapped");
+                        }
                         // The file is the worker's before the develop, so
                         // a panic in the develop leaves the worker and the
-                        // UI, which has its Opened, on the same file.
+                        // UI, which has its Opened, on the same file. All
+                        // of it here, with nothing between that can panic:
+                        // an open that panics above leaves the frame
+                        // before whole, its pixels never beside this
+                        // file's EXIF.
                         input = Some(opened);
+                        metadata = Some(m);
+                        ends = coming_ends;
                         prefetch::opened(&mut opened_path, &mut left_path, path);
                         opened_version = version;
                         opened_file = coming;
@@ -1949,6 +2189,19 @@ pub(super) fn run(
                             lenses.as_deref(),
                             gpu.is_some(),
                         );
+                        // On unified memory a learned denoiser short of
+                        // room lets the shelf's oldest bases go, as a
+                        // removal does.
+                        let facts = opened.walked().facts(turn);
+                        let beside = unified::beside_model(
+                            unified::Here::of(here_by_test),
+                            opened_path.as_deref(),
+                            Some((&facts, &edit)),
+                            shelf.as_ref(),
+                            gpu.as_ref(),
+                        );
+                        lent_shelf =
+                            unified::lend_room(&mut ai, &mut shelf, opened_path.clone(), beside);
                         ai.lend_others(unified::lend_others([
                             &mut masks_ai,
                             &mut people_ai,
@@ -1972,6 +2225,7 @@ pub(super) fn run(
                             [&mut masks_ai, &mut people_ai, &mut set_ai],
                         );
                         ai.set_card_release(None);
+                        unified::take_room(&mut ai, &mut lent_shelf, &mut shelf);
                         // Nothing of it is delivered: the window shows
                         // the newer frame, and that open says its own.
                         if round.gave_way {
@@ -2085,7 +2339,10 @@ pub(super) fn run(
                             }
                         }
                     }
+                    // Nothing quick before the whole print where a held
+                    // slider's is up.
                     let seen = lock.lock().expect("worker queue").seen;
+                    let seen = seen.filter(|_| !print_up);
                     let mut round = Round::first_seen(seen).superseded();
                     // As the open's (above).
                     let release = gpu.as_ref().map(card_release);
@@ -2103,7 +2360,19 @@ pub(super) fn run(
                         f,
                         lenses.as_deref(),
                         gpu.is_some(),
+                    )
+                    .under_slider(under_slider);
+                    // As the open's (above).
+                    let facts = f.walked().facts(turn);
+                    let beside = unified::beside_model(
+                        unified::Here::of(here_by_test),
+                        opened_path.as_deref(),
+                        Some((&facts, &edit)),
+                        shelf.as_ref(),
+                        gpu.as_ref(),
                     );
+                    lent_shelf =
+                        unified::lend_room(&mut ai, &mut shelf, opened_path.clone(), beside);
                     ai.lend_others(unified::lend_others([
                         &mut masks_ai,
                         &mut people_ai,
@@ -2127,6 +2396,7 @@ pub(super) fn run(
                         [&mut masks_ai, &mut people_ai, &mut set_ai],
                     );
                     ai.set_card_release(None);
+                    unified::take_room(&mut ai, &mut lent_shelf, &mut shelf);
                     // Nothing of it is delivered, and the newer request
                     // goes on from what it kept.
                     if round.gave_way {
@@ -2385,12 +2655,15 @@ pub(super) fn run(
                         (cache.as_ref(), lenses.as_deref()),
                         &mut gpu,
                         &deliver,
+                        &Newer(lock),
                     );
                     unified::take_others(
                         ai.take_others(),
                         [&mut masks_ai, &mut people_ai, &mut set_ai],
                     );
-                    deliver(outcome);
+                    if let Some(outcome) = outcome {
+                        deliver(outcome);
+                    }
                 }
             }
             // The next of the open frame's fills: a develop of the same
@@ -2406,6 +2679,12 @@ pub(super) fn run(
                         "the fill round begins: {} fill(s) ahead, generation {generation}",
                         due.left
                     );
+                    // A learned pair resting beside the frame goes before
+                    // a model asks for its room, freed here: the memory
+                    // free is read next, and sizes the removal.
+                    if let Some(b) = base.as_mut() {
+                        drop(b.kept.drop_rested_pair());
+                    }
                     // The remove keeps its UNet for the fill after this.
                     ai.fills_queued(due.left > 1);
                     // Its way fitted to what is free beside the editor,
@@ -2413,13 +2692,24 @@ pub(super) fn run(
                     // still short, on unified memory: the remove reads
                     // the machine once it is loaded, so the first fill's
                     // is fitted too.
-                    ai.set_fill_room(unified::beside_of(
-                        unified::Here::of(here_by_test).fill_ram(),
+                    let here = unified::Here::of(here_by_test);
+                    let beside = unified::beside_of(
+                        here.fill_ram(),
                         opened_path.as_deref(),
                         unified::kept_frame(base.as_ref()),
                         shelf.as_ref(),
                         gpu.as_ref(),
-                    ));
+                    );
+                    // The learned pair of a frame with its denoiser on goes
+                    // too, before any of the shelf's bases, where the room
+                    // is short of it and the removal.
+                    unified::let_go_pair(
+                        base.as_mut(),
+                        &due.edit,
+                        here.or_by(gpu.as_ref()),
+                        beside,
+                    );
+                    ai.set_fill_room(beside);
                     ai.set_fill_available(unified::available_now(available_by_test));
                     let lent = Arc::new(Mutex::new(shelf.take()));
                     ai.set_shelf_let_go(Some(unified::shelf_let_go(&lent, opened_path.clone())));
@@ -2439,6 +2729,13 @@ pub(super) fn run(
                     let release =
                         release.or_else(|| fills_release_by_test.clone().map(|r| r.release()));
                     ai.set_card_release(release);
+                    // A fill whose patch a newer develop of the frame no
+                    // longer has (a reset, an undo) is given up between
+                    // its parts, rather than hold the window to work
+                    // nobody asks for. Any other develop waits for it, as
+                    // its edit keeps the fill.
+                    let asked = Arc::clone(&queue);
+                    ai.set_fill_wanted(Some(Arc::new(move |patch| still_wanted(&asked.0, patch))));
                     // The frame's depth first, which this round's walk
                     // reads from the cache.
                     if due.depth {
@@ -2476,6 +2773,7 @@ pub(super) fn run(
                         &Newer(lock),
                     );
                     ai.set_card_release(None);
+                    ai.set_fill_wanted(None);
                     ai.set_fill_fallback(false);
                     ai.set_fill_room(None);
                     ai.set_fill_available(None);
@@ -2494,7 +2792,8 @@ pub(super) fn run(
                         q.rooms_by_test.append(&mut ai.rooms_by_test);
                     }
                     // Given way to a newer develop in the making of its
-                    // highlight fill: nothing kept, nothing delivered,
+                    // highlight fill, or of a fill that develop no longer
+                    // has: nothing kept, nothing delivered,
                     // and the newer develop's rounds take over.
                     if round.gave_way {
                         return;
@@ -2525,6 +2824,19 @@ pub(super) fn run(
                         && let Some(ctx) = gpu.as_ref()
                     {
                         picture_to_memory(ctx, &mut outcome);
+                    }
+                    // The picture the corners are made of, where no
+                    // texture is left of it here: whether or not they
+                    // are to be filled now, since turning that on is a
+                    // change of the geometry, with no develop after it.
+                    if ended
+                        && let Outcome::Developed {
+                            image: Developed::Halves(halves),
+                            ..
+                        } = &outcome
+                        && let Some(b) = base.as_mut()
+                    {
+                        b.for_edges = Some(halves.clone());
                     }
                     shown = ShownTexture::of(&due.edit, turn, &outcome, base.as_ref());
                     after_develop(
@@ -2602,6 +2914,22 @@ pub(super) fn run(
                     opened_path.clone(),
                     status,
                 );
+                lent_shelf = unified::lend_mask_room(
+                    &mut ai,
+                    &mut shelf,
+                    base.as_mut(),
+                    shape.is_learned() || shape.is_depth(),
+                    (unified::Here::of(here_by_test), gpu.as_ref()),
+                    opened_path.clone(),
+                );
+                if lent_shelf.is_some() {
+                    // Their sessions count, and go where it is short.
+                    ai.lend_others(unified::lend_others([
+                        &mut masks_ai,
+                        &mut people_ai,
+                        &mut set_ai,
+                    ]));
+                }
                 let outcome = match &base {
                     // The frame's depth map, under its made fills.
                     Some(b) if shape.is_depth() => {
@@ -2635,7 +2963,12 @@ pub(super) fn run(
                                 provider: made.provider.map(|p| p.label()),
                                 seconds: made.seconds,
                             },
-                            Err(message) => Outcome::MaskFailed { key, message },
+                            Err(message) => Outcome::MaskFailed {
+                                key,
+                                shape,
+                                file: opened_path.clone(),
+                                message,
+                            },
                         }
                     }
                     Some(b) => {
@@ -2664,15 +2997,27 @@ pub(super) fn run(
                                     part: made.part,
                                 }
                             }
-                            Err(message) => Outcome::MaskFailed { key, message },
+                            Err(message) => Outcome::MaskFailed {
+                                key,
+                                shape,
+                                file: opened_path.clone(),
+                                message,
+                            },
                         }
                     }
                     None => Outcome::MaskFailed {
                         key,
+                        shape,
+                        file: opened_path.clone(),
                         message: "nothing developed yet".into(),
                     },
                 };
                 open_frame_masks_done(&mut ai);
+                unified::take_others(
+                    ai.take_others(),
+                    [&mut masks_ai, &mut people_ai, &mut set_ai],
+                );
+                unified::take_mask_room(&mut ai, &mut lent_shelf, &mut shelf, base.as_mut());
                 deliver(outcome);
                 // A mask the card was short of, made on the CPU: given
                 // back across the worker's models, so the next run
@@ -2690,15 +3035,25 @@ pub(super) fn run(
                 let ai = masks_ai.get_or_insert_with(|| fresh_ai(&test_store));
                 // Given way between two shapes to a develop, a save or a
                 // frame opened: the rest is made after, from the front.
-                let waiting = || {
+                // The editor stopping has it give way before the first.
+                let waiting = |begun: bool| {
                     let q = lock.lock().expect("worker queue");
-                    q.develop.is_some() || !q.keeps.is_empty() || edited.any_open()
+                    q.stopping
+                        || begun
+                            && (q.develop.is_some() || !q.keeps.is_empty() || edited.any_open())
                 };
                 // The depth model is held from frame to frame while the
                 // queue drains (a paste onto many frames), let go once
                 // it is empty or gives way; a card the editor needs
                 // gives it back with the rest (§421, `drop_sessions`).
                 ai.keep_depth(true);
+                // The window's row for these: this frame and those
+                // behind it.
+                let behind = lock.lock().expect("worker queue").masks_for.len();
+                deliver(Outcome::MasksWaiting {
+                    frames: behind + 1,
+                    held: false,
+                });
                 let made = masks_for(&frame, ai, lenses.as_deref(), &waiting);
                 // Given way to the editor: let go too, the user's work
                 // may want the card for longer than the queue waits.
@@ -2717,10 +3072,26 @@ pub(super) fn run(
                     // A frame tried and found wanting stays so until a
                     // model is fetched: asked again now, it would be
                     // decoded and developed again for the same answer.
+                    // Notify the UI so a visible Compare tile clears
+                    // Developing and shows an error toast.
                     MasksMade::Short => {
                         if let Some(b) = &background {
                             b.reducer.masks_done(&frame, false);
                         }
+                        // Trigger a re-check in case the edit changed
+                        // while masks ran.
+                        deliver(Outcome::EditedKept {
+                            frame: frame.clone(),
+                        });
+                        // The masks of an older edit are no failure of
+                        // the current one.
+                        let failed = background
+                            .as_ref()
+                            .is_none_or(|b| b.reducer.failed_now(&edited, &frame));
+                        deliver(Outcome::EditedFailed {
+                            frame,
+                            error: failed.then(|| "its learned masks could not be made".into()),
+                        });
                     }
                     MasksMade::GaveWay => {
                         lock.lock()
@@ -2729,7 +3100,15 @@ pub(super) fn run(
                             .push_front(frame);
                     }
                 }
-                if lock.lock().expect("worker queue").masks_for.is_empty() {
+                // Those left wait on the editor when this one gave way
+                // or a frame was opened meanwhile: the loop takes none
+                // up until it is closed.
+                let left = lock.lock().expect("worker queue").masks_for.len();
+                deliver(Outcome::MasksWaiting {
+                    frames: left,
+                    held: left > 0 && (made == MasksMade::GaveWay || edited.any_open()),
+                });
+                if left == 0 {
                     masks_ai = None;
                 }
             }
@@ -2744,6 +3123,22 @@ pub(super) fn run(
                     opened_path.clone(),
                     crate::ai::part_on_cpu(&greycard_edit::mask::Route::Whole),
                 );
+                lent_shelf = unified::lend_mask_room(
+                    &mut ai,
+                    &mut shelf,
+                    base.as_mut(),
+                    true,
+                    (unified::Here::of(here_by_test), gpu.as_ref()),
+                    opened_path.clone(),
+                );
+                if lent_shelf.is_some() {
+                    // Their sessions count, and go where it is short.
+                    ai.lend_others(unified::lend_others([
+                        &mut masks_ai,
+                        &mut people_ai,
+                        &mut set_ai,
+                    ]));
+                }
                 let people = match &base {
                     Some(b) => ai
                         .people(b.stamp, &b.image, b.meta.source, b.turn)
@@ -2751,6 +3146,11 @@ pub(super) fn run(
                     None => Err("nothing developed yet".into()),
                 };
                 open_frame_masks_done(&mut ai);
+                unified::take_others(
+                    ai.take_others(),
+                    [&mut masks_ai, &mut people_ai, &mut set_ai],
+                );
+                unified::take_mask_room(&mut ai, &mut lent_shelf, &mut shelf, base.as_mut());
                 deliver(Outcome::People {
                     file: opened_path.clone(),
                     people,
@@ -2774,6 +3174,22 @@ pub(super) fn run(
                     opened_path.clone(),
                     crate::ai::part_on_cpu(&greycard_edit::mask::Route::Whole),
                 );
+                lent_shelf = unified::lend_mask_room(
+                    &mut ai,
+                    &mut shelf,
+                    base.as_mut(),
+                    true,
+                    (unified::Here::of(here_by_test), gpu.as_ref()),
+                    opened_path.clone(),
+                );
+                if lent_shelf.is_some() {
+                    // Their sessions count, and go where it is short.
+                    ai.lend_others(unified::lend_others([
+                        &mut masks_ai,
+                        &mut people_ai,
+                        &mut set_ai,
+                    ]));
+                }
                 let offers = match &base {
                     Some(b) => {
                         ai.frame_curve(b.meta.own_curve.clone());
@@ -2783,6 +3199,11 @@ pub(super) fn run(
                     None => Err("nothing developed yet".into()),
                 };
                 open_frame_masks_done(&mut ai);
+                unified::take_others(
+                    ai.take_others(),
+                    [&mut masks_ai, &mut people_ai, &mut set_ai],
+                );
+                unified::take_mask_room(&mut ai, &mut lent_shelf, &mut shelf, base.as_mut());
                 deliver(Outcome::Landscape {
                     file: opened_path.clone(),
                     offers,
@@ -2809,6 +3230,76 @@ pub(super) fn run(
                     picture,
                 });
             }
+            Job::Edges {
+                reach,
+                generation,
+                again,
+            } => {
+                ai.clear_shorts();
+                // An ask behind a newer develop is asked again when that
+                // lands.
+                let mut made = Err(crate::ai::NoFill::GivenUp);
+                if developed == Some(generation)
+                    && let Some(b) = base.as_mut()
+                {
+                    if again {
+                        ai.try_edges_again();
+                    }
+                    // Freed here, as for a fill's round.
+                    drop(b.kept.drop_rested_pair());
+                    // Beside what is open, the shelf and the card let go
+                    // of as a fill's round has them.
+                    ai.set_fill_room(unified::beside_of(
+                        unified::Here::of(here_by_test).fill_ram(),
+                        opened_path.as_deref(),
+                        unified::kept_frame(Some(&*b)),
+                        shelf.as_ref(),
+                        gpu.as_ref(),
+                    ));
+                    ai.set_fill_available(unified::available_now(available_by_test));
+                    let lent = Arc::new(Mutex::new(shelf.take()));
+                    ai.set_shelf_let_go(Some(unified::shelf_let_go(&lent, opened_path.clone())));
+                    lent_shelf = Some(lent);
+                    ai.set_card_release(gpu.as_ref().map(card_release));
+                    let others = unified::lend_others([&mut masks_ai, &mut people_ai, &mut set_ai]);
+                    ai.lend_others(others);
+                    // Given up for a develop, which replaces the picture,
+                    // for corners asked at another reach, and as the
+                    // editor stops.
+                    let asked = Arc::clone(&queue);
+                    let wanted = Arc::new(move || {
+                        let q = asked.0.lock().expect("worker queue");
+                        !q.stopping && q.develop.is_none() && q.edges.is_none()
+                    });
+                    made =
+                        super::edges::make(b, shown.as_ref(), gpu.as_ref(), &mut ai, reach, wanted);
+                    ai.set_card_release(None);
+                    ai.set_fill_room(None);
+                    ai.set_fill_available(None);
+                    unified::take_others(
+                        ai.take_others(),
+                        [&mut masks_ai, &mut people_ai, &mut set_ai],
+                    );
+                    ai.set_shelf_let_go(None);
+                    if let Some(lent) = lent_shelf.take() {
+                        shelf = unified::take_lent(&lent);
+                    }
+                    edged = !matches!(made, Err(crate::ai::NoFill::GivenUp));
+                }
+                deliver(Outcome::Edges {
+                    generation,
+                    reach,
+                    edges: made,
+                });
+                if ai.take_mask_short() {
+                    give_back(
+                        &mut ai,
+                        [&mut people_ai, &mut set_ai, &mut masks_ai],
+                        true,
+                        lock,
+                    );
+                }
+            }
             Job::Fetch { .. }
             | Job::FetchRuntime { .. }
             | Job::FetchLenses
@@ -2828,6 +3319,9 @@ pub(super) fn run(
         if held.is_ok() {
             fill_redo = None;
         }
+        // A mask that panicked with the frame's pair lent: it goes with
+        // the base, below.
+        drop(ai.take_pair());
         // A round that panicked with the shelf lent has it back.
         if let Some(lent) = lent_shelf.take() {
             ai.set_shelf_let_go(None);
@@ -2879,29 +3373,32 @@ pub(super) fn run(
             if let Some(b) = &background {
                 b.hold(false);
             }
-            // A save that was waiting for this develop: its pictures now.
-            if let Some(keep) = pending.take() {
-                let hand = InHand {
-                    opened: opened_path.as_deref(),
-                    file: opened_file.as_ref(),
-                    shown: shown.as_ref(),
-                    base: base.as_mut(),
-                    gpu: gpu.as_ref(),
-                    lenses: lenses.as_deref(),
-                };
-                pending = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    keep_open(
-                        keep,
-                        false,
-                        hand,
-                        &mut ai,
-                        &edited,
-                        background.as_deref().map(|b| &*b.reducer),
-                        &deliver,
-                    )
-                }))
-                .unwrap_or(None);
-            }
+        }
+        // A save that was waiting for this develop, or for its corners: its
+        // pictures now.
+        if (developing || edged)
+            && let Some(keep) = pending.take()
+        {
+            let hand = InHand {
+                opened: opened_path.as_deref(),
+                file: opened_file.as_ref(),
+                shown: shown.as_ref(),
+                base: base.as_mut(),
+                gpu: gpu.as_ref(),
+                lenses: lenses.as_deref(),
+            };
+            pending = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                keep_open(
+                    keep,
+                    false,
+                    hand,
+                    &mut ai,
+                    &edited,
+                    background.as_deref().map(|b| &*b.reducer),
+                    &deliver,
+                )
+            }))
+            .unwrap_or(None);
         }
         // No settle, no fill's round, and no develop to come (the settle
         // landed, a develop had none, the frame was left, or a job
@@ -3005,8 +3502,29 @@ fn not_held(of: Option<&super::DevelopOf>, opened: Option<&std::path::Path>) {
 
 /// A newer open or develop of the window's, which a round making the
 /// highlight fill gives way to. A develop aside does not: it leaves the
-/// fills due as they are.
-struct Newer<'a>(&'a Mutex<Queue>);
+/// fills due as they are. A round making other fills, and an aside, give
+/// way to the editor stopping alone ([`crate::walk::Leaving`]).
+pub(super) struct Newer<'a>(pub &'a Mutex<Queue>);
+
+/// Whether `patch`'s fill, being made, is still in the edit the window
+/// last asked for: no develop waits, or the one that does has it too.
+/// An open of another frame leaves the fill to finish, which is kept for
+/// the frame's return. None is once the editor is leaving.
+pub(super) fn still_wanted(queue: &Mutex<Queue>, patch: &greycard_edit::retouch::Patch) -> bool {
+    let q = queue.lock().expect("worker queue");
+    if q.stopping {
+        return false;
+    }
+    match &q.develop {
+        Some(Job::Develop { edit, .. } | Job::DevelopHeld { edit, .. }) => {
+            edit.retouch.enabled
+                && edit.retouch.patches.iter().any(|p| {
+                    p.id == patch.id && p.seed == patch.seed && crate::ai::same_fill(p, patch)
+                })
+        }
+        _ => true,
+    }
+}
 
 impl Newer<'_> {
     fn asked(&self) -> bool {
@@ -3032,6 +3550,10 @@ impl crate::walk::Hold for Newer<'_> {
 
     fn give_way_inside(&self, _stage: &crate::stages::Stage) -> bool {
         self.asked()
+    }
+
+    fn leaving(&self) -> bool {
+        self.0.lock().expect("worker queue").stopping
     }
 }
 
@@ -3138,8 +3660,8 @@ impl crate::walk::Hold for Settling<'_> {
 
     /// Nobody waits on the settle, and the window's frames (a pan over
     /// the first round's picture) share its queue.
-    fn budget(&self) -> std::time::Duration {
-        greycard_gpu::BACKGROUND_BUDGET
+    fn budget(&self) -> greycard_gpu::Budget {
+        greycard_gpu::Budget::BACKGROUND
     }
 }
 
@@ -3603,6 +4125,7 @@ fn open_frame_masks_done(ai: &mut Ai) {
     ai.set_cpu_fallback(false);
     ai.set_fill_fallback(false);
     ai.set_card_release(None);
+    ai.set_fill_wanted(None);
     ai.set_on_cpu(None);
 }
 

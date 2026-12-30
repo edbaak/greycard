@@ -1,5 +1,5 @@
 use super::*;
-use crate::ai::test_support::patch_at;
+use crate::ai::test_support::{GIB, patch_at, store_with};
 
 /// A stand-in for the model that reads the picture: an answer at the
 /// model's input size whose depth grows with the luma, so two pictures
@@ -489,6 +489,126 @@ fn many_frames_kept_load_the_model_once() {
     crate::testing::remove_dir_retry(&dir);
 }
 
+/// An `Ai` on a card with `free` free whose Depth session is held from
+/// run to run, no model loaded ([`da3::load_by_test`]); a mask short of
+/// the card may run on the CPU.
+fn held_on_card(dir: &Path, free: u64) -> Ai {
+    da3::load_by_test();
+    let store = store_with(&dir.join("models"), &greycard_ai::DEPTH);
+    let mut ai = Ai::for_test(store, vec![Provider::WebGpu, Provider::Cpu]);
+    ai.free_memory_by_test = Some(free);
+    ai.set_cpu_fallback(true);
+    ai.keep_depth(true);
+    ai
+}
+
+/// The model run on a picture `w` by `h`: where it ran, and what each
+/// load on the way was given.
+fn run_at(ai: &mut Ai, w: usize, h: usize) -> (Provider, Vec<Vec<Provider>>) {
+    let (_, on) = ai.depth_run(&Rgb8::new(w, h, vec![90; w * h * 3])).unwrap();
+    (on, da3::take_loads_by_test())
+}
+
+const FLAT: (usize, usize) = (504, 336);
+const SQUARE: (usize, usize) = (504, 504);
+
+/// The Depth model is loaded where the card has the room for it, or does
+/// not say; on the CPU where it is short, and refused where it may not
+/// run there, with no load begun.
+#[test]
+fn the_depth_model_is_loaded_where_the_card_has_the_room() {
+    let dir = crate::testing::scratch_dir("depth-load");
+    let both = || vec![Provider::WebGpu, Provider::Cpu];
+    let need = mask_needs(MaskModel::Depth);
+    let mut ai = held_on_card(&dir, need);
+    assert_eq!(
+        run_at(&mut ai, FLAT.0, FLAT.1),
+        (Provider::WebGpu, vec![both()]),
+        "to the byte"
+    );
+    let mut ai = held_on_card(&dir, need - 1);
+    assert_eq!(
+        run_at(&mut ai, FLAT.0, FLAT.1),
+        (Provider::Cpu, vec![vec![Provider::Cpu]])
+    );
+    assert!(ai.take_mask_short(), "the worker is told");
+    let mut ai = held_on_card(&dir, need - 1);
+    ai.set_cpu_fallback(false);
+    assert!(ai.depth_run(&Rgb8::new(4, 4, vec![90; 48])).is_err());
+    assert!(da3::take_loads_by_test().is_empty());
+    let mut ai = held_on_card(&dir, 0);
+    ai.free_memory_by_test = None;
+    set_free_by_test(Some(vec![None]));
+    assert_eq!(
+        run_at(&mut ai, FLAT.0, FLAT.1),
+        (Provider::WebGpu, vec![both()]),
+        "not known"
+    );
+    set_free_by_test(None);
+}
+
+/// A session held on the card asks before a run that adds to it, for
+/// what that was measured to add; short, the model runs on the CPU from
+/// then on, whether or not a mask may fall there, never on the card, and
+/// never refused. A run no larger than any before it adds nothing and
+/// asks nothing, nor does a session held on the CPU, nor a card whose
+/// memory is not known.
+#[test]
+fn a_depth_session_held_asks_the_card_before_a_larger_run() {
+    let dir = crate::testing::scratch_dir("depth-held");
+    let adds = depth_adds(FLAT.0 * FLAT.1, SQUARE.0 * SQUARE.1);
+    assert!(adds > 0 && adds < mask_needs(MaskModel::Depth));
+    let held = |free| {
+        let mut ai = held_on_card(&dir, 8 * GIB);
+        assert_eq!(run_at(&mut ai, FLAT.0, FLAT.1).0, Provider::WebGpu);
+        ai.free_memory_by_test = Some(free);
+        ai
+    };
+    let kept = (Provider::WebGpu, Vec::new());
+    let cpu = (Provider::Cpu, vec![vec![Provider::Cpu]]);
+
+    let mut ai = held(0);
+    assert_eq!(run_at(&mut ai, FLAT.0, FLAT.1), kept, "adds nothing");
+    ai.free_memory_by_test = Some(adds);
+    assert_eq!(run_at(&mut ai, SQUARE.0, SQUARE.1), kept, "to the byte");
+    ai.free_memory_by_test = Some(0);
+    assert_eq!(run_at(&mut ai, FLAT.0, FLAT.1), kept, "smaller again");
+    assert_eq!(run_at(&mut ai, SQUARE.0, SQUARE.1), kept, "as the largest");
+
+    for fallback in [true, false] {
+        let mut ai = held(adds - 1);
+        ai.set_cpu_fallback(fallback);
+        assert_eq!(run_at(&mut ai, SQUARE.0, SQUARE.1), cpu, "short of more");
+        assert_eq!(run_at(&mut ai, FLAT.0, FLAT.1).1.len(), 0, "held there");
+        assert!(!ai.masks_on_cpu(), "the other masks are not sent there");
+        assert!(ai.take_short().is_none() && !ai.short_failed());
+    }
+
+    let mut ai = held(0);
+    ai.free_memory_by_test = None;
+    set_free_by_test(Some(vec![None]));
+    assert_eq!(run_at(&mut ai, SQUARE.0, SQUARE.1), kept, "not known");
+    set_free_by_test(None);
+}
+
+/// A Depth session held on the card goes when another mask short of the
+/// card sends the job's masks to the CPU.
+#[test]
+fn a_depth_session_goes_with_the_masks_to_the_cpu() {
+    let dir = crate::testing::scratch_dir("depth-with-masks");
+    let mut ai = held_on_card(&dir, 8 * GIB);
+    run_at(&mut ai, FLAT.0, FLAT.1);
+    ai.free_memory_by_test = Some(0);
+    // Beside a merge nothing is given back, and the session still goes.
+    let merge = crate::ai::MergeRunning::new();
+    ai.mask_room(MaskModel::People).expect("not refused");
+    drop(merge);
+    assert_eq!(
+        run_at(&mut ai, FLAT.0, FLAT.1),
+        (Provider::Cpu, vec![vec![Provider::Cpu]])
+    );
+}
+
 /// The fills' print is the fill's own identity, not the picture's: a
 /// base of other pixels (a white balance or a profile moved, or the
 /// window's GPU base beside the export's CPU one) prints the same, so
@@ -703,6 +823,28 @@ fn a_bad_answer_on_disk_is_none() {
     cold.develop_depth(&file, &edit, 0).unwrap();
     assert_eq!(cold.depth_runs(), 1);
     crate::testing::remove_dir_retry(&dir);
+}
+
+/// Each editor writes a map through a file of its own: another's, half
+/// written beside the map, is left alone, and nothing else is left.
+#[test]
+fn a_map_is_written_through_a_file_of_this_process_alone() {
+    let dir = crate::testing::scratch_dir("depth-partial");
+    let path = dir.join("slot-print.png");
+    let other = path.with_extension("part");
+    std::fs::write(&other, "another editor's, half written").unwrap();
+    let map: Vec<u16> = (0..6).map(|v| v * 10_000).collect();
+    write_raster16(&path, 2, &map);
+    assert_eq!(read_raster16(&path, 3, 2), Some(map));
+    assert_eq!(
+        std::fs::read_to_string(&other).unwrap(),
+        "another editor's, half written"
+    );
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(left.len(), 2, "{left:?}");
 }
 
 /// The develop's depth is the disparity of the answer, keyed as the

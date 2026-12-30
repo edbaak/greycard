@@ -19,7 +19,7 @@ Start here, in this order:
 
 ## 1. The crates and the layer rule
 
-Nineteen crates under `crates/`, and the fuzz targets in `fuzz/`.
+Twenty crates under `crates/`, and the fuzz targets in `fuzz/`.
 "Depends on" is the crate's normal dependencies among our own crates,
 as its `Cargo.toml` has them; test-only dependencies are left out.
 
@@ -33,7 +33,8 @@ as its `Cargo.toml` has them; test-only dependencies are left out.
 | `greycard-ai` | ONNX Runtime, the model store and registry, the learned masks, the learned denoiser, and the fill | core |
 | `greycard-match` | The camera match's fit: the maker's look from the JPEG a raw carries | core |
 | `greycard-film` | The film simulation, a port of spektrafilm: its pack of film and paper profiles read and checked, the store entry that pins it, the spectra the model works in, and the per-pixel model with its baked tables; the engine develops with it as its last stage, on the CPU, and greycard-gpu holds the per-pixel model's device twin | none |
-| `greycard-render` | A developed frame made into a picture or a file: the CPU finish the shader is held to, AgX, the profile tone curve, the output sharpen, the masks' detail bands, geometry, the border, the watermark, and the export (JPEG, PNG, 16-bit TIFF, and lossless WebP) | core, edit |
+| `greycard-tether` | A camera on a cable: PTP, its USB transport, and Canon's, Nikon's, Sony's, and Fujifilm's own operations. A prototype no other crate uses yet | none |
+| `greycard-render` | A developed frame made into a picture or a file: the CPU finish the shader is held to, AgX, the profile tone curve, the output sharpen, the masks' detail bands, geometry, the border, the watermark, and the export (JPEG, PNG, 16-bit TIFF, lossless WebP, and JPEG XL) | core, edit |
 | `greycard-library` | The SQLite index, the roots, the thumbnail cache, collections, stacks and their carried copies, the catalog import, and a sidecar held or noted from disk | core, edit, edit-io |
 | `greycard-viewport` | The viewport's shader and its renderer, the scopes' binning, the monitor's display table, and the device's loss flag; no Slint type | core, edit, gpu, render |
 | `greycard-engine` | The stage list and the walk, the worker and its jobs, the reduced develop, the thumbnail pool, the previews, the edit's pictures, the models' side, the export queue, sheet, and headless run, the settings subset, and the camera match's runner and the measurement runners over the export's develop | core, edit, edit-io, lens, gpu, render, ai, match, library, film |
@@ -55,7 +56,7 @@ The layers, each crate naming only crates on rows below its own:
 2   greycard-render     greycard-edit-io
 1   greycard-edit   greycard-gpu   greycard-ai   greycard-lens   greycard-match
 0   greycard-core   (rawler, rawcolor)        greycard-slint (Slint)   greycard-version
-    greycard-film
+    greycard-film     greycard-tether (nusb)
 
     tools: greycard-bench (core, ai), ort-dylib, greycard-i18n-probe,
            fuzz/ (core, edit, edit-io, library)
@@ -158,6 +159,7 @@ must give, and the list is made from its `Facts`.
 | `Sharpen` | Capture sharpen | core, `develop/sharpen.rs` | `sharpen_apply.wgsl` and two more; `crates/greycard-gpu/tests/sharpen.rs` |
 | `Film` | The film simulation in the display curve's place, the develop's last stage, on a raw whose edit has it on and where the pack is in the cache | film, `frame.rs`; the engine's `film.rs` | none yet (the per-pixel model's twin is `film.wgsl`, §909; a device run ahead of the film is read back) |
 | `Finish` | Tone (or the camera profile's own tone curve in the display curve's place), color, the look, the masks' adjustments, the output sharpen on the display-referred luminance, and the output space: `Finish::Shader` for the viewport, `Finish::Cpu` then the border and the mark for a file | render, `finish.rs`, `profile_tone.rs`, `output_sharpen.rs`; the engine's `finish.rs` reads both ends off a walk | `viewport.wgsl`, and `osharp.wgsl` for the output sharpen, in greycard-viewport; `crates/greycard-viewport/src/render/tests.rs` (`the_shader_is_the_cpu_over_random_edits`, §221; `a_profile_tone_curve_on_the_gpu_is_the_cpus`; `the_output_sharpen_on_the_gpu_is_the_cpus`) |
+| The corners | What a crop past the picture's edge leaves empty, filled where the edit asks (`Geometry::fills_edge`): four strips round the developed picture (`edges::Edges`), sampled with it by the geometry. The window asks for them once a develop rests (`Job::Edges`) and mirrors the picture until then; an export and a frame's kept pictures wait for them | the read, render, `edges.rs` and `geometry::apply_past`; made by LaMa in the engine's `ai/edges.rs`, asked for by `worker/edges.rs` | `viewport.wgsl`; `crates/greycard-viewport/src/render/edges_tests.rs` |
 
 A DNG's mosaic opcodes run inside `Prepare`, on the cropped mosaic
 before the noise is measured (§513). Core's `develop::finish` keeps
@@ -177,6 +179,47 @@ device touched (an export runs under the device when one is lent,
 shelf and the prefetch hold the same. The open file's export resumes
 from a copy of it that shares every picture by `Arc`, so the window's
 device points survive the export (§501, §505, §506).
+
+**The shelf** (`worker/shelf.rs`). When another frame is opened, the
+base of the frame left goes on the shelf, with its patched picture,
+its learned pair, and its raw's decode, and an open of that frame
+takes it back (§378, §956); a frame left with its denoiser off is
+shelved without the pair (§1084). The prefetch (`worker/prefetch.rs`) puts
+the bases of the frames around the open one there ahead of their
+opens (§379). Where such a frame's edit asks for the learned denoiser,
+and the denoiser, though installed, gives no answer ahead of the open
+or the prefetch gives way, the decode is kept alone, four at most and
+only where no base has to go for it (§1076). One frame's way through the shelf:
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    state "open" as Open
+    state "base on the shelf" as Base
+    state "decode alone on the shelf" as Decode
+    [*] --> Open: opened
+    [*] --> Base: prefetched
+    [*] --> Decode: prefetched, no base yet
+    Open --> Base: another frame opened
+    Open --> [*]: another frame opened, not shelved
+    Base --> Open: opened
+    Decode --> Open: opened, its base made
+    Decode --> Base: prefetched again
+    Base --> Base: short of room, first its pair goes
+    Decode --> [*]: short of room, second
+    Base --> [*]: short of room, last
+```
+
+A base is taken back only for the same file, turn, and steps to the
+base (`Shelf::take`). The budget follows the machine's memory and the
+open frame (§755). Short of room, every pair goes before any decode
+kept alone, and those before any base, the oldest first each time
+(`Shelf::fit`, §980); a base of a frame the prefetch's list names
+counts as just left. A base also goes when its file or its edit has
+changed so that no open would take it, and a new lens database empties
+the shelf. Three kinds of base are not shelved: a picture file's, one made
+with a stand-in while the learned denoiser can be had, and one over
+the whole budget even without its pair.
 
 **The highlight fill's rounds** (§719 §3, `worker/develop.rs`). A
 window's first round whose walk would make the fill delivers its
@@ -209,7 +252,9 @@ Texture, Clarity, Structure, or Dehaze is held at fit: the viewport's list to th
 picture the Detail section starts from, which the frame has to have
 kept, `ReduceHeld`, and the rest as the reduced develop has it, ending
 at the shader (`worker/held.rs`); the develop the window sends at the
-release is the viewport's own. `Purpose::Prefetch` ends at `Base` (§454, §488).
+release is the viewport's own. A device not trusted with the reduced
+picture (`greycard_gpu::held_reduce_faulty`) is given the viewport's
+list in its place (`stages::held_purpose`). `Purpose::Prefetch` ends at `Base` (§454, §488).
 `Purpose::MergeInput` is a merge's frame: the prepare with nothing
 clipped after the gains, the CA, the demosaic (or the learned
 denoiser), and a DNG's warps, ending at camera RGB, all on the CPU (the engine's

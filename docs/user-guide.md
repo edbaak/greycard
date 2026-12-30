@@ -54,22 +54,23 @@ editor:
 | Feature | Graphics memory, or the CPU | Download | Not available |
 |---|---|---|---|
 | **Learned denoiser** | 2 to 5 GB; a smaller card runs it in smaller pieces, slower. Without a GPU, on the CPU, slower again | 5 to 20 MB a tier, as much again for X-Trans raws, and up to 8 GB of saved results | |
-| **Learned masks** | Sky 0.8 GiB, Object 2.5, People 4.4, Subject and Background 5.9; a card short of it runs the mask on the CPU. There a People shape takes several seconds, an iris about thirty | Sky 96 MB, Subject 114 MB, Object 184 MB, People 1.04 GB | |
+| **Learned masks** | Sky 0.8 GiB, Object 2.5, People 4.4, Subject and Background 5.9; a card short of it runs the mask on the CPU. There a People shape takes several seconds, an iris about thirty | Sky 96 MB, Subject 114 MB, Object 184 MB, People 1.04 GB, Depth 1.34 GB (669 MB more on a Mac) | |
 | **Patch fill** (the eraser) | 2 GB, or on the CPU about 3.5 GB of memory | 210 MB | |
 | **Generative remove** | 6.3 GiB, and 16-bit floats in shaders: on NVIDIA, a GTX 16 or RTX 20 series card or newer | 5.5 GB, and 390 MB for **Fast** | Intel Macs, Windows on ARM, ARM64 Linux, machines without a GPU, and older NVIDIA cards |
 
 - **The processor.** The AI features run on ONNX Runtime. The copy
   that comes with greycard needs AVX2: most Intel Core processors from
   2013 on, and AMD's from 2015 on. On an older one, and on Windows on
-  ARM, greycard offers Microsoft's runtime instead (about 9 MB on
-  Linux, 80 MB on Windows) and runs the models on the CPU alone,
+  ARM, greycard offers Microsoft's runtime instead (a 139 MB
+  download, of which about 24 MB is kept on Linux and 16 MB on
+  Windows) and runs the models on the CPU alone,
   slower ([On an older processor](guide/masks.md#on-an-older-processor),
   [On Windows on ARM](guide/masks.md#on-windows-on-arm)).
 - **On an Intel Mac**, the denoiser and the Sky mask run through Core
   ML; Subject, Background, Object, People, and the patch fill run on
   the CPU alone ([On an Intel Mac](guide/masks.md#on-an-intel-mac)).
-- **Every model** at once is about 7.5 GB, 5.9 of it the generative
-  remove. With them and full caches, plan on 25 GB.
+- **Every model** at once is about 9 GB, 5.9 of it the generative
+  remove. With them and full caches, plan on 26 GB.
 
 ## Before you start
 
@@ -78,7 +79,10 @@ editor:
   Samsung, Hasselblad X2D 100C, and GoPro HERO9 Black raws.
   Nikon's High Efficiency raws (TicoRAW) don't open yet; only a build
   from source with the `nikon-he` feature reads them
-  ([building.md](building.md)).
+  ([building.md](building.md)). Canon CRW raws open, without their date
+  or ISO.
+- **HEIC and HEIF.** They open on a Mac, and on Linux and Windows with
+  libheif installed. A PQ or HLG (HDR) one does not.
 - **Large pictures.** A JPEG, PNG, or TIFF of more than 500 megapixels
   is refused.
 - **Copies or a backup.** greycard never changes a raw file, but it is
@@ -165,14 +169,15 @@ Your edits are saved as you go, in a `.gcd` file beside each raw. Copy
 those along with the raws to move a shoot.
 
 Work that takes a while (an export, an import, a backup, a merge, a
-model download, the library's index) runs in the background as a
-**job**. While there are jobs, the right of the top bar says what the
+model download, the library's index, the masks of frames you pasted
+onto) runs in the background as a **job**. While there are jobs, the right of the top bar says what the
 first one is doing, such as "Exporting" or "Indexing", with how many
 more run or wait beside it, and a ring that fills as the work goes and
 turns while it can't say how far it is. Click it for the jobs list:
 each job's name, where it has got, and a bar. A square stops a job
 that can stop. A job waiting for another to finish, such as a second
-merge, is dimmed until it starts; a waiting index pass can be taken
+merge, or for the open frame to be closed, as the masks of other
+frames do, is dimmed until it starts; a waiting index pass can be taken
 off with its **×**. A finished job leaves the list a few seconds
 later. A job where something did not go turns the ring and its words
 red, and stays on the list until its **×** dismisses it.
@@ -230,7 +235,7 @@ Editing:
 - [The Edit, Effects, and Film tabs](guide/develop.md): every section
   of the panel, from the look to film stocks and scanned negatives
 - [Crop and retouch](guide/crop-and-retouch.md)
-- [Masks](guide/masks.md)
+- [Masks](guide/masks.md), including Quick Brushes
 - [Scopes and color](guide/scopes-and-color.md)
 - [Presets, history and several frames](guide/presets-and-history.md):
   presets, snapshots, the history, versions of a frame, sync and paste
@@ -257,20 +262,24 @@ click an action's key, then press the new one, modifiers and all;
 (S). The frame step (← →), the way back and forward (Alt+← →), and
 the turn ([ ]) are a key each way; the step's Shift form follows its
 keys, and the step moved is the Loupe's: the grid and the lightbox
-keep the arrows. With a brush or a repair in hand the brackets size
-it wherever the turn is bound. Redo has two keys, Ctrl+Shift+Z and
+keep the arrows unless you put something else on them. Pick (P),
+reject (X), and unflag (U) each have a key, and their Shift forms
+follow in every view, so Pick moved to L takes Shift+L too; an action
+you had already put on one of those letters keeps it, and the flag
+then works with Shift until you give it another key. With a brush or a repair in hand the brackets size it
+wherever the turn is bound. Redo has two keys, Ctrl+Shift+Z and
 Ctrl+Y; moved, it has only its new key, which may be one of the two,
 and both come back when it is set to Ctrl+Shift+Z again or on
 **Reset to defaults**. The
 other lines with more than one key (the up and down arrows, the
-ratings, flags, and labels, + −, F6 to F8, and the filter's),
+ratings and labels, + −, F6 to F8, and the filter's),
 **Enter**, **Tab**, and **F11** cannot be moved, but an action can
 take one; **Delete** or **Backspace** alone, while a key listens,
 means None; a focused slider keeps its own keys. **Esc** cannot be
 taken. A key that does two things says so in red; of two actions,
 the one you moved there gets the press, and of two both moved there
 or both by default, the higher in the list; an action moved onto a
-moved step's Shift form gets it. **Reset to defaults** puts
+moved step's or flag's Shift form gets it. **Reset to defaults** puts
 every key back. The tables below are the defaults; the Keys menu
 shows your own.
 
@@ -350,7 +359,10 @@ with a drag moves the picture; a tap of **Space** still zooms.
 | Key | Does |
 |---|---|
 | 1 to 5, 0 | Set a rating, or clear it |
-| P, X, U | Pick, reject, unflag |
+| P | Pick |
+| X | Reject |
+| U | Unflag |
+| Shift+P, Shift+X, Shift+U | Pick, reject, unflag |
 | 6 to 9 | Red, yellow, green or blue label (again to clear) |
 | [ ] | Turn the frame a quarter left or right; not part of the edit |
 | B | Add the selected frames to a collection, or take them out |
@@ -389,6 +401,7 @@ with a drag moves the picture; a tap of **Space** still zooms.
 | Shift+Y | Side by side or split |
 | ↑ ↓ ← →, + − | Nudge the focused slider, or its typed value with ↑ ↓; Shift on an arrow for more, Ctrl on the slider for less, and Shift on a drag for finer |
 | Wheel | Nudge the focused slider, any slider with Shift; Ctrl for finer steps |
+| Alt+drag | On a tone slider, Dehaze, or the histogram, show what clips |
 | , . | The previous or the next slider |
 | Tab, Shift+Tab | In a slider's typed value, the next or the previous one |
 

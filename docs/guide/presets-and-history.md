@@ -44,6 +44,12 @@ greycard comes with three film presets:
 They are built from the ordinary sliders, so you can see and change
 everything they set.
 
+### A default preset
+
+To start every raw from a preset without applying it, choose it under
+**Settings > Editing > New edits > Preset**. See
+[Settings](settings.md#preset).
+
 ### Saving your own
 
 1. Edit a frame until you like it.
@@ -183,7 +189,7 @@ outside greycard, loses it.
 ### Removing a preset
 
 Click the bin at the end of its row, then **Remove**. To get back a
-film preset you removed, open **Settings...** and press **Restore**
+film preset you removed, open **Settings** and press **Restore**
 under **PRESETS**. It puts back only the missing built-in presets and
 leaves yours alone.
 
@@ -276,10 +282,12 @@ Each step is named for what it did:
 | A step from | Reads like |
 |---|---|
 | One slider | "Exposure +0.50" |
+| One control of a section | "Film halation 50%", "Vignette feather 75%" |
 | A section's switch | "Color tint off" |
 | A section's Reset | "Color tint reset" |
 | One grading wheel | "Color grading shadows 40°" |
-| Several sections | "Light, Curves off, Grain" |
+| The grading's harmony | "Color grading harmony Triad", then "Color grading harmony 60°" for a turn, by the anchor's hue |
+| Several sections | "Light, Curves off, Grain 50%" |
 | A preset | "Preset: Warm Negative" |
 | A preset on a selection | "Preset ×3: Warm Negative" |
 | A sync | "Sync from IMG_0001.CR3" |
@@ -370,12 +378,14 @@ type a name and press Enter, or press Esc to keep "Version 2". Its
 history starts with one row, "From the original" (or "From" the
 version it was copied from).
 
-**New version from the original** starts from greycard's defaults
-instead, for an edit that has nothing to do with the first.
+**New version from the original** starts as an unedited frame does
+instead: from greycard's defaults, or a raw from your
+[default preset](settings.md#preset) if you have one. It is for an edit
+that has nothing to do with the first.
 
 The version's cell sits right after the frame's, with its name on a
-tag at the top left. In the grid, the name under the cell is the
-version's.
+tag at the top left of the picture. In the grid, the name above the
+picture is the file's.
 
 ### What a version shares
 
@@ -482,7 +492,7 @@ own picture.
   correction keeps its own straighten and takes the crop alone.
   **Crop** starts unchecked every time the menu opens.
 - The turns, the flips, the perspective and the retouch are never
-  copied.
+  copied. **Desqueeze**, for an anamorphic lens, goes with **Lens**.
 - A camera profile goes only to frames from the same camera. The status
   line names any frame it skipped.
 - **Noise** brings the learned denoiser and its blends along, unlike a

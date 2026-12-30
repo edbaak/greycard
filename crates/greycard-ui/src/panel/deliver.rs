@@ -198,11 +198,13 @@ pub(crate) fn read_sheet(app: &App) -> Sheet {
         quality: app.get_export_quality(),
         size: app.get_export_size().into(),
         custom: app.get_export_custom().into(),
+        enlarge: app.get_export_enlarge().into(),
         space: app.get_export_space().into(),
         embed: app.get_export_embed(),
         sharpen: app.get_export_sharpen().into(),
         on_exists: app.get_export_on_exists().into(),
         subfolder: app.get_export_subfolder().into(),
+        place: app.get_export_place().into(),
         name: app.get_export_name().into(),
         metadata: app.get_export_metadata().into(),
         mark: app.get_export_mark().into(),
@@ -220,12 +222,12 @@ pub(crate) fn read_sheet(app: &App) -> Sheet {
 }
 
 /// Whether Embed profile stands down: the file the sheet writes is not
-/// sRGB, so its profile goes in whatever the switch says. Read from
+/// sRGB, or is a JPEG XL, so its color goes in whatever the switch says. Read from
 /// the sheet's own settings, as the export reads them, so a space this
 /// build does not know (taken as sRGB) leaves the switch free.
 pub(crate) fn show_embed(app: &App) {
     let settings = read_sheet(app).settings();
-    app.set_export_embed_forced(settings.file_space() != greycard_render::export::Space::Srgb);
+    app.set_export_embed_forced(settings.forces_profile());
 }
 
 /// Put a sheet's choices on the panel.
@@ -234,11 +236,13 @@ pub(crate) fn show_sheet(app: &App, s: &Sheet) {
     app.set_export_quality(s.quality);
     app.set_export_size(s.size.as_str().into());
     app.set_export_custom(s.custom.as_str().into());
+    app.set_export_enlarge(s.enlarge.as_str().into());
     app.set_export_space(s.space.as_str().into());
     app.set_export_embed(s.embed);
     app.set_export_sharpen(s.sharpen.as_str().into());
     app.set_export_on_exists(s.on_exists.as_str().into());
     app.set_export_subfolder(s.subfolder.as_str().into());
+    app.set_export_place(s.place().into());
     app.set_export_name(s.name.as_str().into());
     app.set_export_metadata(s.metadata.as_str().into());
     app.set_export_mark(s.mark.as_str().into());
@@ -335,13 +339,22 @@ fn keep_presets(st: &State, app: &App) {
     });
 }
 
-/// The folder an export of `raw` writes to when the sheet names no
-/// subfolder: the one the sheet's Folder row shows and its chooser
-/// opens on. The folder last chosen, else the folder of `raw`. The
-/// disk is not asked here, on the window's thread: whether the folder
-/// still takes files is looked at where it is about to be written to
-/// (`check_folder`), and a chooser opened on one gone since opens on
-/// its nearest parent (`export::ask`).
+/// The one folder an export with `sheet` writes to, and the Output
+/// folder row shows: the last chosen, when the sheet goes to a folder.
+/// None when each frame goes beside its own original, as it does until a
+/// folder is chosen.
+pub(crate) fn output_folder(st: &State, sheet: &Sheet) -> Option<PathBuf> {
+    st.work
+        .export_last_folder
+        .clone()
+        .filter(|_| sheet.takes_folder())
+}
+
+/// The folder a chooser opens on with `raw` on screen: the one last
+/// chosen, else the folder of `raw`. The disk is not asked here, on the
+/// window's thread: whether the folder still takes files is looked at
+/// where it is about to be written to (`check_folder`), and a chooser
+/// opened on one gone since opens on its nearest parent (`export::ask`).
 pub(crate) fn sheet_folder(st: &State, raw: &Path) -> PathBuf {
     st.work
         .export_last_folder
@@ -511,6 +524,10 @@ pub(crate) fn take_thumbnail(st: &mut State, app: &App, outcome: Outcome) {
             let (turns, flip) = thumb_turns(st, app, index);
             show_thumb(st, app, index, turns, flip);
             crate::panel::browser::show_picture_marks(st, app, index);
+            // Redraw Compare tiles after the pool updates their develop standing.
+            if (st.culling.cull.as_ref()).is_some_and(|c| c.edit_tiles.contains(&index)) {
+                app.window().request_redraw();
+            }
         }
         Outcome::NoThumbnail {
             index,
@@ -817,8 +834,8 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 .unwrap_or_default();
             // The listing held, never a walk of the directory here.
             crate::panel::assets::profiles_opened(&mut st);
-            st.develop.profile_tone_for = None;
-            st.develop.looks = greycard_edit_io::looks::list();
+            crate::panel::by_name::frame_opened(&mut st);
+            crate::panel::assets::take_looks(&mut st);
             // Looked at on each open, so a look or a profile an edit
             // names, changed by hand since, is caught here too.
             crate::edited::looks_moved(&mut st);
@@ -830,8 +847,10 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             // After the directory is read, not before: `show_edit`
             // ran earlier in this arm, when there was nothing to list.
             show_looks_again(&st, app);
+            crate::panel::assets::looks_wanted(&mut st, app);
             app.set_shot_camera(shot.camera.as_str().into());
             app.set_shot_exposure(shot.exposure.as_str().into());
+            crate::panel::cull::show_style(&st, app);
             // The camera's time from the decode, for a frame the index
             // does not hold (a folder outside the roots).
             if let (Some(taken), Some(c)) = (taken, st.current) {
@@ -979,6 +998,7 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             if generation != st.develop.generation {
                 return;
             }
+            app.set_edit_unmade(false);
             st.develop.settle_for = settles.then_some(generation);
             // In full, whatever was asked: nothing is owed after it.
             if !matches!(image, crate::worker::Developed::Reduced { .. }) {
@@ -1217,11 +1237,22 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 if fills.short.iter().any(|(n, ..)| n == name) {
                     continue;
                 }
-                // Why is the log's.
-                without.push(tr!(
-                    "{name} left as it was: the fill model failed",
-                    name = name
-                ));
+                without.push(if fills.no_memory.contains(name) {
+                    // Status line: a Fill refused for the system's memory
+                    tr!(
+                        "{name} left as it was: not enough memory for the fill",
+                        name = name
+                    )
+                } else if fills.cut_short.contains(name) {
+                    // Status line: a Fill greycard ended in the making of
+                    tr!(
+                        "{name} left as it was: the fill was stopped before it finished",
+                        name = name
+                    )
+                } else {
+                    // Why is the log's.
+                    tr!("{name} left as it was: the fill model failed", name = name)
+                });
             }
             // A sentence of its own, first on the line (below).
             // Short of what greycard itself holds, said so, not as a
@@ -1340,7 +1371,8 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 let under = line(None);
                 crate::panel::plate::landed(&mut st, app, status, under, done);
             } else {
-                show_hint(app, &mut st, &picking_hint(picking.as_str()));
+                let hint = picking_hint(&st, picking.as_str());
+                show_hint(app, &mut st, &hint);
                 crate::panel::plate::unstand(&mut st);
             }
             // Its line goes to the log; the status line says what shows.
@@ -1488,13 +1520,18 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                         .get(st.file_of(c))
                         .and_then(|r| r.unread.clone())
                 });
-                app.set_status(
-                    match unread {
-                        Some(why) => tr!("failed: {message}; {why}", message = message, why = why),
-                        None => tr!("failed: {message}", message = message),
-                    }
-                    .into(),
-                );
+                let status = match unread {
+                    Some(why) => tr!("failed: {message}; {why}", message = message, why = why),
+                    None => tr!("failed: {message}", message = message),
+                };
+                app.set_status(status.as_str().into());
+                // Match Compare by toasting and badging failures in Developed Loupe.
+                if st.culling.developed.is_some()
+                    && let Some(c) = st.current
+                {
+                    render_failed_toast(&st, app, st.path_of(c));
+                    app.set_edit_unmade(true);
+                }
                 crate::panel::plate::unstand(&mut st);
                 app.set_busy(false);
                 // No Original comes over a develop that failed.
@@ -1559,6 +1596,7 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 );
                 return;
             }
+            let key = crate::panel::mask::answer_row(&mut st, key, &shape);
             // Made for a shape the open frame's edit does not hold
             // (changed since, or another frame's): nothing to draw it
             // for, and no find to say.
@@ -1570,6 +1608,11 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 if st.develop.asked.get(&key) == Some(&shape) {
                     st.develop.asked.remove(&key);
                     st.develop.quiet.remove(&key);
+                    st.develop.sent_from.remove(&key);
+                    st.develop.retries.remove(&key);
+                    st.develop.tried.remove(&key);
+                    // Stop the status line progress bar when the last pending request clears.
+                    app.window().request_redraw();
                 }
                 return;
             }
@@ -1578,6 +1621,7 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             // reopen: the user is not to be shown the mask for either.
             let quiet = st.develop.quiet.remove(&key);
             let asked = st.develop.asked.remove(&key).is_some() && !quiet;
+            st.develop.sent_from.remove(&key);
             // Asked for by the user in this open (a shape added or
             // changed, or asked again from its row), not made as the
             // frame opened or again by the worker: only that one's
@@ -1598,9 +1642,8 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             // A Part asking which person it is of here: the picking,
             // with the people outlined; settled, it asks no more. An
             // ask made on a picture no longer open is that picture's.
-            // A part made, though with a word on the status line (a
-            // Whole person that kept SAM's edge): shown as any other.
-            let settled = matches!(shape, Shape::Part { .. }) && part.is_none();
+            // An unresolved person picker is not a final mask result yet.
+            let picking = matches!(part, Some(crate::ai::Unresolved::Ask(_)));
             match part {
                 Some(crate::ai::Unresolved::Ask(ask))
                     if file
@@ -1614,34 +1657,23 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                     st.develop.part_asks.remove(&key);
                 }
             }
-            let name = shape.name().to_lowercase();
-            // A subject found is shown, so the find can be judged —
-            // unless its shape was switched off while the model ran,
-            // when showing a mask it is no longer part of would be a
-            // surprise.
-            let live = st
-                .develop
-                .edit
-                .adjustments
-                .iter()
-                .find(|a| a.id == key.0)
-                .and_then(|a| a.mask.components.get(key.1))
-                .is_some_and(|c| c.enabled);
-            if live
-                && asked
-                && matches!(
-                    shape,
-                    Shape::Subject {}
-                        | Shape::Background {}
-                        | Shape::Sky { .. }
-                        | Shape::Landscape { .. }
-                        | Shape::Part { .. }
-                )
-                && provider.is_some()
-                && (note.is_none() || settled)
-            {
-                app.set_show_mask(true);
+            // Remove a newly added shape if the model found nothing and report why.
+            let nothing = !picking && note.is_some() && !raster.data().iter().any(|&v| v > 0);
+            if nothing {
+                if crate::panel::mask::retract(&mut st, app, key, &shape) {
+                    if let Some(note) = note {
+                        crate::panel::plate::say_not_found(&mut st, app, note);
+                    }
+                    app.window().request_redraw();
+                    return;
+                }
+            } else if !picking {
+                st.develop.tried.remove(&key);
             }
+            let name = shape.name().to_lowercase();
+            // The find's red is up already where its mask has no edit
+            // (`mask::shape_landed`, at the ask). Show mask turned off
+            // since, by a slider or by hand, stays off as it lands.
             st.develop.learned.insert(key, (shape, raster));
             // A sky the gate did not find is said every time, cached or
             // not: the empty mask is the answer, not a failure.
@@ -1650,7 +1682,13 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                     tracing::info!("mask: {note}");
                 }
             } else if let Some(note) = note {
-                app.set_status(note.into());
+                // Keep pre-existing empty shapes on the status line so stepping
+                // through frames does not raise toasts on every photo.
+                if nothing && sought {
+                    crate::panel::plate::say_not_found(&mut st, app, note);
+                } else {
+                    app.set_status(note.into());
+                }
             } else if let Some(p) = provider {
                 let of = file.as_deref().map(file_name).unwrap_or_default();
                 if sought {
@@ -1697,6 +1735,13 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             }
         }
         Outcome::MaskPicture { picture: None, .. } => {}
+        Outcome::Edges {
+            generation,
+            reach,
+            edges,
+        } => {
+            crate::panel::corners::landed(&mut state.borrow_mut(), app, generation, reach, edges);
+        }
         Outcome::People { file, people } => {
             let changed =
                 crate::panel::parts::people_found(&mut state.borrow_mut(), app, file, people);
@@ -1724,8 +1769,11 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             if !masks_file(&st, file.as_deref()) {
                 return;
             }
+            let d = &st.develop;
             let asked = key.is_none_or(|key| {
-                st.develop.asked.contains_key(&key) && !st.develop.quiet.contains(&key)
+                d.asked
+                    .keys()
+                    .any(|k| *d.sent_from.get(k).unwrap_or(k) == key && !d.quiet.contains(k))
             });
             if asked {
                 app.set_status(status.into());
@@ -1753,26 +1801,41 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 tracing::debug!("mask: a depth map of another copy of the frame");
                 return;
             }
-            let quiet = st.develop.quiet.remove(&key);
-            let asked = st.develop.asked.remove(&key).is_some() && !quiet;
-            // Said only when the user asked for it in this open, as a
-            // learned mask's find is.
-            let sought = asked && crate::panel::mask::sought(&st, key, &Shape::DEPTH);
-            st.develop.sought.remove(&key);
+            // One depth map resolves all pending Depth shapes (including
+            // moved ones) without touching non-Depth shapes at `key`. Report
+            // on the status line only when requested by the user.
+            let answered: Vec<crate::ai::Key> = st
+                .develop
+                .asked
+                .iter()
+                .filter(|(_, s)| s.is_depth())
+                .map(|(k, _)| *k)
+                .collect();
+            let mut asked = false;
+            let mut sought = false;
+            for k in answered {
+                st.develop.asked.remove(&k);
+                st.develop.sent_from.remove(&k);
+                st.develop.mask_tries.remove(&k);
+                st.develop.retries.remove(&k);
+                if !st.develop.quiet.remove(&k) {
+                    asked = true;
+                    sought |= crate::panel::mask::sought(&st, k, &Shape::DEPTH);
+                }
+                st.develop.sought.remove(&k);
+            }
             // Every Depth shape reads this map: none of them failed now.
             let failed: Vec<crate::ai::Key> = st
                 .develop
                 .masks_failed
                 .iter()
-                .filter(|(k, (s, _))| **k == key || s.is_depth())
+                .filter(|(_, (s, _))| s.is_depth())
                 .map(|(k, _)| *k)
                 .collect();
             for k in failed {
                 st.develop.masks_failed.remove(&k);
                 st.develop.mask_tries.remove(&k);
             }
-            st.develop.mask_tries.remove(&key);
-            st.develop.retries.remove(&key);
             st.develop.depth = Some(map);
             if let Some(p) = provider {
                 let name = Shape::DEPTH.name().to_lowercase();
@@ -1803,12 +1866,34 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             }
             app.window().request_redraw();
         }
-        Outcome::MaskFailed { key, message } => {
+        Outcome::MaskFailed {
+            key,
+            shape,
+            file,
+            message,
+        } => {
             let mut st = state.borrow_mut();
-            st.develop.quiet.remove(&key);
-            let retry = st.develop.retries.remove(&key).is_some();
             tracing::error!("mask: {message}");
-            if let Some(shape) = st.develop.asked.get(&key).cloned() {
+            if !masks_file(&st, file.as_deref()) {
+                return;
+            }
+            let key = crate::panel::mask::answer_row(&mut st, key, &shape);
+            // The shape at `key` was requested from a different row, so
+            // ignore this failure.
+            if st.develop.sent_from.contains_key(&key) {
+                return;
+            }
+            if st.develop.asked.get(&key) == Some(&shape) {
+                if !crate::panel::mask::holds(&st, key, &shape) {
+                    st.develop.asked.remove(&key);
+                    st.develop.quiet.remove(&key);
+                    st.develop.retries.remove(&key);
+                    st.develop.tried.remove(&key);
+                    app.window().request_redraw();
+                    return;
+                }
+                st.develop.quiet.remove(&key);
+                let retry = st.develop.retries.remove(&key).is_some();
                 // Said once: a try again that fails too is the log's.
                 // An ask from the warning in its row is the user's own,
                 // so its failure is said.
@@ -1853,6 +1938,7 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             st.sheets.fetching = false;
             crate::panel::mask::depth_offered_now(&mut st, app);
             st.develop.asked.clear();
+            st.develop.sent_from.clear();
             st.develop.masks_failed.clear();
             crate::panel::mask::tries_afresh(&mut st);
             st.sheets.fetch_failed.retain(|id| *id != model.id);
@@ -1892,6 +1978,9 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             // A denoiser the edit is waiting for, or the fill model
             // with a fill to make: develop again with it.
             develop_for(&mut st, app, |m| m.id == model.id);
+            if model.id == greycard_ai::FILL.id {
+                crate::panel::corners::model_landed(&mut st, app);
+            }
             // A fetch of every model goes on to the next.
             crate::panel::models::landed(&mut st, app, model.id, None);
             app.window().request_redraw();
@@ -1980,6 +2069,29 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             let mut st = state.borrow_mut();
             if let Some(worker) = WORKER.with(|w| w.borrow().clone()) {
                 crate::edited::kept(&mut st, &worker, &frame);
+            }
+        }
+        Outcome::MasksWaiting { frames, held } => {
+            crate::jobs::masks_waiting(&mut state.borrow_mut(), app, frames, held);
+        }
+        Outcome::EditedFailed { frame, error } => {
+            let st = state.borrow();
+            let visible = st.find_cell(&frame).is_some_and(|c| {
+                st.culling.cull.as_ref().is_some_and(|cull| {
+                    cull.shows_edit(c)
+                        && cull
+                            .rows(&st.views.shown)
+                            .iter()
+                            .any(|&r| st.views.shown[r] == c)
+                })
+            });
+            if visible {
+                if let Some(reason) = error {
+                    let name = file_name(&frame.path);
+                    tracing::warn!("compare: {name}: could not render the edit: {reason}");
+                    render_failed_toast(&st, app, &frame.path);
+                }
+                app.window().request_redraw();
             }
         }
         Outcome::Making(making) => {
@@ -2121,7 +2233,14 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 .work
                 .export_held
                 .retain(|(of, i, _)| !(Arc::ptr_eq(of, &set) && *i == index));
-            crate::panel::edit_in::frame_done(&mut state.borrow_mut(), app, &set, &done);
+            {
+                // Before Edit in lets go of its set, which is not counted.
+                let mut st = state.borrow_mut();
+                if exporting(&st, &set) {
+                    crate::panel::export_reveal::frame_done(&mut st, &set, &done);
+                }
+                crate::panel::edit_in::frame_done(&mut st, app, &set, &done);
+            }
             match done {
                 queue::Done::Exported {
                     path,
@@ -2142,8 +2261,11 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                     // what it went without.
                     if set.total == 1 {
                         let line = exported_line(&path, seconds, note.as_deref(), &left_out);
-                        let noted = note.is_some() || !left_out.is_empty();
-                        state.borrow_mut().work.export_one_line = Some((set.clone(), line, noted));
+                        // A new name beside the earlier file, or a write
+                        // over it, is the policy at work: a success like
+                        // any other. Something left out holds the card.
+                        let held = !left_out.is_empty();
+                        state.borrow_mut().work.export_one_line = Some((set.clone(), line, held));
                     }
                     crate::panel::history::record_export(
                         &mut state.borrow_mut(),
@@ -2193,16 +2315,12 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 .export_one_line
                 .take()
                 .filter(|(of, _, _)| Arc::ptr_eq(of, &set) && set.total == 1)
-                .map(|(_, line, noted)| (line, noted));
-            let noted = one.as_ref().is_some_and(|(_, noted)| *noted);
-            let line = one.map(|(line, _)| line).unwrap_or_else(|| {
-                queue::finished_line(
-                    &tally,
-                    set.total,
-                    &set.place(),
-                    set.started.elapsed().as_secs_f64(),
-                )
-            });
+                .map(|(_, line, held)| (line, held));
+            let held = one.as_ref().is_some_and(|(_, held)| *held);
+            let seconds = set.started.elapsed().as_secs_f64();
+            let line = one
+                .map(|(line, _)| line)
+                .unwrap_or_else(|| queue::finished_line(&tally, set.total, &set.place(), seconds));
             // Said on the terminal without -v when not all went.
             if tally.failed.is_empty() && tally.canceled == 0 {
                 tracing::info!("export: {line}");
@@ -2222,11 +2340,25 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                     .as_ref()
                     .is_some_and(|r| r.set.as_ref().is_some_and(|s| Arc::ptr_eq(s, &set)));
                 if !queued {
-                    ended(&mut st, app, &line, noted || !plain(&tally));
+                    ended(
+                        &mut st,
+                        app,
+                        &line,
+                        held || !plain(&tally),
+                        set.is_canceled(),
+                    );
                 }
             }
             if let Some(id) = st.work.jobs.of_set(&set) {
-                st.work.jobs.finish(id, set.is_canceled(), line.clone());
+                // Its row lists the failures under its line, to be read
+                // after the card has gone or the next set has ended.
+                let said = if tally.failed.is_empty() {
+                    line.clone()
+                } else {
+                    queue::finished_counts(&tally, set.total, &set.place(), seconds)
+                };
+                st.work.jobs.keep_failures(id, &tally.failed);
+                st.work.jobs.finish(id, set.is_canceled(), said);
                 st.work.jobs.show(app);
             }
             // The queue's entry: what is left of it kept, and the next
@@ -2249,18 +2381,21 @@ pub(crate) fn plain(tally: &queue::Tally) -> bool {
 
 /// The export is over: the card stays up with `line`, what came of
 /// it, held until Close when `held` (anything beyond a plain success:
-/// a note, something left out or failed, nothing exported, or a stop),
-/// and going by itself after a few seconds otherwise. The card is up
+/// something left out or failed, nothing exported, or a stop), and
+/// going by itself after a few seconds otherwise, a new name or a write
+/// over the earlier file said in the line or not. The card is up
 /// in every view, so the end is said there alone: the status line's
 /// step on the way, and a status line that says the same (a queue's
-/// why, taken from it), are taken off.
-pub(crate) fn ended(st: &mut State, app: &App, line: &str, held: bool) {
+/// why, taken from it), are taken off. `stopped` when it did not run to
+/// its end: what it wrote is then shown only when asked for.
+pub(crate) fn ended(st: &mut State, app: &App, line: &str, held: bool, stopped: bool) {
     way_done(st, app);
     if app.get_status() == line {
         app.set_status("".into());
     }
     app.set_export_line(line.into());
     app.set_export_ended_held(held);
+    crate::panel::export_reveal::ended(st, app, stopped);
     app.set_export_ended(true);
 }
 
@@ -2288,6 +2423,13 @@ pub(crate) fn share(done: usize, total: usize) -> f32 {
     } else {
         (done.min(total) as f32) / (total as f32)
     }
+}
+
+/// Push an error toast naming `path` when rendering its edit fails.
+fn render_failed_toast(st: &State, app: &App, path: &Path) {
+    let name = file_name(path);
+    let word = tr!("{name}: could not render the edit", name = name);
+    st.window.toasts.push(app, crate::toast::Kind::Error, word);
 }
 
 /// Develop again for a model that has become usable, when the edit is
@@ -2380,6 +2522,7 @@ fn develop_again(st: &mut State, app: &App) {
 /// asking for the learned denoiser or a fill is developed again.
 fn runtime_arrived(st: &mut State, app: &App) {
     st.develop.asked.clear();
+    st.develop.sent_from.clear();
     st.develop.masks_failed.clear();
     crate::panel::mask::tries_afresh(st);
     let store = st.develop.store.clone();
@@ -2518,13 +2661,14 @@ fn sidecar_beside(st: &State, source: &Path) -> greycard_edit::Sidecar {
         );
     }
     match st.window.sidecars() {
-        Some(_) if offline.is_none() => read_words(source, fresh, inside),
+        Some(_) if offline.is_none() => read_words(source, &fresh, inside),
         _ => {
             let knows = greycard_library::held::Knows {
                 lift: Lift::Left,
                 stars: CameraStars::Given(Box::new(inside)),
+                owed: false,
             };
-            greycard_library::held::from_disk_knowing(source, None, fresh, |_, _| None, knows)
+            greycard_library::held::from_disk_knowing(source, None, &fresh, |_, _| None, knows)
                 .sidecar
         }
     }
@@ -2683,14 +2827,16 @@ fn shot_of(
 }
 
 /// What the Name `pattern` needs of each of `sources`, in order: its
-/// shot when the pattern [`export_name::wants_shot`], and its capture
-/// time's shift when it [`export_name::wants_date`]. Nothing is looked
-/// up for a pattern without a date token or `{camera}`.
+/// shot when the pattern [`export_name::wants_shot`], its capture
+/// time's shift when it [`export_name::wants_date`], and its title when
+/// it [`export_name::wants_title`]. Nothing is looked up for a pattern
+/// without a date token, `{camera}`, or `{title}`.
 fn name_frames(st: &State, sources: &[&Path], pattern: &str) -> Vec<export_name::Frame> {
     let (shots, date) = (
         export_name::wants_shot(pattern),
         export_name::wants_date(pattern),
     );
+    let titles = export_name::wants_title(pattern);
     let files: HashMap<&Path, usize> = if shots {
         st.files
             .iter()
@@ -2710,7 +2856,12 @@ fn name_frames(st: &State, sources: &[&Path], pattern: &str) -> Vec<export_name:
                 _ if date => time_shift_of(st, source),
                 _ => 0,
             };
-            (source.to_path_buf(), shot, shift)
+            let title = if titles {
+                frame_sidecar(st, source).meta.title.clone()
+            } else {
+                String::new()
+            };
+            (source.to_path_buf(), shot, shift, title)
         })
         .collect()
 }
@@ -2738,7 +2889,7 @@ pub(crate) fn start_set(
     set: Pending,
     on_exists: export::OnExists,
 ) -> Option<Arc<queue::Set>> {
-    start_set_beside(st, app, set, on_exists, Vec::new())
+    start_set_answered(st, app, set, on_exists, Vec::new(), Vec::new())
 }
 
 /// [`queue::ours`] of the frame of `source` and `version` for `out`.
@@ -2752,14 +2903,29 @@ fn frame_ours(
     queue::ours(&frame_sidecar(st, source), version, out)
 }
 
+/// What [`queue::named_as`] asks of the frame of `source` and `version`.
+fn known<'a>(
+    st: &'a State,
+    source: &Path,
+    version: Option<&queue::Version>,
+) -> Option<queue::Known<'a>> {
+    Some(queue::Known {
+        sidecar: frame_sidecar(st, source),
+        version: version.map(|v| v.id.clone()),
+        read: reads_position(st, source),
+    })
+}
+
 /// [`start_set`], the files `beside` names written beside what is
-/// there ([`queue::Set::beside`]).
-fn start_set_beside(
+/// there ([`queue::Set::beside`]) and those `over` names over it
+/// ([`queue::Set::over`]).
+fn start_set_answered(
     st: &mut State,
     app: &App,
     set: Pending,
     on_exists: export::OnExists,
     beside: Vec<PathBuf>,
+    over: Vec<PathBuf>,
 ) -> Option<Arc<queue::Set>> {
     let Pending {
         frames,
@@ -2791,8 +2957,9 @@ fn start_set_beside(
         &stems,
         folder.as_deref(),
         sub.as_deref(),
-        settings.format,
+        &settings,
         on_exists,
+        &|i| known(st, &frames[i].0, frames[i].4.as_ref()),
     );
     let frames: Vec<queue::Frame> = frames
         .into_iter()
@@ -2802,12 +2969,13 @@ fn start_set_beside(
                 // Read once: a frame the window never read is read
                 // from disk here.
                 let sidecar = frame_sidecar(st, &source);
-                let ours = (on_exists == export::OnExists::OverwriteIfChanged)
-                    .then(|| {
-                        let version = version.as_ref().map(|v| v.id.as_str());
-                        queue::ours(&sidecar, version, &out)
-                    })
-                    .flatten();
+                let (ours, ours_beside) = queue::claims(
+                    &sidecar,
+                    version.as_ref().map(|v| v.id.as_str()),
+                    &out,
+                    moved_from.as_deref(),
+                    on_exists,
+                );
                 queue::Frame {
                     time_shift: match st.file_by_path(&source) {
                         Some(f) => st.sidecars[f].meta.time_shift,
@@ -2821,6 +2989,7 @@ fn start_set_beside(
                     turn,
                     seed_blend,
                     ours,
+                    ours_beside,
                     out,
                     moved_from,
                 }
@@ -2831,7 +3000,8 @@ fn start_set_beside(
         queue::Set::new(frames.len(), folder, settings, on_exists)
             .with_preset(preset)
             .with_sub(sub)
-            .with_beside(beside),
+            .with_beside(beside)
+            .with_over(over),
     );
     tracing::info!(
         "exporting {} {}: {}",
@@ -2844,6 +3014,10 @@ fn start_set_beside(
     // the way here ("exporting to FOLDER...") is done with.
     way_done(st, app);
     app.set_export_ended(false);
+    // A queue's batch: its run began the count (`export_queue::run`).
+    if st.work.queue_run.is_none() {
+        crate::panel::export_reveal::begun(st, app);
+    }
     app.set_export_line(
         tr!("exporting {n} frame..." | "exporting {n} frames..." % frames.len()).into(),
     );
@@ -2888,8 +3062,8 @@ pub(crate) struct Pending {
 
 /// `start_set`, unless the policy is Overwrite and some of the files
 /// the set would write are there, or the policy is OverwriteIfChanged
-/// and some of those are not the frame's own, as its newest record for
-/// the file says it wrote it ([`queue::ours`]): then the overwrite
+/// and some of those are not the frame's own, as its records of the
+/// file's name say it wrote it ([`queue::ours`]): then the overwrite
 /// sheet names every one of them and the set waits for its answer. A
 /// file the record says is ours is hashed on the worker before it is
 /// passed over or written over, and one that hashes otherwise is
@@ -2908,8 +3082,9 @@ fn start_or_ask(st: &mut State, app: &App, set: Pending, on_exists: export::OnEx
             &set.stems,
             set.folder.as_deref(),
             set.sub.as_deref(),
-            set.settings.format,
+            &set.settings,
             on_exists,
+            &|i| known(st, &set.frames[i].0, set.frames[i].4.as_ref()),
         );
         let there: Vec<PathBuf> = set
             .frames
@@ -2957,6 +3132,8 @@ fn start_or_ask(st: &mut State, app: &App, set: Pending, on_exists: export::OnEx
 /// since goes beside too. Under Overwrite if changed only the files the
 /// sheet named go beside; the rest are the frames' own, and keep the
 /// policy, so one stranger among a set does not double the set.
+/// Overwrite likewise goes over only the files the sheet named: one put
+/// there since is written beside.
 fn overwrite_answered(st: &mut State, app: &App, answer: i32) {
     app.set_overwrite_open(false);
     let there = std::mem::take(&mut st.work.export_pending_there);
@@ -2964,10 +3141,10 @@ fn overwrite_answered(st: &mut State, app: &App, answer: i32) {
         return;
     };
     let policy = st.work.export_pending_policy;
-    let (on_exists, beside) = match answer {
-        1 if policy == export::OnExists::OverwriteIfChanged => (policy, there),
-        1 => (export::OnExists::Increment, Vec::new()),
-        2 => (policy, Vec::new()),
+    let (on_exists, beside, over) = match answer {
+        1 if policy == export::OnExists::OverwriteIfChanged => (policy, there, Vec::new()),
+        1 => (export::OnExists::Increment, Vec::new(), Vec::new()),
+        2 => (policy, Vec::new(), there),
         _ => {
             st.work.export_choosing = false;
             crate::panel::plate::say_done(st, app, tr!("export canceled"));
@@ -2977,7 +3154,7 @@ fn overwrite_answered(st: &mut State, app: &App, answer: i32) {
     if let Some(name) = &p.preset {
         remember_recent_preset(st, name);
     }
-    start_set_beside(st, app, p, on_exists, beside);
+    start_set_answered(st, app, p, on_exists, beside, over);
 }
 
 /// The Subfolder field as the export reads it: the line under the
@@ -2987,33 +3164,34 @@ fn wire_subfolder(app: &App) {
     app.on_export_subfolder_problem(|typed| Sheet::subfolder_shown(&typed).1.into());
 }
 
-/// What the sheet's Folder row says for a Subfolder field reading
-/// `typed`, the frame on screen and room for `room` characters: the
-/// subfolder beside each original when one is typed, else the folder
-/// Export writes to ([`sheet_folder`]), cut at the front so its leaf
-/// shows. Empty for a subfolder the export refuses (the line under the
-/// field says why) and with no frame.
-pub(crate) fn folder_line(st: &State, typed: &str, room: usize) -> String {
-    let (sub, problem) = Sheet::subfolder_shown(typed);
-    if !problem.is_empty() {
-        return String::new();
-    }
-    if !sub.is_empty() {
-        let beside = tr!(" beside each original");
-        let left = room.saturating_sub(beside.chars().count()).max(4);
-        return format!("{}{beside}", Sheet::elide_front(&sub, left));
-    }
-    let Some(raw) = st.current.and_then(|c| st.path_at(c)) else {
-        return String::new();
+/// The folder the sheet's Output folder row shows for `place`, with room
+/// for `room` characters: the one Export writes to ([`output_folder`]),
+/// cut at the front so its leaf shows. Empty when each frame goes beside
+/// its own original, which the row says in words.
+pub(crate) fn folder_line(st: &State, place: &str, room: usize) -> String {
+    let sheet = Sheet {
+        place: place.into(),
+        ..Sheet::default()
     };
-    Sheet::elide_front(&sheet_folder(st, raw).display().to_string(), room.max(4))
+    output_folder(st, &sheet)
+        .map(|f| Sheet::elide_front(&f.display().to_string(), room.max(4)))
+        .unwrap_or_default()
 }
 
 /// The sheet's line under Name: the file the set's first frame is
-/// written as under `pattern`, in the subfolder `typed` or the folder
-/// the Folder row shows, in the format `format` names. The name asked
-/// for, before the policy looks at what is there. Empty with no frame.
-pub(crate) fn name_example(st: &State, pattern: &str, typed: &str, format: &str) -> String {
+/// written as under `pattern`, where `place` and the subfolder `typed`
+/// put it, in the format `format` names and under the Metadata
+/// `metadata` names. The name asked for, before the policy looks
+/// at what is there, but for a camera's file in the frame's own folder,
+/// which moves it on whatever the policy. Empty with no frame.
+pub(crate) fn name_example(
+    st: &State,
+    pattern: &str,
+    typed: &str,
+    place: &str,
+    format: &str,
+    metadata: &str,
+) -> String {
     let chosen = chosen_frames(st);
     let Some(c) = chosen.first().copied().or(st.current) else {
         return String::new();
@@ -3021,13 +3199,14 @@ pub(crate) fn name_example(st: &State, pattern: &str, typed: &str, format: &str)
     let Some(source) = st.path_at(c) else {
         return String::new();
     };
-    let (_, shot, shift) = name_frames(st, &[source.as_path()], pattern).remove(0);
+    let (_, shot, shift, title) = name_frames(st, &[source.as_path()], pattern).remove(0);
     // A pattern that names no file: the frame's own name.
     let stems: Vec<String> = export_name::stem(
         pattern,
         source,
         shot.as_ref(),
         shift,
+        &title,
         1,
         chosen.len().max(1),
     )
@@ -3035,24 +3214,27 @@ pub(crate) fn name_example(st: &State, pattern: &str, typed: &str, format: &str)
     .collect();
     let sheet = Sheet {
         format: format.into(),
+        metadata: metadata.into(),
         subfolder: typed.into(),
+        place: place.into(),
         ..Sheet::default()
     };
     let sub = sheet.subfolder().ok().flatten();
-    let folder = sub.is_none().then(|| sheet_folder(st, source));
-    let base = match (&folder, &sub) {
-        (Some(f), _) => f.clone(),
-        (None, Some(s)) => source.parent().unwrap_or(Path::new("")).join(s),
-        (None, None) => source.parent().unwrap_or(Path::new("")).to_path_buf(),
+    let folder = output_folder(st, &sheet);
+    let mut base = match &folder {
+        Some(f) => f.clone(),
+        None => source.parent().unwrap_or(Path::new("")).to_path_buf(),
     };
-    let version = frame_version(st, c).map(|v| v.name);
+    base.extend(&sub);
+    let version = frame_version(st, c);
     queue::named_as(
-        &[(source.clone(), version)],
+        &[(source.clone(), version.as_ref().map(|v| v.name.clone()))],
         &stems,
         folder.as_deref(),
         sub.as_deref(),
-        sheet.settings().format,
+        &sheet.settings(),
         export::OnExists::Overwrite,
+        &|_| known(st, source, version.as_ref()),
     )
     .first()
     .map(|(path, _)| {
@@ -3202,9 +3384,8 @@ thread_local! {
 }
 
 /// The Folder row's Choose button: the chooser, on the folder the row
-/// shows. A folder chosen is where exports go from now on, and a typed
-/// subfolder is cleared, since it would otherwise still win. An export
-/// whose folder is still being looked at is overtaken: its answer is
+/// shows. A folder chosen is where exports go from now on, into a
+/// typed subfolder there, until the row's Reset. An export whose folder is still being looked at is overtaken: its answer is
 /// dropped, and Export is pressed again for the new folder.
 fn choose_export_folder(state: &Rc<Shared>, app: &App) {
     let start = {
@@ -3239,10 +3420,8 @@ fn choose_export_folder(state: &Rc<Shared>, app: &App) {
         let mut line = match chosen {
             Ok(Some(folder)) => {
                 remember_export_last_folder(&mut st, app, &folder);
-                if !app.get_export_subfolder().trim().is_empty() {
-                    app.set_export_subfolder("".into());
-                    show_edited(app, &st.work.export_presets);
-                }
+                app.set_export_place(sheet::IN_FOLDER.into());
+                show_edited(app, &st.work.export_presets);
                 tr!("exports go to {folder}", folder = folder.display())
             }
             Ok(None) => tr!("the export folder is as it was"),
@@ -3347,24 +3526,25 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
     wire_subfolder(app);
     {
         let state = state.clone();
-        app.on_export_folder_line(move |typed, _name, _index, _turn, room| {
+        app.on_export_folder_line(move |place, _turn, room| {
             // Read while the state is lent out (a layout asked for from
-            // inside a borrow), it says nothing rather than panic.
+            // inside a borrow), it names no place rather than panic, or
+            // say the files go beside each original when they do not.
             let Ok(st) = state.try_borrow() else {
-                return slint::SharedString::default();
+                return "\u{2026}".into();
             };
-            folder_line(&st, &typed, room.max(0) as usize).into()
+            folder_line(&st, &place, room.max(0) as usize).into()
         });
     }
     {
         let state = state.clone();
         app.on_export_name_example(
-            move |pattern, typed, format, _name, _index, _count, _turn| {
+            move |pattern, typed, place, format, metadata, _name, _index, _count, _turn| {
                 // As the Folder row: nothing while the state is lent out.
                 let Ok(st) = state.try_borrow() else {
                     return slint::SharedString::default();
                 };
-                name_example(&st, &pattern, &typed, &format).into()
+                name_example(&st, &pattern, &typed, &place, &format, &metadata).into()
             },
         );
         app.on_export_name_refused(|pattern| export_name::refused(&pattern));
@@ -3587,7 +3767,7 @@ pub(crate) enum With {
     Dialog,
     /// Use an explicit `MenuSheet` from the top bar's Export menu without
     /// reading or modifying the Export dialog's fields. `folder` is the chosen
-    /// destination, or `None` when the sheet specifies a subfolder.
+    /// destination, or `None` when the sheet goes beside each original.
     Menu {
         menu: Box<MenuSheet>,
         folder: Option<PathBuf>,
@@ -3645,10 +3825,10 @@ pub(crate) fn export_frames_with(
             return;
         }
     }
-    let Some((raw, _, frames, _)) = pressed_frames(state, app, pressed, frames) else {
+    let Some((_, _, frames, _)) = pressed_frames(state, app, pressed, frames) else {
         return;
     };
-    export_gathered(state, app, raw, frames, with);
+    export_gathered(state, app, frames, with);
 }
 
 /// The frames of a set, each as `set_frames` gives it: the file, the
@@ -3747,11 +3927,10 @@ pub(crate) fn pressed_frames_as(
 }
 
 /// The export of what [`pressed_frames`] took, as a set whatever its
-/// size, with no dialog: with a subfolder on the sheet, into it beside
-/// each frame; else into the folder the sheet's Folder row shows for
-/// `raw`, or the one the menu's chooser gave, each frame under its
-/// own name there.
-fn export_gathered(state: &Rc<Shared>, app: &App, raw: PathBuf, frames: SetFrames, with: With) {
+/// size, with no dialog: beside each original, or into the folder the
+/// sheet's Output folder row shows or the menu's chooser gave, and into
+/// the sheet's subfolder there, each frame under its own name.
+fn export_gathered(state: &Rc<Shared>, app: &App, frames: SetFrames, with: With) {
     let (menu, chosen) = match with {
         With::Dialog => (None, None),
         With::Menu { menu, folder } => (Some(menu), folder),
@@ -3778,20 +3957,22 @@ fn export_gathered(state: &Rc<Shared>, app: &App, raw: PathBuf, frames: SetFrame
     }
     // The editor names every file, so the sheet's policy holds for
     // each, the frame on screen as much as a set.
-    if let Some(sub) = sub {
+    let picked = chosen.is_some();
+    let to = chosen.or_else(|| output_folder(&state.borrow(), sheet));
+    let Some(folder) = to else {
         let mut st = state.borrow_mut();
         let stems = set_stems(&st, &frames, &name);
         let set = Pending {
             frames,
             folder: None,
-            sub: Some(sub),
+            sub,
             settings,
             preset,
             stems,
         };
         start_or_ask(&mut st, app, set, on_exists);
         return;
-    }
+    };
     // Into the folder the Folder row shows, with no dialog, once it
     // is known to take files: one that is gone or will not take them
     // is said, and the chooser asked instead, so the files never go
@@ -3800,8 +3981,6 @@ fn export_gathered(state: &Rc<Shared>, app: &App, raw: PathBuf, frames: SetFrame
     // A folder the menu's chooser gave is the last folder once it is
     // known to take files, never before, so a refused one leaves Ctrl+E
     // and the next chooser where they were.
-    let picked = chosen.is_some();
-    let folder = chosen.unwrap_or_else(|| sheet_folder(&state.borrow(), &raw));
     // The frames' edits held while the export waits, so a switch
     // flipped back keeps the state its record will need
     // (`Line::record_rested`): by a token the waiting closures own, so
@@ -3835,7 +4014,7 @@ fn export_gathered(state: &Rc<Shared>, app: &App, raw: PathBuf, frames: SetFrame
         let set = Pending {
             frames,
             folder: Some(folder),
-            sub: None,
+            sub,
             settings,
             preset,
             stems,

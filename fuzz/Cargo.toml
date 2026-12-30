@@ -185,3 +185,59 @@ path = "fuzz_targets/half_copy.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "picture_head"
+path = "fuzz_targets/picture_head.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tiff_budget"
+path = "fuzz_targets/tiff_budget.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xml"
+path = "fuzz_targets/xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lut"
+path = "fuzz_targets/lut.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "icc"
+path = "fuzz_targets/icc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "camera_style"
+path = "fuzz_targets/camera_style.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "carried_set"
+path = "fuzz_targets/carried_set.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jxl_picture"
+path = "fuzz_targets/jxl_picture.rs"
+test = false
+doc = false
+bench = false

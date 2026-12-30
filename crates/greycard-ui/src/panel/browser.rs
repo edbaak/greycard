@@ -517,14 +517,51 @@ pub(crate) fn kinds_with(path: &Path, companions: &[PathBuf]) -> String {
     kinds.join(" + ")
 }
 
+/// A file's names as its tiles say them: kept a file, so a list made
+/// again hands each on and makes none.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Title {
+    name: slint::SharedString,
+    stem: slint::SharedString,
+    kind: slint::SharedString,
+}
+
+impl Title {
+    pub(crate) fn of(path: &Path) -> Self {
+        let (stem, kind) = stem_and_kind(path);
+        Title {
+            name: file_name(path).into(),
+            stem: stem.into(),
+            kind: kind.into(),
+        }
+    }
+
+    /// Whether this is what [`Title::of`] makes of `path`, as far as can
+    /// be told at once: a name that is not text is made each time.
+    fn is_of(&self, path: &Path) -> bool {
+        (path.file_name()).is_some_and(|n| n.as_encoded_bytes() == self.name.as_bytes())
+    }
+}
+
+/// Every file's names in `Views::titles`, those missing or another
+/// file's made.
+fn see_titles(st: &mut State) {
+    let titles = &mut st.views.titles;
+    titles.resize_with(st.files.len(), Title::default);
+    for (title, path) in titles.iter_mut().zip(&st.files) {
+        if !title.is_of(path) {
+            *title = Title::of(path);
+        }
+    }
+}
+
 /// A browser row for a file: its name, the badges its meta asks for,
 /// and no picture until the worker has made one.
-pub(crate) fn thumb_for(path: &Path, meta: &Meta, marks: (bool, bool)) -> Thumb {
-    let (stem, kind) = stem_and_kind(path);
+pub(crate) fn thumb_for(title: &Title, meta: &Meta, marks: (bool, bool)) -> Thumb {
     Thumb {
-        name: file_name(path).into(),
-        stem: stem.into(),
-        kind: kind.into(),
+        name: title.name.clone(),
+        stem: title.stem.clone(),
+        kind: title.kind.clone(),
         image: slint::Image::default(),
         big: slint::Image::default(),
         queue_done: false,
@@ -554,7 +591,7 @@ pub(crate) fn thumb_for(path: &Path, meta: &Meta, marks: (bool, bool)) -> Thumb 
 
 /// Whether cell `c` shows as edited and as exported: what its own line
 /// of the sidecar says once the window holds it, and what its row said
-/// of it while the row stands in (`greycard_library::line_marks`, the
+/// of it while the row stands in (`greycard_library::version_marks`, the
 /// rule the index applies to each line).
 pub(crate) fn frame_marks(st: &State, c: usize) -> (bool, bool) {
     let Some(cell) = st.cell(c) else {
@@ -567,9 +604,9 @@ pub(crate) fn frame_marks(st: &State, c: usize) -> (bool, bool) {
         st.files.get(cell.file),
     ) {
         (Some(r), _, _) if !r.read => r.marks(version),
-        (r, Some(s), Some(f)) => s.line(version).map_or((false, false), |line| {
-            greycard_library::line_marks(line, f, r.and_then(|r| r.iso))
-        }),
+        (r, Some(s), Some(f)) => {
+            greycard_library::version_marks(s, version, f, r.and_then(|r| r.iso))
+        }
         _ => (false, false),
     }
 }
@@ -699,18 +736,28 @@ pub(crate) fn show_badges(st: &State, app: &App, c: usize) {
 /// yet or a picture file showing itself).
 pub(crate) fn picture_marks(st: &State, c: usize) -> (bool, bool, i32) {
     use crate::edited_pictures::Picture;
-    let Some(frame) = st.key_of(c) else {
+    let Some(path) = st.path_at(c) else {
         return (false, false, 0);
     };
-    let picture = st.views.pictures.get(&frame).copied().unwrap_or_default();
-    let saved = st.views.saved_since.contains(&frame);
+    // The frame named only when something is kept by a frame's name: a
+    // list made afresh asks this of every cell.
+    let (picture, saved) = if st.views.pictures.is_empty() && st.views.saved_since.is_empty() {
+        (Picture::default(), false)
+    } else {
+        st.key_of(c).map_or((Picture::default(), false), |frame| {
+            (
+                st.views.pictures.get(&frame).copied().unwrap_or_default(),
+                st.views.saved_since.contains(&frame),
+            )
+        })
+    };
     let behind = saved || picture == Picture::Behind;
     let unmade = !saved && picture == Picture::Unmade;
     let shows = if st.views.thumb_base.get(c).is_none_or(Option::is_none) {
         0
     } else if picture == Picture::Edit {
         2
-    } else if greycard_core::picture::is_picture_path(&frame.path) {
+    } else if greycard_core::picture::is_picture_path(path) {
         0
     } else {
         1
@@ -812,7 +859,7 @@ pub(crate) fn set_meta(
     let files = st.files_of(cells);
     let was_shown: Vec<bool> = cells.iter().map(|&c| row_of(st, c).is_some()).collect();
     let before = tags_before(st, &files);
-    let (settled, moved) = greycard_edit::meta_into(&mut st.sidecars, &files, change);
+    let (settled, moved) = greycard_edit::meta_into(st.sidecars.as_mut_slice(), &files, change);
     record_tags(st, before, &moved);
     let next = tags_shown(st, app, cells, &was_shown, &moved);
     match settled {
@@ -844,7 +891,7 @@ pub(crate) fn set_meta_each(
     let files = st.files_of(cells);
     let was_shown: Vec<bool> = cells.iter().map(|&c| row_of(st, c).is_some()).collect();
     let before = tags_before(st, &files);
-    let mut moved = greycard_edit::meta_each_into(&mut st.sidecars, &by_file);
+    let mut moved = greycard_edit::meta_each_into(st.sidecars.as_mut_slice(), &by_file);
     moved.sort_unstable();
     moved.dedup();
     record_tags(st, before, &moved);
@@ -864,7 +911,7 @@ fn tags_before(st: &State, files: &[usize]) -> Vec<(usize, Tags)> {
 /// The step a change made, over the files of `before` that `moved`,
 /// recorded for culling's undo.
 fn record_tags(st: &mut State, before: Vec<(usize, Tags)>, moved: &[usize]) {
-    let step = before
+    let step: Vec<tags::Moved> = before
         .into_iter()
         .filter(|(f, _)| moved.contains(f))
         .map(|(f, before)| tags::Moved {
@@ -1045,9 +1092,7 @@ pub(crate) fn turn_frames(
         }
         write_sidecar(st, f);
         for g in st.cells_of_file(st.file_of(f)) {
-            let (turns, flip) = thumb_turns(st, app, g);
-            show_thumb(st, app, g, turns, flip);
-            crate::lightbox::show(st, app, g);
+            show_turned(st, app, g);
         }
     }
     // The rasters are keyed by adjustment and component and know
@@ -1062,6 +1107,7 @@ pub(crate) fn turn_frames(
     st.develop.lens_depth_pending = false;
     st.develop.focus_shown = None;
     st.develop.asked.clear();
+    st.develop.sent_from.clear();
     st.develop.masks_failed.clear();
     crate::panel::mask::tries_afresh(st);
     // The open frame, turned from the culling loupe or among a
@@ -1371,7 +1417,7 @@ pub(crate) fn camera_tag(st: &mut State, c: usize) -> Option<Orientation> {
 /// cannot carry placed work with it.
 pub(crate) fn frame_aspect(st: &mut State, cell: usize) -> Option<f32> {
     let turn = st.sidecar_at(cell).map_or(0, |s| s.turn);
-    let aspect = |(w, h): (u32, u32)| (w > 0 && h > 0).then(|| w as f32 / h as f32);
+    let aspect = |(w, h): (u32, u32)| (w > 0 && h > 0).then_some(w as f32 / h as f32);
     if let Some(a) = stance(st, cell)
         .and_then(|s| s.shown_size(turn))
         .and_then(aspect)
@@ -1401,9 +1447,8 @@ pub(crate) static HEADER_READS: std::sync::Mutex<std::collections::BTreeMap<Path
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 /// The window's [`greycard_edit_io::on_disk::FrameShape`] for a read on
-/// its own thread: the frame's header through a memory map, as
-/// [`stance`] reads it, never the unmapped read that takes a raw whole
-/// where its format has no other way.
+/// its own thread: the frame's header at once, as [`stance`] reads it,
+/// never waiting its turn behind the background's reads.
 pub(crate) fn header_shape(frame: &Path, turn: u8) -> Option<f32> {
     #[cfg(test)]
     {
@@ -1416,7 +1461,7 @@ pub(crate) fn header_shape(frame: &Path, turn: u8) -> Option<f32> {
     let (w, h) = greycard_core::decode::stance_path(frame)
         .ok()?
         .shown_size(turn % 4)?;
-    (w > 0 && h > 0).then(|| w as f32 / h as f32)
+    (w > 0 && h > 0).then_some(w as f32 / h as f32)
 }
 
 /// Give a sidecar the frame's shape
@@ -1454,6 +1499,13 @@ pub(crate) fn migrate_frame(st: &mut State, c: usize) {
 /// the panel: an owed turn is made, since nothing holds the edit yet.
 pub(crate) fn migrate_opening(st: &mut State, c: usize) {
     migrate(st, c, true);
+}
+
+/// Cell `c`'s thumbnail shown as its frame stands now.
+pub(crate) fn show_turned(st: &mut State, app: &App, c: usize) {
+    let (turns, flip) = thumb_turns(st, app, c);
+    show_thumb(st, app, c, turns, flip);
+    crate::lightbox::show(st, app, c);
 }
 
 /// The XMP's turn still owed on cell `c`, in quarters from where the
@@ -1648,7 +1700,7 @@ pub(crate) fn row_of(st: &State, cell: usize) -> Option<usize> {
 pub(crate) fn filter_frames(st: &State) -> Vec<filter::Frame<'_>> {
     st.files
         .iter()
-        .zip(&st.sidecars)
+        .zip(st.sidecars.iter())
         .enumerate()
         .map(|(i, (path, s))| filter::Frame {
             path,
@@ -1820,8 +1872,9 @@ pub(crate) fn grid_layout(app: &App) {
 pub(crate) fn strip_layout(app: &App) {
     app.set_strip_photo_default(strip::PHOTO);
     app.set_strip_photo_least(strip::LEAST_PHOTO);
-    app.set_strip_ring(strip::RING);
-    app.set_strip_pad(strip::PAD);
+    let look = app.global::<crate::StripLook>();
+    look.set_tile_ring(strip::RING);
+    look.set_divider(strip::DIVIDER);
     // A drag on the strip's edge, or a window that holds it lower: the
     // layout's number moves on so the cells ask again, and the strip
     // is held still about the selected frame as it is under new
@@ -1845,12 +1898,13 @@ pub(crate) fn strip_layout(app: &App) {
             .and_then(|app| {
                 let layout = cells::strip_layout(&app);
                 let (x, width) = layout.place(row)?;
-                let (inset, photo) = layout.photo(row)?;
+                let (inset, photo, high) = layout.photo(row)?;
                 Some(StripPlace {
                     x,
                     width,
                     inset,
                     photo,
+                    high,
                 })
             })
             .unwrap_or_default()
@@ -1858,7 +1912,7 @@ pub(crate) fn strip_layout(app: &App) {
     let weak = app.as_weak();
     app.on_strip_length(move |_| {
         weak.upgrade()
-            .map_or(2.0 * strip::PAD, |app| cells::strip_layout(&app).length())
+            .map_or(0.0, |app| cells::strip_layout(&app).length())
     });
     // Invoked during binding evaluation, so use `try_borrow_mut` to avoid re-entrancy panics.
     app.on_strip_cell_info(move |row| {
@@ -2019,6 +2073,91 @@ pub(crate) fn reshape(app: &App) {
     app.invoke_scroll_by(to - scroll);
 }
 
+/// Whether the strip and the grid each show browser row `row` whole, at
+/// the scroll they have, held to the rows' length.
+fn views_show(st: &State, app: &App, row: i32) -> (bool, bool) {
+    let strip = !app.get_strip_hidden() && {
+        let (laid, view) = (cells::strip_layout(app), app.get_strip_view());
+        let from = app.get_strip_scroll().min(laid.max_scroll(view));
+        laid.place(row)
+            .is_some_and(|(left, width)| left >= from && left + width <= from + view)
+    };
+    let grid = app.get_grid_open() && {
+        let cell = app.get_tile_cell();
+        let cols = grid::columns(app.get_grid_w(), cell);
+        let count = app.get_thumbs().row_count() as i32;
+        let heads = grid_breaks(st, app);
+        let laid = cells::layout(app, cell, cols, count, &heads, grid_shape(app));
+        // The lightbox has no folder tiles over its own.
+        let top = if app.get_lightbox() {
+            0.0
+        } else {
+            grid::tiles_top(app.get_grid_tiles().row_count() as i32, cell, cols)
+        };
+        let height = app.get_grid_h();
+        let from = app.get_grid_scroll().min(laid.max_scroll(height, top));
+        laid.shows(from, height, row, top)
+    };
+    (strip, grid)
+}
+
+/// How the strip and the grid stood before the list changed under them,
+/// for [`hold_views`] after it.
+#[derive(Clone, Copy)]
+pub(crate) struct Stood {
+    /// Whether the window had laid out the rows it was last given, and
+    /// whether those were held: a new list not laid out yet has no place
+    /// to hold.
+    laid: bool,
+    held: bool,
+    /// Whether the strip and the grid showed the selected frame whole.
+    showed: (bool, bool),
+}
+
+/// How the strip and the grid stand now: asked before a change of the
+/// list that chooses no frame.
+pub(crate) fn views_stood(st: &State, app: &App) -> Stood {
+    Stood {
+        laid: app.get_rows_laid(),
+        held: app.get_rows_held(),
+        showed: views_show(st, app, app.get_selected()),
+    }
+}
+
+/// The rows just put are the old list changed in place, and no frame was
+/// chosen by it: the strip and the grid stay where they stood, and one
+/// that showed the selected frame moves the least that still does.
+/// `clicked`, for a stack's badge, is the view it is in, which shows the
+/// row beside it, when there is one, and not the selected frame.
+pub(crate) fn hold_views(
+    st: &State,
+    app: &App,
+    stood: Stood,
+    clicked: Option<(cells::View, Option<usize>)>,
+) {
+    app.set_rows_held(stood.laid || stood.held);
+    if !stood.laid {
+        return;
+    }
+    let selected = app.get_selected();
+    let goes = |view: cells::View, showed: bool| {
+        let row = match clicked {
+            Some((at, row)) if at == view => row.map_or(-1, |r| r as i32),
+            _ if showed => selected,
+            _ => -1,
+        };
+        let (strip, grid) = views_show(st, app, row);
+        let shown = match view {
+            cells::View::Strip => strip,
+            cells::View::Grid => grid,
+        };
+        if shown { -1 } else { row }
+    };
+    app.set_strip_goes(goes(cells::View::Strip, stood.showed.0));
+    app.set_grid_goes(goes(cells::View::Grid, stood.showed.1));
+    app.set_still_row(selected);
+}
+
 /// Where the grid's headings stand, by row: none in the lightbox, which
 /// lays the frames out as they come.
 pub(crate) fn grid_breaks(st: &State, app: &App) -> Vec<i32> {
@@ -2047,7 +2186,7 @@ pub(crate) fn send_near(st: &State, worker: &Worker) {
     worker.edited().set_tiles(
         crate::panel::cull::developed_tiles(st)
             .into_iter()
-            .filter_map(|c| Some((st.key_of(c)?, fresh))),
+            .filter_map(|c| Some((st.key_of(c)?, fresh.clone()))),
     );
     if let Some(cells) = near_cells(st) {
         worker.near_thumbnails(cells);
@@ -2117,13 +2256,14 @@ pub(super) fn seed_near(st: &State, worker: &Worker, row: Option<usize>) -> Opti
 /// ([`crate::thumbpool::near_rows`]), as the list stands now: by row,
 /// so a filter's hidden cells between two rows are never near. Compare
 /// on Developed's tiles are near wherever they stand, a pinned frame
-/// far off among them. Before any rows were on screen (a launch into
+/// far off among them, along with Compare versions' edited tiles.
+/// Before any rows were on screen (a launch into
 /// the Loupe with the strip put away), none, unless Compare on
 /// Developed shows tiles: then those and the rows about the open one,
 /// as [`seed_near`] has them, since the pool makes no edit's picture
 /// until it is told what is near.
 pub(crate) fn near_cells(st: &State) -> Option<std::collections::HashSet<usize>> {
-    let tiles = crate::panel::cull::developed_tiles(st);
+    let tiles = crate::panel::cull::edit_tiles(st);
     let len = st.views.shown.len();
     let rows = match st.views.near_rows {
         Some((first, last)) => crate::thumbpool::near_rows(first, last, len),
@@ -2170,6 +2310,8 @@ pub(crate) fn rebuild_browser(st: &mut State, app: &App) -> Option<usize> {
     // A closed stack's top wears its count, an open one's members their
     // places in it.
     let stacked = crate::stacks::marks(&crate::stacks::listed(st));
+    see_titles(st);
+    let st = &mut *st;
     let thumbs = st
         .views
         .shown
@@ -2180,6 +2322,9 @@ pub(crate) fn rebuild_browser(st: &mut State, app: &App) -> Option<usize> {
             let stack = stacked.get(&st.cells[c]);
             let (behind, unmade, shows) = picture_marks(st, c);
             let edit_marks = frame_edit_marks(st, c);
+            let title = &st.views.titles[file];
+            let with = (st.views.companions.get(&st.files[file]))
+                .filter(|_| st.cells[c].version.is_none());
             Thumb {
                 behind,
                 unmade,
@@ -2192,22 +2337,15 @@ pub(crate) fn rebuild_browser(st: &mut State, app: &App) -> Option<usize> {
                 // The cell's own frame, by its file's hash and its
                 // version.
                 collected: crate::panel::collections::collected(st, c),
-                paired: st.cells[c].version.is_none()
-                    && st.views.companions.contains_key(&st.files[file]),
-                kind: st
-                    .views
-                    .companions
-                    .get(&st.files[file])
-                    .filter(|_| st.cells[c].version.is_none())
-                    .map_or_else(
-                        || stem_and_kind(&st.files[file]).1,
-                        |with| kinds_with(&st.files[file], with),
-                    )
-                    .into(),
+                paired: with.is_some(),
+                kind: with.map_or_else(
+                    || title.kind.clone(),
+                    |with| kinds_with(&st.files[file], with).into(),
+                ),
                 version: st.version_name(c).unwrap_or_default().into(),
                 cropped: edit_marks.cropped,
                 denoised: edit_marks.denoised,
-                ..thumb_for(&st.files[file], &st.sidecars[file].meta, frame_marks(st, c))
+                ..thumb_for(title, &st.sidecars[file].meta, frame_marks(st, c))
             }
         })
         .collect();
@@ -2316,7 +2454,7 @@ pub(crate) fn load_sidecar(f: &Path, write_sidecars: bool) -> (Sidecar, bool) {
     let (sidecar, _) = load_sidecar_said(
         f,
         write_sidecars.then_some(greycard_edit::Placement::Beside),
-        Default::default(),
+        &Default::default(),
         header_shape,
         greycard_edit_io::on_disk::Lift::Read,
     );
@@ -2647,6 +2785,7 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 overridden,
                 // A folder, a capture's file, or no path.
                 last_folder: _,
+                restored: _,
                 not_reopened: _,
                 screenshot: _,
                 snapshot: _,
@@ -2693,6 +2832,8 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 xmp_sidecars: _,
                 placement: _,
                 lens_on_new: _,
+                default_preset: _,
+                starts: _,
                 author: _,
                 copyright: _,
                 deletes_allowed: _,
@@ -2770,6 +2911,8 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 merge_relist: _,
                 // Words, no path.
                 export_said: _,
+                // The files just exported, looked for as they are shown.
+                export_reveal: _,
                 // Their own types, which follow what they keep or let
                 // a path that no longer matches go.
                 exporting: _,
@@ -2802,6 +2945,9 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 badge_timer: _,
                 tags: _,
                 hold: _,
+                // By cell with each one's key, which a frame moved no
+                // longer matches (`reopen_compare`).
+                left: _,
                 placeholder: _,
                 prefetch: _,
                 lightbox: _,
@@ -2840,6 +2986,8 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 shown: _,
                 pictured: _,
                 index_ids: _,
+                // Told by the file's name, and made again when it is another.
+                titles: _,
                 index_passed: _,
                 index_generation: _,
                 index_of: _,
@@ -2940,13 +3088,16 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 drawn_generation: _,
                 drawn_planes: _,
                 picture_asked: _,
+                corners: _,
                 as_shot_white: _,
                 white_cache: _,
                 shown_white: _,
                 debounce: _,
+                held_pause: _,
                 live: _,
                 send_now: _,
                 held_reduced: _,
+                held_in_full: _,
                 save_timer: _,
                 moving: _,
                 checked: _,
@@ -2981,6 +3132,7 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 readouts: _,
                 readouts_luma_only: _,
                 curve_drag: _,
+                para_drag: _,
                 source_size: _,
                 shown_size: _,
                 shown_turn: _,
@@ -2992,6 +3144,7 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 crop_turn: _,
                 crop_start: _,
                 crop_last: _,
+                crop_last_portrait: _,
                 crop_start_due: _,
                 fill_choice: _,
                 target: _,
@@ -3002,11 +3155,14 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 choosing: _,
                 part_pending: _,
                 landscape_pending: _,
+                people_asked: _,
+                landscape_asked: _,
                 landscape_offer: _,
                 part_asks: _,
                 part_dismissed: _,
                 picking: _,
                 wheel_rest: _,
+                curve_rest: _,
                 mask_drag: _,
                 rasters: _,
                 refined: _,
@@ -3030,6 +3186,8 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 depth: _,
                 depth_in_store: _,
                 asked: _,
+                sent_from: _,
+                tried: _,
                 mask_tries: _,
                 retries: _,
                 learned_version: _,
@@ -3047,6 +3205,8 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 camera: _,
                 other_names: _,
                 looks: _,
+                looks_kept: _,
+                by_name: _,
                 look: _,
                 look_for: _,
                 profile_tone: _,
@@ -3616,14 +3776,14 @@ fn step_to(state: &Rc<Shared>, app: &App, worker: &Worker, row: i32, moves: bool
 
 /// Culling's undo (`back`) or redo, and the one outside it when a
 /// mark was the last thing done: the session's last rating, flag
-/// or label change taken back or made again, and nothing else, with
+/// or label change, or stack action, taken back or made again, with
 /// a toast saying what it left ("Undo: No stars"). The row to select
 /// after, for the caller to open once the state is free: the changed
 /// frame's, so what changed is on screen, or the nearest when the
 /// filter no longer shows the current one. None when there was
 /// nothing to step, or nothing to move to.
-pub(crate) fn step_tags(st: &mut State, app: &App, back: bool) -> Option<usize> {
-    step_tags_at(st, app, back, None)
+pub(crate) fn step_tags(st: &mut State, app: &App, worker: &Worker, back: bool) -> Option<usize> {
+    step_tags_at(st, app, worker, back, None)
 }
 
 /// [`step_tags`] on the step `at` (`None` the latest on its side):
@@ -3632,6 +3792,7 @@ pub(crate) fn step_tags(st: &mut State, app: &App, back: bool) -> Option<usize> 
 pub(crate) fn step_tags_at(
     st: &mut State,
     app: &App,
+    worker: &Worker,
     back: bool,
     at: Option<tags::Reach>,
 ) -> Option<usize> {
@@ -3640,7 +3801,13 @@ pub(crate) fn step_tags_at(
         (false, None) => st.culling.tags.redo(),
         (_, Some(at)) => st.culling.tags.take(back, &at),
     };
-    let step = step?;
+    let step = match step? {
+        tags::Step::Marks(step) => step,
+        tags::Step::Stacks(step) => {
+            crate::panel::stacks::step_back(st, app, worker, back, &step);
+            return None;
+        }
+    };
     let landing = tags::landing(
         &step,
         |p| st.file_by_path(p),
@@ -3813,7 +3980,7 @@ pub(crate) fn meta_on_frames(
             crate::rows::Request::Keyword
         }
         meta::Change::Text(meta::Text::Title, _) => crate::rows::Request::Title,
-        meta::Change::Text(..) => crate::rows::Request::Words,
+        meta::Change::Text(..) | meta::Change::Status(_) => crate::rows::Request::Words,
         meta::Change::TimeShift(_) | meta::Change::ClearTimeShift => {
             crate::rows::Request::TimeShift
         }
@@ -3994,7 +4161,8 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             let Some(app) = app_weak.upgrade() else {
                 return false;
             };
-            let Some(change) = meta::Change::from_key(&key) else {
+            // A flag's chord says whether Shift was held: it flags either way.
+            let Some(change) = meta::Change::from_key(key.trim_start_matches("Shift+")) else {
                 return false;
             };
             meta_on_selection(&state, &app, &worker, change)

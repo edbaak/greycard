@@ -59,6 +59,53 @@ pub fn write_frame_at(path: &Path, frame: &Frame<'_>, seed: u16, gps: Position) 
     write_frame_with(path, frame, 4, 3, &data, camera);
 }
 
+/// [`write_frame`] whose EXIF names `artist` and `copyright`.
+pub fn write_frame_by(path: &Path, frame: &Frame<'_>, seed: u16, artist: &str, copyright: &str) {
+    let data: Vec<u16> = (0..36).map(|i| (i as u16).wrapping_add(seed)).collect();
+    let camera = Camera {
+        artist: Some(artist),
+        copyright: Some(copyright),
+        ..Camera::default()
+    };
+    write_frame_with(path, frame, 4, 3, &data, camera);
+}
+
+/// [`write_frame`] whose camera was set to aperture priority, pattern
+/// metering, -0.7 EV, and a daylight white balance, its flash off.
+pub fn write_frame_set(path: &Path, frame: &Frame<'_>, seed: u16) {
+    let data: Vec<u16> = (0..36).map(|i| (i as u16).wrapping_add(seed)).collect();
+    let camera = Camera {
+        set: RawExif {
+            exposure_bias: Some(rawler::formats::tiff::SRational::new(-67, 100)),
+            exposure_program: Some(3),
+            metering_mode: Some(5),
+            flash: Some(16),
+            white_balance: Some(1),
+            light_source: Some(1),
+            ..RawExif::default()
+        },
+        ..Camera::default()
+    };
+    write_frame_with(path, frame, 4, 3, &data, camera);
+}
+
+/// [`write_frame`] of an exposure bracket, as a camera set to bracket in
+/// manual exposure writes one: `ExposureMode` 2, the capture's fraction
+/// of a second.
+pub fn write_frame_of_a_bracket(path: &Path, frame: &Frame<'_>, seed: u16, subseconds: &str) {
+    let data: Vec<u16> = (0..36).map(|i| (i as u16).wrapping_add(seed)).collect();
+    let camera = Camera {
+        subseconds: Some(subseconds),
+        set: RawExif {
+            exposure_mode: Some(2),
+            exposure_program: Some(1),
+            ..RawExif::default()
+        },
+        ..Camera::default()
+    };
+    write_frame_with(path, frame, 4, 3, &data, camera);
+}
+
 fn write_frame_of_with_subseconds(
     path: &Path,
     frame: &Frame<'_>,
@@ -81,6 +128,11 @@ struct Camera<'a> {
     subseconds: Option<&'a str>,
     /// Where its GPS put it.
     gps: Option<rawler::exif::ExifGPS>,
+    /// The name and the notice set in it.
+    artist: Option<&'a str>,
+    copyright: Option<&'a str>,
+    /// How it was set, the other tags of its EXIF.
+    set: RawExif,
 }
 
 fn write_frame_with(
@@ -91,7 +143,13 @@ fn write_frame_with(
     data: &[u16],
     camera: Camera<'_>,
 ) {
-    let Camera { subseconds, gps } = camera;
+    let Camera {
+        subseconds,
+        gps,
+        artist,
+        copyright,
+        set,
+    } = camera;
     let metadata = RawMetadata {
         exif: RawExif {
             exposure_time: Some(Rational::new(frame.shutter.0, frame.shutter.1)),
@@ -102,7 +160,9 @@ fn write_frame_with(
             focal_length: Some(Rational::new(frame.focal.0, frame.focal.1)),
             lens_model: Some(frame.lens.into()),
             gps,
-            ..RawExif::default()
+            artist: artist.map(str::to_string),
+            copyright: copyright.map(str::to_string),
+            ..set
         },
         model: frame.model.into(),
         make: frame.make.into(),
@@ -563,4 +623,58 @@ impl Drop for FakedDevices {
             .unwrap_or_else(|e| e.into_inner())
             .retain(|(d, _)| *d != self.0);
     }
+}
+
+/// A library at `db` of `rows` made-up rows, for a measurement: nothing
+/// is on the disk but the index. Under `at`, `roots` roots, one holding
+/// four rows in five, one a single row, and the rest an even share, in
+/// folders of 200. Of each ten rows, eight are four raws with the
+/// camera's JPEG beside each, one a raw alone, and one a JPEG alone.
+/// The roots, the largest first.
+pub fn write_index(
+    db: &Path,
+    at: &Path,
+    roots: usize,
+    rows: usize,
+) -> crate::Result<Vec<std::path::PathBuf>> {
+    assert!(roots > 2, "a large root, one of a single row, and others");
+    let lib = crate::Library::open(db)?;
+    let list: Vec<_> = (0..roots).map(|r| at.join(format!("root{r:02}"))).collect();
+    let large = rows * 4 / 5;
+    let each = (rows - large - 1) / (roots - 2);
+    let mut left = rows;
+    let tx = lib.conn.unchecked_transaction()?;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO files (path, folder, folder_text, name, size, mtime, hash) \
+             VALUES (?, ?, ?, ?, 0, 0, ?)",
+        )?;
+        for (r, root) in list.iter().enumerate() {
+            let of = match r {
+                0 => large,
+                1 => 1,
+                _ if r + 1 == roots => left,
+                _ => each,
+            };
+            left -= of;
+            for i in 0..of {
+                let folder = root.join(format!("shoot{:04}", i / 200));
+                let name = match i % 10 {
+                    n @ 0..8 => format!("IMG_{:06}.{}", i / 2, ["CR3", "JPG"][n % 2]),
+                    8 => format!("RAW_{i:06}.CR3"),
+                    _ => format!("JPEG_{i:06}.JPG"),
+                };
+                stmt.execute(rusqlite::params![
+                    crate::path_bytes(&folder.join(&name)),
+                    crate::path_bytes(&folder),
+                    folder.to_string_lossy(),
+                    name,
+                    format!("{r}-{i}"),
+                ])?;
+            }
+        }
+    }
+    tx.commit()?;
+    lib.conn.execute_batch("ANALYZE")?;
+    Ok(list)
 }

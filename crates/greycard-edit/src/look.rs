@@ -518,6 +518,21 @@ pub struct Entry {
     /// The comment lines above the table, which say whether the
     /// camera match fitted it and under what, and for which body.
     pub comments: Vec<String>,
+    pub place: Place,
+}
+
+/// Whose a listed table's file is, as the walk that listed it found:
+/// what Delete and Rename may act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Place {
+    /// A file in the look directory, or in a folder of its own.
+    #[default]
+    Own,
+    /// The file is a link.
+    Link,
+    /// A link is on the way to its folder, so the folder is another
+    /// place's.
+    Elsewhere,
 }
 
 impl Entry {
@@ -736,6 +751,7 @@ pub fn entry_of(stem: &str, path: PathBuf, info: lut::Info) -> Entry {
         encoding: info.encoding,
         primaries: info.primaries,
         comments: info.comments,
+        place: Place::Own,
     }
 }
 
@@ -1162,6 +1178,7 @@ mod tests {
             encoding: Encoding::default(),
             primaries: Primaries::default(),
             comments: Vec::new(),
+            place: Place::Own,
         }
     }
 
@@ -2136,6 +2153,7 @@ mod tests {
             encoding: Encoding::default(),
             primaries: Primaries::default(),
             comments: Vec::new(),
+            place: Place::Own,
         };
         assert_eq!(entry.label(), "Slide Warm");
         assert_eq!(entry.described(), "3D .cube, 33 nodes");

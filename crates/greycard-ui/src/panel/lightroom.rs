@@ -109,6 +109,8 @@ fn options(st: &State, app: &App, write: bool) -> Option<lrcat::Options> {
         library: st.views.index_path.clone()?,
         sidecars_in_folder: st.window.placement == greycard_edit::Placement::Folder,
         no_creations: !app.get_lr_creations(),
+        // Asked on the import's thread, of the folders it finds.
+        on_own_disks: Some(greycard_ui::mounts::on_own_disks),
     })
 }
 
@@ -207,7 +209,13 @@ pub(crate) fn caught<T>(
     run: impl FnOnce() -> std::result::Result<T, lrcat::ImportError>,
 ) -> std::result::Result<T, String> {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
-        Ok(read) => read.map_err(|e| e.to_string()),
+        Ok(read) => read.map_err(|e| match e {
+            // Lightroom import: why the catalog was not read
+            lrcat::ImportError::Damaged => tr!("this catalog is damaged"),
+            // Lightroom import: why the catalog was not read
+            lrcat::ImportError::TooLarge => tr!("this catalog is too large to read"),
+            e => e.to_string(),
+        }),
         Err(payload) => Err(tr!(
             "the import failed: {}",
             crate::worker::panic_message(&*payload)
@@ -748,12 +756,17 @@ fn took_up(state: &Rc<Shared>, app: &App) {
             return;
         };
         let carrying = st.views.collections.carrier.is_some();
+        // Read again only once what is asked of the files is in them:
+        // from a disk that stopped answering, not until the next launch.
+        let written = st.views.stacks.wait();
         st.views.collections =
             crate::collections::Store::load(crate::collections::Store::dir_beside(&path));
         crate::panel::collections::show(&st, app);
-        st.views.stacks = crate::stacks::Store::load(greycard_library::stacks::dir_in(
-            &crate::collections::Store::dir_beside(&path),
-        ));
+        if written {
+            let stacks =
+                greycard_library::stacks::dir_in(&crate::collections::Store::dir_beside(&path));
+            st.views.stacks = crate::panel::stacks::load(app, stacks);
+        }
         if carrying {
             crate::panel::carried::attach(&mut st, &path);
         }
@@ -809,11 +822,12 @@ pub(crate) fn reread_written(state: &Rc<Shared>, app: &App, keys: Vec<PathBuf>, 
         whose: whose.to_string(),
     };
     let (write, fresh) = (st.window.sidecars(), st.window.fresh());
+    let xmp = st.window.xmp_sidecars;
     drop(st);
     #[cfg(test)]
     {
         let _ = app;
-        REREADS.with(|q| q.borrow_mut().push((reread, paths, write, fresh)));
+        REREADS.with(|q| q.borrow_mut().push((reread, paths, write, fresh, xmp)));
     }
     #[cfg(not(test))]
     {
@@ -821,7 +835,7 @@ pub(crate) fn reread_written(state: &Rc<Shared>, app: &App, keys: Vec<PathBuf>, 
         let spawned = std::thread::Builder::new()
             .name("greycard written sidecars read".into())
             .spawn(move || {
-                let results = read_written(paths, write, fresh);
+                let results = read_written(paths, write, &fresh, xmp);
                 let _ = weak.upgrade_in_event_loop(move |app| {
                     let Some(state) = STATE.with(|s| s.borrow().clone()) else {
                         return;
@@ -861,7 +875,8 @@ pub(crate) struct Reread {
 fn read_written(
     paths: Vec<PathBuf>,
     write: Option<greycard_edit::Placement>,
-    fresh: greycard_edit_io::on_disk::Fresh,
+    fresh: &greycard_edit_io::on_disk::Fresh,
+    xmp: bool,
 ) -> Vec<(PathBuf, crate::rows::Held)> {
     let started = Instant::now();
     let none = vec![None; paths.len()];
@@ -872,6 +887,7 @@ fn read_written(
         fresh,
         None,
         greycard_edit_io::on_disk::frame_shape,
+        xmp,
     );
     tracing::debug!(
         "{} written sidecar(s) read on the pool in {:.1} ms",
@@ -954,6 +970,7 @@ type QueuedReread = (
     Vec<PathBuf>,
     Option<greycard_edit::Placement>,
     greycard_edit_io::on_disk::Fresh,
+    bool,
 );
 
 #[cfg(test)]
@@ -968,8 +985,8 @@ thread_local! {
 pub(crate) fn land_rereads(state: &Rc<Shared>, app: &App) -> usize {
     let queued: Vec<QueuedReread> = REREADS.with(|q| q.borrow_mut().drain(..).collect());
     let n = queued.len();
-    for (reread, paths, write, fresh) in queued {
-        let results = read_written(paths, write, fresh);
+    for (reread, paths, write, fresh, xmp) in queued {
+        let results = read_written(paths, write, &fresh, xmp);
         reread_landed(state, app, reread, results);
     }
     n
@@ -1524,6 +1541,37 @@ mod tests {
         crate::testing::remove_scratch(state, &dir);
     }
 
+    /// A damaged catalog and one too large are said in our words, on the
+    /// sheet and after a write.
+    #[test]
+    fn a_catalog_that_will_not_read_is_said_on_the_sheet() {
+        let dir = crate::testing::scratch_dir("lightroom-unread");
+        let catalog = catalog(&dir);
+        let app = crate::testing::window(0);
+        let (state, _worker) = crate::testing::state_for(&app, Vec::new());
+        state.borrow_mut().window.write_sidecars = true;
+        state.borrow_mut().views.index_path = Some(dir.join("library").join("library.sqlite"));
+        type Why = fn() -> lrcat::ImportError;
+        let damaged: Why = || lrcat::ImportError::Damaged;
+        let too_large: Why = || lrcat::ImportError::TooLarge;
+        for (why, words) in [
+            (damaged, "this catalog is damaged"),
+            (too_large, "this catalog is too large to read"),
+        ] {
+            open(&mut state.borrow_mut(), &app, catalog.clone());
+            let generation = state.borrow().lightroom.generation;
+            landed(&state, &app, generation, caught(|| Err(why())));
+            assert_eq!(app.get_lr_note(), words);
+            wrote(&state, &app, caught(|| Err(why())), Vec::new());
+            assert_eq!(app.get_lr_note(), format!("Not imported: {words}"));
+            assert_eq!(
+                app.get_status(),
+                format!("the catalog was not imported: {words}")
+            );
+        }
+        crate::testing::remove_scratch(state, &dir);
+    }
+
     /// A panic on the import's thread lands as the import's error: the
     /// sheet says it, and its buttons are back.
     #[test]
@@ -1603,6 +1651,7 @@ mod tests {
         land_now(&state, &app);
         // The write as Write runs it, landed.
         let opts = write_options(&mut state.borrow_mut(), &app).unwrap();
+        assert!(opts.on_own_disks.is_some(), "the disks are asked");
         let report = lrcat::import_with(&catalog, &opts, &mut |_| {}).map_err(|e| e.to_string());
         let keys = keys_of(&report);
         wrote(&state, &app, report, keys);
