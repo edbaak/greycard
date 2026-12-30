@@ -6481,7 +6481,7 @@ impl Rng {
 /// The parts of an edit the parity test draws, a bit each, so a
 /// failing edit can be drawn again with one part left at its
 /// default to see which part the difference is in.
-const PARTS: [&str; 28] = [
+const PARTS: [&str; 29] = [
     "light",
     "light switch",
     "point curves",
@@ -6510,6 +6510,7 @@ const PARTS: [&str; 28] = [
     "local output sharpen",
     "local output sharpen own",
     "local grain",
+    "levels",
 ];
 
 fn part(name: &str) -> u32 {
@@ -7176,6 +7177,26 @@ fn random_case(
         if has("local grain") {
             a.look.grain = grain;
         }
+    }
+    let mut levels = greycard_edit::tonal_levels::Levels::default();
+    for channel in greycard_edit::tonal_levels::Channel::ALL {
+        let changed = rng.chance(0.5);
+        let points = [
+            rng.moved(0.0, 0.3),
+            rng.moved(0.7, 1.0),
+            rng.moved(0.1, 0.9),
+            rng.moved(0.0, 0.25),
+            rng.moved(0.75, 1.0),
+        ];
+        if changed {
+            levels = levels
+                .with_channel(channel, points)
+                .expect("valid Levels points");
+        }
+    }
+    levels = levels.with_enabled(!rng.chance(0.1));
+    if has("levels") {
+        edit.tonal_levels = levels;
     }
     Case {
         edit,
@@ -8998,8 +9019,7 @@ fn case_fields(case: &Case, seen: &mut Moved) {
         sharpen: _,
         output_sharpen,
         curves,
-        // Covered by the focused Levels parity test.
-        tonal_levels: _,
+        tonal_levels,
         mixer,
         color,
         bw,
@@ -9070,6 +9090,14 @@ fn case_fields(case: &Case, seen: &mut Moved) {
         threshold
     );
     curves_fields(seen, "curves", curves);
+    for channel in greycard_edit::tonal_levels::Channel::ALL {
+        seen.mark(
+            format!("levels {channel:?}"),
+            tonal_levels.points_for(channel)
+                != greycard_edit::tonal_levels::Levels::default().points_for(channel),
+        );
+    }
+    seen.mark("levels switch", !tonal_levels.enabled());
     mixer_fields(seen, "mixer", mixer);
     color_fields(seen, "color", color);
     let BlackWhite {

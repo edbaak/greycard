@@ -32,11 +32,9 @@ fn levels_channels_keep_their_values_and_reset_together() {
     app.set_collapsed_levels(false);
     rest();
     let (at, size) = crate::testing::by_id(&app, "LevelsSection::channels");
-    let (black, black_size) = crate::testing::by_id(&app, "LevelsSection::output-black-field");
-    let (white, _) = crate::testing::by_id(&app, "LevelsSection::output-white-field");
-    assert!(at.x >= black.x + black_size.width);
-    assert!(at.x + size.width <= white.x);
-    assert!(size.width > 0.0);
+    let (black, _) = crate::testing::by_id(&app, "LevelsSection::output-black-field");
+    assert!(at.y + size.height <= black.y);
+    assert!(size.width > 0.0 && size.height > 0.0);
     let select = |index: f32| {
         crate::testing::click(
             &app,

@@ -39,6 +39,7 @@ pub enum Section {
     Sharpen,
     /// The unsharp mask on the finished picture.
     OutputSharpen,
+    Levels,
     Curves,
     Mixer,
     Color,
@@ -82,6 +83,7 @@ impl Section {
         Section::DisplayCurve,
         Section::Film,
         Section::Color,
+        Section::Levels,
         Section::Curves,
         Section::Mixer,
         Section::BlackWhite,
@@ -116,6 +118,7 @@ impl Section {
             Section::Detail => "detail",
             Section::OutputSharpen => "output-sharpen",
             Section::Sharpen => "sharpen",
+            Section::Levels => "levels",
             Section::Curves => "curves",
             Section::Mixer => "mixer",
             Section::Color => "color",
@@ -149,6 +152,7 @@ impl Section {
             Section::Detail => "Detail",
             Section::OutputSharpen => "Output sharpen",
             Section::Sharpen => "Sharpen",
+            Section::Levels => "Levels",
             Section::Curves => "Curves",
             Section::Mixer => "Color mixer",
             Section::Color => "Color",
@@ -245,6 +249,7 @@ impl Section {
             Section::Detail => onto.detail = from.detail,
             Section::OutputSharpen => onto.output_sharpen = from.output_sharpen,
             Section::Sharpen => onto.sharpen = from.sharpen,
+            Section::Levels => onto.tonal_levels = from.tonal_levels,
             Section::Curves => onto.curves = from.curves.clone(),
             Section::Mixer => onto.mixer = from.mixer,
             Section::Color => onto.color = from.color,
@@ -329,6 +334,7 @@ impl Section {
             Section::Detail => a.detail == b.detail,
             Section::OutputSharpen => a.output_sharpen == b.output_sharpen,
             Section::Sharpen => a.sharpen == b.sharpen,
+            Section::Levels => a.tonal_levels == b.tonal_levels,
             Section::Curves => a.curves == b.curves,
             Section::Mixer => a.mixer == b.mixer,
             Section::Color => a.color == b.color,
@@ -1976,6 +1982,57 @@ mod tests {
     use super::*;
     use crate::{Learned, WhiteBalance};
 
+    #[test]
+    fn levels_are_carried_only_when_selected_and_old_presets_leave_them_alone() {
+        use crate::tonal_levels::{Channel, Levels};
+
+        let mut from = Edit {
+            tonal_levels: Levels::new([0.05, 0.9, 0.4, 0.02, 0.95])
+                .unwrap()
+                .with_channel(Channel::Red, [0.1, 0.9, 0.4, 0.0, 1.0])
+                .unwrap()
+                .with_channel(Channel::Green, [0.2, 0.95, 0.6, 0.1, 0.9])
+                .unwrap()
+                .with_channel(Channel::Blue, [0.03, 0.8, 0.3, 0.05, 0.85])
+                .unwrap()
+                .with_enabled(false),
+            ..Edit::default()
+        };
+        from.light.exposure = 0.5;
+        let mut onto = Edit {
+            tonal_levels: Levels::new([0.0, 0.8, 0.5, 0.0, 1.0]).unwrap(),
+            ..Edit::default()
+        };
+        onto.light.exposure = -1.0;
+
+        let choice = Choice::whole(&[Section::Levels]);
+        let preset = Preset::from_edit("Levels", &from, &[Section::Levels]);
+        let read = Preset::from_json(&preset.to_json()).unwrap();
+        for carried in [
+            preset,
+            read,
+            Preset::from_choice("Paste", &from, &choice),
+            Preset::between_frames(&from, &choice),
+        ] {
+            let applied = carried.applied(&onto);
+            assert_eq!(applied.tonal_levels, from.tonal_levels);
+            assert_eq!(applied.light, onto.light);
+            assert!(carried.is_applied(&applied));
+            assert!(!carried.is_applied(&onto));
+        }
+
+        let excluded = Preset::between_frames(&from, &Choice::whole(&[Section::Light]));
+        let applied = excluded.applied(&onto);
+        assert_eq!(applied.tonal_levels, onto.tonal_levels);
+        assert_eq!(applied.light.exposure, from.light.exposure);
+        let reset = Preset::between_frames(&Edit::default(), &choice).applied(&onto);
+        assert_eq!(reset.tonal_levels, Levels::default());
+
+        let old = r#"{"version":10,"name":"Old","sections":["light"],"edit":{"version":10,"light":{"exposure":0.5}}}"#;
+        let old = Preset::from_json(old).unwrap().applied(&onto);
+        assert_eq!(old.tonal_levels, onto.tonal_levels);
+    }
+
     /// The highlight fill goes with the Demosaic section and with no
     /// other section or part: a preset, a copy sheet, a paste, or a
     /// sync carries it only where Demosaic is chosen, and then on or
@@ -3080,6 +3137,7 @@ mod tests {
                 Section::WhiteBalance,
                 Section::DisplayCurve,
                 Section::Film,
+                Section::Levels,
                 Section::Tint,
                 Section::Noise,
                 Section::Sharpen,
@@ -3582,7 +3640,7 @@ mod tests {
             );
         }
         let on: Vec<_> = Section::ALL.iter().filter(|s| s.by_default()).collect();
-        assert_eq!(on.len(), 20);
+        assert_eq!(on.len(), 21);
         // A film preset is a look and a strength, so the look comes
         // across by default as the rest of the look does.
         assert!(on.contains(&&Section::Look));

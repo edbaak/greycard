@@ -52,6 +52,7 @@ key.
 | `sharpen` | `sharpen` |
 | `output-sharpen` | `output_sharpen` |
 | `curves` | `curves` |
+| `levels` | `tonal_levels` |
 | `mixer` | `mixer` |
 | `color` | `color` |
 | `black-and-white` | `bw` |
@@ -231,7 +232,7 @@ with; this build renders it using its own current rendering.
 | `display_curve` | `channels` or `agx`. |
 | `color` | `enabled`, `saturation`, `vibrance`; the latter two scale Oklab chroma, from `-1` to `1`, neutral at `0`. |
 | `curves` | `enabled`, `parametric`, and point arrays `rgb`, `red`, `green`, `blue`, `red_green`, `blue_yellow`. Each point is `[x, y]` on axes from `0` to `1`. RGB and channel curves are neutral along the diagonal; the two color curves are neutral at `y = 0.5`. |
-| `tonal_levels` | Global Levels: `enabled`, `input_black`, `input_white`, `midpoint`, `output_black`, and `output_white`. The five points use a normalized 0 to 1 scale, and the midpoint is relative to the input endpoints. Optional `red`, `green`, and `blue` objects carry the same five fields for individual channels. Levels cannot yet be selected for a preset. |
+| `tonal_levels` | Global Levels: `enabled`, `input_black`, `input_white`, `midpoint`, `output_black`, and `output_white`. The five points use a normalized 0 to 1 scale, and the midpoint is relative to the input endpoints. Optional `red`, `green`, and `blue` objects carry the same five fields for individual channels. |
 | `tonal_levels.red` | `input_black`, `input_white`, `midpoint`, `output_black`, `output_white` for red. |
 | `tonal_levels.green` | `input_black`, `input_white`, `midpoint`, `output_black`, `output_white` for green. |
 | `tonal_levels.blue` | `input_black`, `input_white`, `midpoint`, `output_black`, `output_white` for blue. |

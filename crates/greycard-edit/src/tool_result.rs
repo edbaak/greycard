@@ -55,6 +55,7 @@ fn takes(s: Section) -> Takes {
         | Section::Film
         | Section::Negative
         | Section::Color
+        | Section::Levels
         | Section::Curves
         | Section::Mixer
         | Section::BlackWhite

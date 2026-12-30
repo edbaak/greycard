@@ -2991,13 +2991,15 @@ mod tests {
     fn channel_row(app: &App) -> Vec<(String, f32, f32)> {
         use crate::testing;
         let names: Vec<&str> = Channel::ALL.iter().map(|ch| ch.name()).collect();
+        let (at, size) = testing::by_id(app, "CurvesSection::channel-row");
         let mut row: Vec<(String, f32, f32)> = testing::all_by_id(app, "Segmented::seg")
             .iter()
             .filter_map(|e| {
                 let key = testing::key_of(e)?;
-                names
-                    .contains(&key.as_str())
-                    .then(|| (key, e.absolute_position().x, e.size().width))
+                let position = e.absolute_position();
+                let center_y = position.y + e.size().height / 2.0;
+                (names.contains(&key.as_str()) && center_y >= at.y && center_y < at.y + size.height)
+                    .then(|| (key, position.x, e.size().width))
             })
             .collect();
         row.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());

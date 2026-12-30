@@ -109,6 +109,71 @@ use greycard_edit::{Learned, Sidecar, preset};
 use slint::Model;
 use slint::platform::{Key, WindowEvent};
 
+#[test]
+fn sync_and_paste_carry_levels_only_when_selected() {
+    use greycard_edit::tonal_levels::{Channel, Levels};
+
+    let levels = Levels::new([0.1, 0.9, 0.4, 0.05, 0.95])
+        .unwrap()
+        .with_channel(Channel::Red, [0.2, 0.9, 0.6, 0.0, 1.0])
+        .unwrap()
+        .with_channel(Channel::Green, [0.0, 0.8, 0.3, 0.1, 0.9])
+        .unwrap()
+        .with_channel(Channel::Blue, [0.05, 0.95, 0.7, 0.0, 0.85])
+        .unwrap();
+    let app = window(3);
+    let (state, worker) = state_for(&app, folder(3));
+    {
+        let mut st = state.borrow_mut();
+        let mut source = Edit {
+            tonal_levels: levels,
+            ..Edit::default()
+        };
+        source.light.exposure = 1.25;
+        st.sidecars[0].record(source);
+    }
+    app.invoke_select(0);
+    state.borrow_mut().views.picked = vec![0, 1, 2];
+    app.invoke_sync_open_asked();
+    choose(&app, |s| s == Section::Levels);
+    app.invoke_sync_applied();
+    {
+        let st = state.borrow();
+        for f in [1, 2] {
+            assert_eq!(st.sidecars[f].current().tonal_levels, levels);
+            assert_eq!(st.sidecars[f].current().light.exposure, 0.0);
+        }
+    }
+
+    let mut st = state.borrow_mut();
+    st.sidecars[1].record(Edit::default());
+    copy_settings_of(&mut st, &app, 0);
+    paste_onto(
+        &mut st,
+        &app,
+        &worker,
+        &[1],
+        &Choice::whole(&[Section::Light]),
+        &[],
+        |_, _| None,
+    );
+    assert_eq!(
+        st.line(1).unwrap().current().tonal_levels,
+        Levels::default()
+    );
+    assert_eq!(st.line(1).unwrap().current().light.exposure, 1.25);
+    paste_onto(
+        &mut st,
+        &app,
+        &worker,
+        &[1],
+        &Choice::whole(&[Section::Levels]),
+        &[],
+        |_, _| None,
+    );
+    assert_eq!(st.line(1).unwrap().current().tonal_levels, levels);
+}
+
 /// The highlight fill goes with the Demosaic section: a sync of every
 /// section the sheet ticks lays it, on, over each frame, a JPEG that
 /// cannot use it among them, which keeps it; a paste without Demosaic
@@ -399,7 +464,7 @@ fn a_sync_onto_unindexed_frames_reads_their_mosaics_off_the_window() {
     assert_eq!(crate::rows::land_pending(&state, &app, &worker), 1);
     assert_eq!(
         crate::testing::toast(&app),
-        "synced 25 sections onto 3 frames"
+        "synced 26 sections onto 3 frames"
     );
     {
         let st = state.borrow();
@@ -420,7 +485,7 @@ fn a_sync_onto_unindexed_frames_reads_their_mosaics_off_the_window() {
     app.invoke_sync_applied();
     assert_eq!(
         crate::testing::toast(&app),
-        "synced 25 sections onto 3 frames"
+        "synced 26 sections onto 3 frames"
     );
     assert_eq!(crate::rows::land_pending(&state, &app, &worker), 0);
     assert_eq!(state.borrow().sidecars[3].current().light.exposure, -0.5);
@@ -472,7 +537,7 @@ fn a_sidecar_read_landing_under_a_mosaics_read_leaves_no_bar_behind() {
     assert!(ran.get());
     assert_eq!(
         crate::testing::toast(&app),
-        "synced 25 sections onto 1 frame"
+        "synced 26 sections onto 1 frame"
     );
     assert!(state.borrow().views.loads.since.is_none());
     let later = std::time::Instant::now() + std::time::Duration::from_secs(90);
@@ -480,7 +545,7 @@ fn a_sidecar_read_landing_under_a_mosaics_read_leaves_no_bar_behind() {
     assert!(!app.get_loading_shown());
     assert_eq!(
         crate::testing::toast(&app),
-        "synced 25 sections onto 1 frame"
+        "synced 26 sections onto 1 frame"
     );
     crate::rows::HOLD_MOSAICS.with(|h| h.set(false));
     crate::testing::remove_dir_retry(&dir);
@@ -568,7 +633,7 @@ fn apply_lays_the_current_frame_over_the_others_and_saves_them() {
     assert!(!app.get_sync_open());
     assert_eq!(
         crate::testing::toast(&app),
-        "synced 25 sections onto 1 frame"
+        "synced 26 sections onto 1 frame"
     );
 
     let st = state.borrow();
@@ -2334,7 +2399,7 @@ fn a_pasted_display_curve_shows_on_the_frame_on_screen() {
     assert_eq!(app.get_exposure(), 0.3);
     assert_eq!(app.get_display_curve(), agx);
     assert!(
-        crate::testing::toast(&app).starts_with("pasted 23 sections from IMG_0002.JPG"),
+        crate::testing::toast(&app).starts_with("pasted 24 sections from IMG_0002.JPG"),
         "{}",
         crate::testing::toast(&app)
     );
@@ -2361,7 +2426,7 @@ fn a_preset_saved_from_a_picture_carries_no_display_curve() {
     app.set_preset_name("Bright".into());
     app.invoke_preset_saved();
     assert!(
-        app.get_status().starts_with("saved Bright (24 sections)"),
+        app.get_status().starts_with("saved Bright (25 sections)"),
         "{}",
         app.get_status()
     );

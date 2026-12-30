@@ -24,8 +24,9 @@ necessarily of pixels. An empty or insufficiently varied histogram
 leaves the edit unchanged. An Auto request snapshots the edit and
 thresholds, and refuses a result for a changed frame or edit.
 
-**Left.** Individual-channel Auto, pixel-based clipping percentages,
-pickers, presets, and batch selection are not part of this first tool.
+**Left.** Individual-channel Auto, pixel-based clipping percentages, and
+pickers remain outside the current implementation. Levels can be included
+in presets, synchronisation and paste operations.
 
 **Testing.** The model checks ordered points, the spline, channel order,
 thresholds, and sidecar history. Viewport tests compare GPU output and

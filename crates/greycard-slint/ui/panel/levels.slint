@@ -235,9 +235,17 @@ export component LevelsSection inherits Section {
     action-enabled: root.levels-enabled;
     action-clicked => { root.auto-levels(); }
 
+    channels := Segmented {
+        tab-stop: false;
+        name: @tr("Channel");
+        options: ["RGB", "Red", "Green", "Blue"];
+        labels: ["RGB", @tr("Red"), @tr("Green"), @tr("Blue")];
+        picks: false;
+        current: root.channel;
+        selected(value) => { root.channel-selected(value); }
+    }
     HorizontalLayout {
         alignment: space-between;
-        spacing: 3px;
         output-black-field := LevelNumber {
             width: 48px;
             enabled: root.levels-enabled;
@@ -249,22 +257,6 @@ export component LevelsSection inherits Section {
                 self.finish();
                 if (way > 0) { output-white-field.edit(); }
             }
-        }
-        channels := Segmented {
-            horizontal-stretch: 1;
-            min-width: 0px;
-            preferred-width: 144px;
-            tab-stop: false;
-            name: @tr("Channel");
-            options: ["RGB", "Red", "Green", "Blue"];
-            labels: ["RGB", @tr("Red"), @tr("Green"), @tr("Blue")];
-            padded: false;
-            bordered: false;
-            background: transparent;
-            option-height: Theme.control-height-sm;
-            picks: false;
-            current: root.channel;
-            selected(value) => { root.channel-selected(value); }
         }
         output-white-field := LevelNumber {
             width: 48px;
