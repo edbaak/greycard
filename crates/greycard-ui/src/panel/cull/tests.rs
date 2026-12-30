@@ -215,7 +215,7 @@ impl Kept {
     }
 
     fn canonical(&self, cell: usize) -> String {
-        std::fs::canonicalize(&self.files[cell])
+        dunce::canonicalize(&self.files[cell])
             .unwrap()
             .to_string_lossy()
             .into_owned()
@@ -482,7 +482,7 @@ fn the_loops_exit_keeps_cull_s_frame_once() {
     crate::panel::startup::at_exit(&kept.app, &kept.state, &kept.choices);
     kept.plant("planted");
     kept.step_bare(2);
-    crate::panel::startup::exiting();
+    crate::panel::startup::exiting(false);
     assert_eq!(kept.last_file(), kept.canonical(2), "at the exit");
     kept.plant("planted");
     crate::panel::startup::keep_last_file(&mut kept.state.borrow_mut(), &kept.app);
@@ -492,6 +492,120 @@ fn the_loops_exit_keeps_cull_s_frame_once() {
     kept.step_bare(3);
     crate::panel::startup::keep_last_file(&mut kept.state.borrow_mut(), &kept.app);
     assert_eq!(kept.last_file(), kept.canonical(3), "after the loop");
+}
+
+/// Set in the process [`a_quit_in_the_loop_ends_its_own_process`] is run
+/// in, to what the worker is at: `busy` or `idle`.
+#[cfg(unix)]
+const QUIT_WITH: &str = "GREYCARD_TEST_QUIT_WITH";
+
+/// Not a test of its own: a Mac's Quit, in the process
+/// [`a_quit_in_the_loop_saves_and_leaves_a_busy_worker_no_exit_handler`]
+/// starts. An exit handler, as the GPU's driver has, says it ran.
+#[cfg(unix)]
+#[test]
+#[ignore = "ends its process; run by the test beside it"]
+fn a_quit_in_the_loop_ends_its_own_process() {
+    extern "C" fn at_the_exit() {
+        eprintln!("QUIT exit handlers ran");
+    }
+    let Ok(with) = std::env::var(QUIT_WITH) else {
+        return;
+    };
+    let kept = Kept::bare("quit-in-the-loop", 4);
+    crate::panel::startup::at_exit(&kept.app, &kept.state, &kept.choices);
+    kept.plant("planted");
+    kept.step_bare(2);
+    println!("QUIT dir {}", kept.dir.display());
+    println!("QUIT chosen {}", kept.canonical(2));
+    let (entered, in_job) = std::sync::mpsc::channel();
+    let entered = std::sync::Mutex::new(entered);
+    let worker = Rc::new(crate::worker::Worker::new(move |o| {
+        if let crate::worker::Outcome::Failed { .. } = o {
+            entered.lock().unwrap().send(()).unwrap();
+            // In a job for good, as a develop may be in the driver.
+            loop {
+                std::thread::park();
+            }
+        }
+    }));
+    if with == "busy" {
+        worker.send(crate::worker::Job::Open {
+            path: kept.files[0].clone(),
+            version: None,
+            edit: Default::default(),
+            generation: 1,
+            seed_blend: false,
+            turn: 0,
+            stance_known: false,
+            learned: Vec::new(),
+        });
+        in_job
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the worker takes the open");
+    }
+    crate::STATE.with(|s| *s.borrow_mut() = Some(kept.state.clone()));
+    crate::WORKER.with(|w| *w.borrow_mut() = Some(worker.clone()));
+    // SAFETY: a plain function, run at the exit on this process's own
+    // main thread.
+    assert_eq!(unsafe { libc::atexit(at_the_exit) }, 0);
+    crate::panel::startup::exiting(true);
+    println!("QUIT returned, the worker ended: {}", worker.finished());
+    // As AppKit does once the hook returns.
+    std::process::exit(0);
+}
+
+/// A Mac's Quit, which ends the process as the loop's exit hook returns:
+/// the hook's writes are made, then the worker is stopped. One still in
+/// a job is left by an end that runs no exit handler, since the GPU's
+/// driver has one that takes it down under the worker; with the worker
+/// stopped the system's own exit follows, as it did.
+#[cfg(unix)]
+#[test]
+fn a_quit_in_the_loop_saves_and_leaves_a_busy_worker_no_exit_handler() {
+    for (with, handlers) in [("busy", false), ("idle", true)] {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "panel::cull::tests::a_quit_in_the_loop_ends_its_own_process",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(QUIT_WITH, with)
+            .output()
+            .expect("the quit runs");
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            out.status.success(),
+            "{with}: {:?}\n{said}\n{err}",
+            out.status
+        );
+        let of = |key: &str| {
+            said.lines()
+                .find_map(|l| l.split_once(key))
+                .unwrap_or_else(|| panic!("{with}: no {key}\n{said}\n{err}"))
+                .1
+                .to_string()
+        };
+        let dir = PathBuf::from(of("QUIT dir "));
+        crate::settings::use_file(Some(dir.join("settings.json")));
+        let last = crate::settings::Settings::load().shared.last_file;
+        crate::settings::use_file(None);
+        crate::testing::remove_dir_retry(&dir);
+        assert_eq!(last, of("QUIT chosen "), "{with}: the hook's writes");
+        assert_eq!(
+            err.contains("QUIT exit handlers ran"),
+            handlers,
+            "{with}: {err}"
+        );
+        assert_eq!(
+            said.contains("QUIT returned, the worker ended: true"),
+            handlers,
+            "{with}: {said}"
+        );
+    }
 }
 
 /// The lightbox's loupe over Cull is Cull: its frame is kept as
@@ -538,7 +652,7 @@ impl Kept {
     /// The session ended as the loop's exit ends it (`at_exit`).
     fn end(&self) {
         crate::panel::startup::at_exit(&self.app, &self.state, &self.choices);
-        crate::panel::startup::exiting();
+        crate::panel::startup::exiting(false);
     }
 
     /// The frame the next run starts on: the last file the settings
@@ -546,7 +660,7 @@ impl Kept {
     /// launch does; none when there is none to restore.
     fn next_run(&self) -> Option<String> {
         let kept = crate::settings::Settings::load().shared.last_file;
-        let last = crate::panel::startup::launch_paths("", &kept).1?;
+        let last = crate::panel::startup::launch_paths("", &kept, "").1?;
         let files = crate::files::list_files(last.parent().unwrap(), false).unwrap();
         start_on(files, Some(last))
     }
@@ -569,7 +683,7 @@ fn start_on(files: Vec<PathBuf>, last: Option<PathBuf>) -> Option<String> {
     let st = state.borrow();
     let path = st.path_of(st.launch.select_at_start?);
     Some(
-        std::fs::canonicalize(path)
+        dunce::canonicalize(path)
             .unwrap()
             .to_string_lossy()
             .into_owned(),
@@ -1932,7 +2046,7 @@ fn a_new_list_forgets_the_full_asks_of_the_last() {
     let files: Vec<PathBuf> = (0..4)
         .map(|i| PathBuf::from(format!("/other/B_{i}.CR3")))
         .collect();
-    let held = files
+    let held: Vec<_> = files
         .iter()
         .map(|f| crate::rows::from_disk(f, None, &Default::default()))
         .collect();
@@ -2785,7 +2899,7 @@ fn views_as_drawn_before(
                 pixel: scale,
                 center: (center.0 * scale, center.1 * scale),
                 on_grid: true,
-                matrix: geometry.matrix(),
+                matrix: geometry.matrix(tw, th),
                 plane: geometry.plane_size(tw, th),
                 frame_origin: frame.origin,
                 frame_size: frame.size,
@@ -5540,7 +5654,7 @@ fn e_enters_culling_return_and_escape_leave_it_and_c_compares() {
     app.set_compare(1);
     press(&app, "3");
     press(&app, "x");
-    assert_eq!(*rated.borrow(), ["3", "x"]);
+    assert_eq!(*rated.borrow(), ["3", "X"]);
     press(&app, Key::Return);
     assert_eq!(*leaves.borrow(), 1);
     press(&app, Key::Escape);
@@ -5988,7 +6102,7 @@ fn a_rating_under_a_hiding_filter_says_where_the_frame_went() {
     let (state, _worker) = state_for(&app, folder(3));
     {
         let mut st = state.borrow_mut();
-        for s in &mut st.sidecars[..3] {
+        for s in st.sidecars.iter_mut().take(3) {
             s.meta.set_rating(2);
         }
         st.views.shown = (0..3).collect();
@@ -6295,7 +6409,7 @@ fn the_shot_lines_follow_the_focus_in_culling() {
     enter_cull(&mut state.borrow_mut(), &app, 2);
     assert_eq!(
         app.get_shot_camera(),
-        "Canon EOS R5 \u{b7} RF35mm F1.4 L VCM"
+        "Canon EOS R5 \u{b7} RF 35mm F1.4L VCM"
     );
     assert_eq!(
         app.get_shot_exposure(),

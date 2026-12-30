@@ -9,9 +9,10 @@ use std::time::Instant;
 use greycard_edit::Sidecar;
 use greycard_library::RowMeta;
 
-use super::{Brought, OnScreen, PASSES_KEPT, View, recount, refresh_view, show};
+use super::align::{Was, align};
+use super::{Brought, OnScreen, PASSES_KEPT, View, let_go, recount, refresh_view, show};
 use crate::panel::browser::rebuild_browser;
-use crate::rows::Held;
+use crate::sidecar_list::rearrange;
 use crate::worker::Worker;
 use crate::{App, Shared, State, rows, tr};
 
@@ -72,12 +73,16 @@ pub(crate) fn follow_current(st: &mut State, seen: &OnScreen) -> bool {
 /// for: after a list is renumbered, every job queued names a file by a
 /// number that now means another, and is thrown away when it arrives.
 pub(crate) fn owed_thumbnails(st: &State) -> Vec<(usize, crate::versions::Key)> {
+    let again = &st.views.asked_again;
     (0..st.cells.len())
-        .filter_map(|c| Some((c, st.key_of(c)?)))
-        .filter(|(c, frame)| {
-            (st.views.thumb_base.get(*c).is_some_and(Option::is_none)
-                && !st.views.thumb_failed.get(*c).copied().unwrap_or(false))
-                || st.views.asked_again.contains_key(frame)
+        .filter_map(|c| {
+            let owed = st.views.thumb_base.get(c).is_some_and(Option::is_none)
+                && !st.views.thumb_failed.get(c).copied().unwrap_or(false);
+            if !owed && again.is_empty() {
+                return None;
+            }
+            let frame = st.key_of(c)?;
+            (owed || again.contains_key(&frame)).then_some((c, frame))
         })
         .collect()
 }
@@ -90,10 +95,12 @@ pub(crate) fn ask_owed(st: &State, worker: &Worker) {
     let (offline, online): (Vec<_>, Vec<_>) = owed_thumbnails(st)
         .into_iter()
         .partition(|(i, _)| rows::is_offline(st, *i));
-    let cells = (0..st.cells.len())
-        .filter_map(|c| Some((st.key_of(c)?, c)))
-        .collect();
-    worker.replace_thumbnails(online, on_screen(st), &cells);
+    worker.replace_thumbnails(online, on_screen(st), |waiting| {
+        (0..st.cells.len())
+            .filter(|&c| st.path_at(c).is_some_and(|p| waiting.contains(p.as_path())))
+            .filter_map(|c| Some((st.key_of(c)?, c)))
+            .collect()
+    });
     // The list renumbered: the cells near the rows on screen again.
     crate::panel::browser::send_near(st, worker);
     for (i, _) in offline {
@@ -138,27 +145,38 @@ pub(crate) fn merge(
         mut read,
         seen,
         rows,
+        under,
+        was: at,
+        cameras,
     } = brought;
     let seen = &seen;
+    let at = at.unwrap_or_else(|| align(&next, &st.files));
     // The rows as the read found them, into every frame that stays
     // and whose sidecar stands in: a sidecar changed on disk and read
     // by a pass shows here, whether or not the list changed.
-    let mut moved = false;
-    if let Some(rows) = &rows {
-        let hits: Vec<(usize, &RowMeta)> = st
-            .files
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| rows.get(p).map(|r| (i, r)))
-            .collect();
-        for (i, row) in hits {
-            moved |= rows::apply_row(st, i, row);
+    for &n in cameras.iter().flatten() {
+        let row = rows.as_ref().and_then(|rows| rows.get(n)?.as_ref());
+        if let (Some(row), Some(Was::At(i))) = (row, at.get(n)) {
+            rows::apply_camera(st, *i, row);
         }
     }
+    let hits: Vec<(usize, &RowMeta)> = (rows.iter().flatten().zip(&at))
+        .filter_map(|(row, at)| match (row, at) {
+            (Some(row), Was::At(i)) => Some((*i, row)),
+            _ => None,
+        })
+        .collect();
+    if cameras.is_none() {
+        for (i, row) in &hits {
+            rows::apply_camera(st, *i, row);
+        }
+    }
+    let moved = rows::take_rows(st, &hits);
     let was = st.current.and_then(|c| st.path_at(c)).cloned();
     // Followed while the worker held it: opened again under its new
     // path (`browser::file_moved`).
-    if follow_current(st, seen) {
+    let followed = follow_current(st, seen);
+    if followed {
         crate::panel::browser::reopen_moved(st, app, worker);
     }
     // The frame on screen's file gone from where it was is not in the
@@ -169,112 +187,124 @@ pub(crate) fn merge(
     // window's, so it would come in as a file new to the list with no
     // sidecar read for it.
     let gone = was.filter(|p| seen.gone(p));
-    let mut listed = HashSet::new();
-    let mut next: Vec<PathBuf> = next
-        .into_iter()
-        .filter(|p| Some(p) != gone.as_ref())
-        .filter(|p| listed.insert(p.clone()))
+    let on = st.current.and_then(|c| st.file_at(c));
+    // Each file kept, with where it was and its row's id.
+    let known = rows.is_some();
+    let count = next.len();
+    let mut ids = Vec::with_capacity(count);
+    let mut from: Vec<Option<usize>> = Vec::with_capacity(count);
+    let mut listed = false;
+    let mut next: Vec<PathBuf> = (next.into_iter().zip(at).enumerate())
+        .filter_map(|(n, (path, at))| {
+            let at = match at {
+                _ if Some(&path) == gone.as_ref() => return None,
+                Was::Again => return None,
+                Was::At(i) => Some(i),
+                // The path the frame on screen has just been followed to.
+                Was::New => on.filter(|&i| followed && st.files[i] == path),
+            };
+            listed |= at.is_some() && at == on;
+            from.push(at);
+            let row = rows.as_ref().and_then(|rows| rows.get(n)?.as_ref());
+            ids.push(row.map(|r| r.id));
+            Some(path)
+        })
         .collect();
+    let_go(rows, count);
     // A frame on screen that moved out of what this list covers (a
     // folder view, and the frame moved to another folder) stays in
     // the list, where its name sorts: it is still what is being
     // edited, and it is where the index says it is.
-    if let Some(c) = st.current
-        && let Some(path) = st.path_at(c)
-        && gone.as_ref() != Some(path)
-        && !listed.contains(path)
+    if let Some(on) = on
+        && !listed
+        && gone.as_ref() != Some(&st.files[on])
     {
+        let path = &st.files[on];
         let at = next.partition_point(|p| p.file_name() < path.file_name());
         next.insert(at, path.clone());
+        from.insert(at, Some(on));
+        ids.insert(at, None);
     }
-    if next == st.files {
+    if from.len() == st.files.len() && from.iter().enumerate().all(|(at, f)| *f == Some(at)) {
+        let_go(next, count);
         if moved {
             return (rebuild_browser(st, app), true);
         }
         return (None, false);
     }
     let started = Instant::now();
-    let old: HashMap<&PathBuf, usize> = st.files.iter().enumerate().map(|(i, p)| (p, i)).collect();
-    let from: Vec<Option<usize>> = next.iter().map(|p| old.get(p).copied()).collect();
-    drop(old);
-    // A file gone from the list takes the Fill's strokes waiting on it,
-    // so a file that comes to its path later never shows them.
-    let stays: HashSet<usize> = from.iter().flatten().copied().collect();
-    let left: Vec<PathBuf> = (0..st.files.len())
-        .filter(|i| !stays.contains(i))
-        .map(|i| st.files[i].clone())
-        .collect();
-    crate::panel::browser::files_gone(st, &left);
-    let fresh = from.iter().filter(|f| f.is_none()).count();
-    let count = next.len();
-    // The files' own vectors, each file that stays carrying what it
-    // holds; the cells and their pictures follow (`versions::relist`).
-    let mut sidecars = Vec::with_capacity(count);
-    let mut from_row = Vec::with_capacity(count);
-    let mut index_ids = Vec::with_capacity(count);
-    for (path, f) in next.iter().zip(&from) {
-        match *f {
-            Some(i) => {
-                sidecars.push(std::mem::take(&mut st.sidecars[i]));
-                from_row.push(std::mem::take(&mut st.from_row[i]));
-                let old = st.views.index_ids.get(i).copied().flatten();
-                index_ids.push(match &rows {
-                    Some(m) => m.get(path).map(|r| r.id),
-                    None => old,
-                });
-            }
-            None => {
-                // The read brings every file new to the list (`land`
-                // reads again when it does not). One it did not bring
-                // stands in, not read, so that nothing is written over
-                // its sidecar before a request reads it from disk.
-                debug_assert!(read.contains_key(path), "{} not read", path.display());
-                let held = read.remove(path).unwrap_or_else(|| Held {
-                    sidecar: Sidecar::default(),
-                    from_row: rows::FromRow {
-                        read: false,
-                        ..rows::FromRow::read()
-                    },
-                    id: None,
-                    trouble: None,
-                    gone: false,
-                });
-                // An edit made while a move holds the frame is not on
-                // disk yet: it stands over the file's.
-                match crate::panel::move_frames::edit_waiting(st, path) {
-                    Some(sidecar) => {
-                        sidecars.push(sidecar);
-                        from_row.push(rows::FromRow::read());
-                    }
-                    None => {
-                        sidecars.push(held.sidecar);
-                        from_row.push(held.from_row);
-                    }
-                }
-                index_ids.push(rows.as_ref().and_then(|m| m.get(path).map(|r| r.id)));
-            }
-        }
-    }
     let mut new_of: Vec<Option<usize>> = vec![None; st.files.len()];
     for (at, f) in from.iter().enumerate() {
         if let Some(i) = *f {
             new_of[i] = Some(at);
         }
     }
+    // A file gone from the list takes the Fill's strokes waiting on it,
+    // so a file that comes to its path later never shows them.
+    let left: Vec<PathBuf> = (st.files.iter().zip(&new_of))
+        .filter(|(_, new)| new.is_none())
+        .map(|(path, _)| path.clone())
+        .collect();
+    crate::panel::browser::files_gone(st, &left);
+    let fresh = from.iter().filter(|f| f.is_none()).count();
+    // What each file new to the list is held as. The read brings every
+    // one (`land` reads again when it does not). One it did not bring
+    // stands in, not read, so that nothing is written over its sidecar
+    // before a request reads it from disk.
+    let mut new: HashMap<usize, (Sidecar, rows::FromRow)> = HashMap::with_capacity(fresh);
+    for (at, path) in next.iter().enumerate() {
+        if from[at].is_some() {
+            continue;
+        }
+        debug_assert!(read.contains_key(path), "{} not read", path.display());
+        let held = read.remove(path);
+        // An edit made while a move holds the frame is not on disk yet:
+        // it stands over the file's.
+        let held = match (crate::panel::move_frames::edit_waiting(st, path), held) {
+            (Some(sidecar), _) => (sidecar, rows::FromRow::read()),
+            (None, Some(held)) => (held.sidecar, held.from_row),
+            (None, None) => (
+                Sidecar::default(),
+                rows::FromRow {
+                    read: false,
+                    ..rows::FromRow::read()
+                },
+            ),
+        };
+        new.insert(at, held);
+    }
+    // The files' own lists, each file that stays carrying what it holds;
+    // the cells and their pictures follow (`versions::relist`).
+    let mut rows_new: HashMap<usize, rows::FromRow> = HashMap::with_capacity(fresh);
+    st.sidecars.rearrange(&from, |at| {
+        let (sidecar, row) = new.remove(&at).unwrap_or_default();
+        rows_new.insert(at, row);
+        sidecar
+    });
+    rearrange(&mut st.from_row, &from, |at| {
+        rows_new.remove(&at).unwrap_or_default()
+    });
+    let was_long = st.files.len();
+    st.views.titles.resize_with(was_long, Default::default);
+    rearrange(&mut st.views.titles, &from, |_| Default::default());
+    if known {
+        st.views.index_ids = ids;
+    } else {
+        st.views.index_ids.resize(was_long, None);
+        rearrange(&mut st.views.index_ids, &from, |_| None);
+    }
     let old_current = st.current;
     // Where the frame on screen's row was, for when its cell is gone.
     let old_row = old_current.and_then(|c| st.views.shown.iter().position(|&f| f == c));
-    st.files = next;
-    st.sidecars = sidecars;
-    st.from_row = from_row;
-    st.views.index_ids = index_ids;
+    let count = next.len();
+    let_go(std::mem::replace(&mut st.files, next), count);
     st.views.index_passed = vec![true; count];
     st.views.index_pass_ready = false;
     // An edit not saved goes with its frame when the frame left.
     crate::sidecars::listed(st);
     crate::panel::merge::held(st);
     // A read out when the lens setting for new edits flipped.
-    crate::rows::follow_fresh(st);
+    crate::rows::follow_read(st, under.as_ref());
     // The cells by the new files, each that stays with its picture and
     // its place in the selection; a cell gone (its file, or a version
     // the read found taken out) takes nothing with it. The numbering
@@ -284,7 +314,7 @@ pub(crate) fn merge(
         crate::versions::relist(st, app, worker, &|i| new_of.get(i).copied().flatten());
     let current = st.current;
     let gone_row = old_row.filter(|_| current.is_none());
-    if rows.is_none() {
+    if !known {
         crate::library::refresh_ids(st);
     }
     // Which frames show their edit, before any picture is asked for.

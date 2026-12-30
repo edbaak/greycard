@@ -692,6 +692,9 @@ pub(crate) fn put_back(st: &mut State, carried: Vec<(PathBuf, greycard_edit::Sid
 /// the log, and on the status line as not saved, which it is: the last
 /// word there is never that all is well.
 pub(crate) fn listed(st: &mut State) {
+    if st.work.unsaved.edits.is_empty() {
+        return;
+    }
     let listed: HashSet<&PathBuf> = st.files.iter().collect();
     let mut lost: Vec<PathBuf> = st
         .work
@@ -801,7 +804,7 @@ pub(crate) mod tests {
             st.window.placement = Placement::Beside;
             let mut edit = Edit::default();
             edit.light.exposure = 0.5;
-            for s in &mut st.sidecars[..count] {
+            for s in st.sidecars.iter_mut().take(count) {
                 s.record(edit.clone());
             }
         }
@@ -945,7 +948,7 @@ pub(crate) mod tests {
         st.window.write_sidecars = true;
         st.window.xmp_sidecars = true;
         st.window.placement = Placement::Beside;
-        for s in &mut st.sidecars[..4] {
+        for s in st.sidecars.iter_mut().take(4) {
             s.meta.rating = 3;
         }
         write_sidecar(&mut st, 0);
@@ -1294,7 +1297,7 @@ pub(crate) mod tests {
         let (_app, state, dir, files) = held("second-writer-late", 2);
         second_writer(&files[1]);
         let mut st = state.borrow_mut();
-        for s in &mut st.sidecars[..2] {
+        for s in st.sidecars.iter_mut().take(2) {
             s.record(exposed(1.0));
         }
         crate::panel::saves::tests::HOLD.set(true);
@@ -1325,7 +1328,7 @@ pub(crate) mod tests {
             std::fs::write(&path, "{\"current\": ").unwrap();
         }
         let mut st = state.borrow_mut();
-        for s in &mut st.sidecars[..2] {
+        for s in st.sidecars.iter_mut().take(2) {
             s.record(exposed(1.0));
         }
         write_sidecar(&mut st, 0);
@@ -1435,7 +1438,7 @@ pub(crate) mod tests {
         let (app, state, dir, files) = held("second-writer-batch", 3);
         second_writer(&files[1]);
         let mut st = state.borrow_mut();
-        for s in &mut st.sidecars[..3] {
+        for s in st.sidecars.iter_mut().take(3) {
             s.record(exposed(1.0));
         }
         write_files(&mut st, &[0, 1, 2]);
@@ -1462,7 +1465,7 @@ pub(crate) mod tests {
     fn our_own_batch_is_not_a_second_writer() {
         let (_app, state, dir, files) = held("second-writer-own", 2);
         let mut st = state.borrow_mut();
-        for s in &mut st.sidecars[..2] {
+        for s in st.sidecars.iter_mut().take(2) {
             s.record(exposed(1.0));
         }
         crate::panel::saves::tests::HOLD.set(true);
@@ -1738,7 +1741,7 @@ pub(crate) mod tests {
         std::fs::remove_file(&newer).unwrap();
         std::fs::write(&newer, "{\"current\": {\"version\": 99}}").unwrap();
         let mut st = state.borrow_mut();
-        for s in &mut st.sidecars[..2] {
+        for s in st.sidecars.iter_mut().take(2) {
             s.record(exposed(1.0));
         }
         let failure = "the edit of IMG_0001.CR3 is not saved: its sidecar is from a newer \

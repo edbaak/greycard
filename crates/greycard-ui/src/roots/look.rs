@@ -417,13 +417,58 @@ impl Look {
             .filter(|(path, _)| path.parent().is_none_or(|d| !quiet.contains(d)))
             .map(|(path, id)| on_screen_of(path, id, lib.as_ref()))
             .unwrap_or_default();
+        // What the window's thread would else make of the list: the
+        // rows by the files, and the companions without a JPEG that is a
+        // frame of this list itself (a collection holding it, put there
+        // while the JPEGs were listed apart): it is no raw's companion
+        // here, so no mark for it, no picture from it, and a move or a
+        // delete of the raw leaves it.
+        let rows = rows.map(|mut rows| {
+            (files.iter().flatten())
+                .map(|f| rows.remove(f))
+                .collect::<Vec<_>>()
+        });
+        let cameras = match (&self.purpose, &rows) {
+            (Purpose::Merge, Some(rows)) => (files.iter().flatten())
+                .zip(rows)
+                .enumerate()
+                .filter(|(_, (f, row))| {
+                    (row.as_ref())
+                        .is_some_and(|row| !crate::edited_pictures::camera_is(f, row.camera_frame))
+                })
+                .map(|(n, _)| n)
+                .collect(),
+            _ => Vec::new(),
+        };
+        let listed: HashSet<&PathBuf> = files.iter().flatten().collect();
+        let companions = companions
+            .into_iter()
+            .map(|(raw, with)| {
+                let with: Vec<PathBuf> = with.into_iter().filter(|c| !listed.contains(c)).collect();
+                (raw, with)
+            })
+            .filter(|(_, with)| !with.is_empty())
+            .collect();
+        drop(listed);
+        let count = fresh.len();
+        let held = match self.purpose {
+            Purpose::Open { .. } => super::Bringing::List(rows::HeldList {
+                titles: fresh
+                    .iter()
+                    .map(|f| crate::panel::browser::Title::of(f))
+                    .collect(),
+                under: Some(self.fresh.clone()),
+                ..held.into()
+            }),
+            Purpose::Merge => super::Bringing::New(fresh.iter().cloned().zip(held).collect()),
+        };
         let seconds = started.elapsed().as_secs_f64();
         tracing::debug!(
             "library: the list read off the window's thread in {:.1} ms: {} files, {} new, \
              {} sidecar(s) read from disk, {} folder(s) and {} root(s) looked at",
             seconds * 1e3,
             files.as_ref().map_or(0, Vec::len),
-            fresh.len(),
+            count,
             from_disk,
             looked,
             self.roots.len()
@@ -437,8 +482,10 @@ impl Look {
             said,
             fresh,
             held,
+            under: self.fresh,
             from_disk,
             rows,
+            cameras,
             select,
             offline,
             readable,

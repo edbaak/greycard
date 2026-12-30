@@ -1,4 +1,5 @@
 import { Theme } from "../theme.slint";
+import { JobsClock } from "globals.slint";
 
 // How full something is, or how far along: a track on `ground`, filled
 // from the left by `fill`, 0 to 1, or sliding when progress is not
@@ -12,6 +13,9 @@ export component Meter inherits Rectangle {
     /// Reads `animation-tick()` only while sliding, so a determinate
     /// bar asks for no frames.
     in property <bool> sliding: false;
+    /// Slide by the jobs' clock instead, a step ten times a second and
+    /// half as fast: for a job, which may slide for hours.
+    in property <bool> stepped: false;
     /// Width of the sliding segment as a share of the track.
     in property <float> slide-share: 1 / 3;
     /// Show at least a dot (width == height) for tiny non-zero fills.
@@ -30,7 +34,8 @@ export component Meter inherits Rectangle {
         background: root.ink;
     }
     if root.sliding: Rectangle {
-        property <float> t: mod(animation-tick() / 1ms, 1400) / 1400;
+        property <float> t: root.stepped ? mod(JobsClock.step, 28) / 28
+            : mod(animation-tick() / 1ms, 1400) / 1400;
         width: root.width * root.slide-share;
         x: -self.width + (root.width + self.width) * self.t;
         height: root.height;

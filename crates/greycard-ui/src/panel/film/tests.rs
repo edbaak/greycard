@@ -25,12 +25,14 @@ fn a_film_shown_reads_back_as_itself() {
         grain: true,
         grain_amount: 1.35,
         filter: greycard_edit::LensFilter::Orange,
+        format: FilmFormat::SixSeven,
         ..Film::default()
     };
     show_edit(&state.borrow(), &edit, &app, None);
     assert!(app.get_film_enabled());
     assert_eq!((app.get_film_halation(), app.get_film_grain()), (0.0, 1.35));
     assert_eq!(app.get_film_filter(), "orange");
+    assert_eq!(app.get_film_format(), "6x7");
     assert_eq!(app.get_film_negative(), "agfa_vista_200");
     assert_eq!(read_edit(&app, &edit, None).film, edit.film);
     // A drag of the Exposure back to the step its value shows.
@@ -481,6 +483,7 @@ fn the_film_section_shows_only_with_the_film_data_and_a_raw() {
         "film-negative-menu",
         "film-paper-menu",
         "film-filter-menu",
+        "film-format-menu",
         "film-exposure-slider",
         "film-halation-slider",
         "film-grain-slider",
@@ -708,6 +711,81 @@ fn the_filter_menu_picks_the_edits_filter() {
     crate::testing::settle(&app);
     assert_eq!(app.get_film_filter(), "red");
     assert_eq!(read_edit(&app, &red, None).film, red.film);
+}
+
+/// The Format menu lists every format the edit knows, in order and each
+/// in words of its own, the one in force checked; a pick reaches the
+/// edit and shows on the button; and any but 35 mm is off the section's
+/// defaults.
+#[test]
+fn the_format_menu_picks_the_edits_format() {
+    use i_slint_backend_testing::ElementHandle;
+    use slint::platform::Key;
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 4000.0));
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    app.set_raw_input(true);
+    app.set_collapsed_film(false);
+    offer(&app, film::made_pack());
+    app.set_panel_tab("Film".into());
+    let mut edit = state.borrow().develop.edit.clone();
+    edit.film = Film {
+        enabled: true,
+        negative: "test_film".into(),
+        paper: "test_paper".into(),
+        base: Some(0.0),
+        ..Film::default()
+    };
+    for &format in FilmFormat::ALL {
+        let mut sized = edit.clone();
+        sized.film.format = format;
+        show_edit(&state.borrow(), &sized, &app, None);
+        crate::testing::settle(&app);
+        assert_eq!(app.get_film_format(), format.name());
+        assert_eq!(read_edit(&app, &sized, None).film, sized.film);
+        // The panel over another edit, as a pick leaves it.
+        assert_eq!(read_edit(&app, &edit, None).film.format, format);
+        assert_eq!(
+            stands_as(&sized.film, &edit.film),
+            format == FilmFormat::Mm35
+        );
+    }
+    show_edit(&state.borrow(), &edit, &app, None);
+    crate::testing::settle(&app);
+    let menu = || {
+        ElementHandle::find_by_element_id(&app, "FilmSection::film-format-menu")
+            .next()
+            .expect("the Format menu is drawn")
+    };
+    assert_eq!(menu().accessible_value().as_deref(), Some("35mm"));
+    menu().invoke_accessible_default_action();
+    crate::testing::settle(&app);
+    let mut rows: Vec<ElementHandle> =
+        ElementHandle::find_by_element_type_name(&app, "PopItem").collect();
+    rows.sort_by(|a, b| a.absolute_position().y.total_cmp(&b.absolute_position().y));
+    let ids: Vec<String> = rows
+        .iter()
+        .map(|r| r.accessible_id().unwrap_or_default().to_string())
+        .collect();
+    let names: Vec<&str> = FilmFormat::ALL.iter().map(|f| f.name()).collect();
+    assert_eq!(ids, names);
+    let words: std::collections::BTreeSet<String> = rows
+        .iter()
+        .map(|r| r.accessible_label().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(words.len(), names.len(), "{words:?}");
+    assert_eq!(rows[0].accessible_checked(), Some(true), "35 mm in force");
+    crate::testing::press(&app, Key::DownArrow);
+    crate::testing::settle(&app);
+    crate::testing::press(&app, Key::DownArrow);
+    crate::testing::settle(&app);
+    crate::testing::press(&app, Key::Return);
+    crate::testing::settle(&app);
+    assert_eq!(app.get_film_format(), "6x6");
+    assert_eq!(menu().accessible_value().as_deref(), Some("6x6"));
+    assert_eq!(read_edit(&app, &edit, None).film.format, FilmFormat::SixSix);
 }
 
 /// The film stock menu lists its stocks under a heading for each kind

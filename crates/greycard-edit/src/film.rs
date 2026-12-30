@@ -60,6 +60,13 @@ pub struct Film {
     /// A colored filter in front of the lens, none by default.
     #[serde(deserialize_with = "crate::meta::newer_loose")]
     pub filter: LensFilter,
+    /// The size of film the picture is taken as, 35 mm by default. Left
+    /// out there, so a file from before it is unchanged.
+    #[serde(
+        skip_serializing_if = "FilmFormat::is_default",
+        deserialize_with = "crate::meta::newer_loose"
+    )]
+    pub format: FilmFormat,
 }
 
 fn at_full(amount: &f32) -> bool {
@@ -136,6 +143,66 @@ impl LensFilter {
     }
 }
 
+/// The size of film the picture is taken as: its long edge is the
+/// picture's, whatever the picture's shape. The grain, the halation, and
+/// what else is sized on the film cover less of the picture on a larger
+/// one. The long edges are the engine's (`greycard_engine::film`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum FilmFormat {
+    #[default]
+    #[serde(rename = "35mm")]
+    Mm35,
+    /// 6 × 6 on 120 film; 6 × 4.5 has the same long edge.
+    #[serde(rename = "6x6")]
+    SixSix,
+    #[serde(rename = "6x7")]
+    SixSeven,
+    #[serde(rename = "6x9")]
+    SixNine,
+    /// Sheet film, inches.
+    #[serde(rename = "4x5")]
+    FourFive,
+    #[serde(rename = "8x10")]
+    EightTen,
+}
+
+impl FilmFormat {
+    /// Every format, smallest first.
+    pub const ALL: &[FilmFormat] = &[
+        FilmFormat::Mm35,
+        FilmFormat::SixSix,
+        FilmFormat::SixSeven,
+        FilmFormat::SixNine,
+        FilmFormat::FourFive,
+        FilmFormat::EightTen,
+    ];
+
+    /// The name a sidecar writes, and the panel's menu keys.
+    pub fn name(self) -> &'static str {
+        match self {
+            FilmFormat::Mm35 => "35mm",
+            FilmFormat::SixSix => "6x6",
+            FilmFormat::SixSeven => "6x7",
+            FilmFormat::SixNine => "6x9",
+            FilmFormat::FourFive => "4x5",
+            FilmFormat::EightTen => "8x10",
+        }
+    }
+
+    /// The format of `name`, 35 mm for one this build does not know.
+    pub fn from_name(name: &str) -> Self {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|f| f.name() == name)
+            .unwrap_or_default()
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 impl Default for Film {
     fn default() -> Self {
         Self {
@@ -149,6 +216,7 @@ impl Default for Film {
             halation_amount: FULL,
             grain_amount: FULL,
             filter: LensFilter::None,
+            format: FilmFormat::Mm35,
         }
     }
 }
@@ -334,5 +402,37 @@ mod tests {
         // An older file, with no filter, reads as none.
         let f: Film = serde_json::from_str(r#"{"enabled": true}"#).unwrap();
         assert_eq!(f.filter, LensFilter::None);
+    }
+
+    /// A format is written by its name and read back; 35 mm is left out,
+    /// so a film from before the formats reads as it and is written back
+    /// to the byte; and a name this build does not know is refused in a
+    /// file of its own schema, as a filter's.
+    #[test]
+    fn a_format_round_trips_by_name_and_35_mm_is_left_out() {
+        for &format in FilmFormat::ALL {
+            let f = Film {
+                format,
+                ..Film::default()
+            };
+            let json = serde_json::to_value(&f).unwrap();
+            if format == FilmFormat::Mm35 {
+                assert!(json.get("format").is_none(), "{json}");
+            } else {
+                assert_eq!(json["format"], format.name());
+            }
+            assert_eq!(FilmFormat::from_name(format.name()), format);
+            assert_eq!(serde_json::from_value::<Film>(json).unwrap(), f);
+        }
+        let old = r#"{"enabled":true,"negative":"a","paper":"b","base":null,"exposure":0.0,"halation":true,"grain":true,"filter":"none"}"#;
+        let f: Film = serde_json::from_str(old).unwrap();
+        assert_eq!(f.format, FilmFormat::Mm35);
+        assert_eq!(serde_json::to_string(&f).unwrap(), old);
+        assert!(serde_json::from_str::<Film>(r#"{"format": "110"}"#).is_err());
+        assert_eq!(FilmFormat::from_name("110"), FilmFormat::Mm35);
+        let newer: Film =
+            crate::meta::reading_newer(true, || serde_json::from_str(r#"{"format": "110"}"#))
+                .unwrap();
+        assert_eq!(newer.format, FilmFormat::Mm35);
     }
 }

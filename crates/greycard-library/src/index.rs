@@ -2299,11 +2299,10 @@ struct SidecarNow {
     mtime: i64,
     /// The `.gcd`'s bytes, and so its length.
     json: Option<Vec<u8>>,
-    /// The XMP beside the frame, as `xmp::path_of` picks it.
-    xmp: Option<PathBuf>,
-    /// A culling tool's `IMG.xmp` the raw shares with its JPEG, read
-    /// and parsed once here for the summary's adoption to reuse.
-    shared: Option<greycard_edit_io::xmp::Shared>,
+    /// The XMP beside the frame, as `xmp::path_of` picks it, and a
+    /// culling tool's `IMG.xmp` the raw shares with its JPEG: each read
+    /// once here, for the summary to take its words from.
+    beside: greycard_edit_io::xmp::Beside,
 }
 
 /// What a carry came to ([`carry_sidecar`]).
@@ -2642,7 +2641,8 @@ fn sidecar_of(raw: &Path, looks: bool) -> SidecarRead {
         unlooked = Some(format!("{}: {e}", raw.display()));
         None
     });
-    let greycard_edit_io::xmp::Beside { own: xmp, shared } = greycard_edit_io::xmp::beside(raw);
+    let beside = greycard_edit_io::xmp::beside(raw);
+    let (xmp, shared) = (beside.own.as_ref(), beside.shared.as_ref());
     if path.is_none() && xmp.is_none() && shared.is_none() {
         return SidecarRead {
             now: None,
@@ -2662,9 +2662,7 @@ fn sidecar_of(raw: &Path, looks: bool) -> SidecarRead {
         },
         None => None,
     };
-    let xmp_bytes = xmp
-        .as_deref()
-        .and_then(|p| greycard_edit_io::xmp::bytes_of(p).ok());
+    let xmp_bytes = xmp.and_then(|x| x.bytes());
     if json.is_none() && xmp_bytes.is_none() && shared.is_none() {
         return SidecarRead {
             now: None,
@@ -2673,8 +2671,8 @@ fn sidecar_of(raw: &Path, looks: bool) -> SidecarRead {
     }
     let mtime = path
         .as_deref()
-        .or(xmp.as_deref())
-        .or(shared.as_ref().map(|s| s.path.as_path()))
+        .or(xmp.map(|x| x.path.as_path()))
+        .or(shared.map(|s| s.path.as_path()))
         .and_then(|p| std::fs::metadata(p).ok())
         .map(|m| mtime_of(&m))
         .unwrap_or(0);
@@ -2687,13 +2685,13 @@ fn sidecar_of(raw: &Path, looks: bool) -> SidecarRead {
     if looks && xmp_bytes.is_some() {
         hasher.update(LOOKED);
     }
-    if let Some(x) = &xmp_bytes {
+    if let Some(x) = xmp_bytes {
         hasher.update(&(x.len() as u64).to_le_bytes());
         hasher.update(x);
     }
     // A culling tool's shared XMP after both, marked, so a rating
     // given there is seen too.
-    if let Some(s) = &shared {
+    if let Some(s) = shared {
         hasher.update(SHARED);
         hasher.update(&(s.bytes.len() as u64).to_le_bytes());
         hasher.update(&s.bytes);
@@ -2704,8 +2702,7 @@ fn sidecar_of(raw: &Path, looks: bool) -> SidecarRead {
             hash: hasher.finalize().to_hex().to_string(),
             mtime,
             json,
-            xmp,
-            shared,
+            beside,
         }),
         unlooked,
     }
@@ -2728,6 +2725,18 @@ struct SidecarRead {
     now: Option<SidecarNow>,
     /// Why the `.gcd` could not be looked at, when it could not.
     unlooked: Option<String>,
+}
+
+impl SidecarRead {
+    /// The XMPs' bytes let go, once the frame is summed up or stands as
+    /// it is: the row's write asks the hash and nothing of them, and a
+    /// pass holds what it read of a batch of frames until it writes
+    /// them.
+    fn summed(&mut self) {
+        if let Some(now) = &mut self.now {
+            now.beside = Default::default();
+        }
+    }
 }
 
 impl Row {
@@ -2920,7 +2929,13 @@ fn read_ahead(path: &Path, hint: Option<Row>, looks: bool) -> Ahead {
     crate::fixture::held_read(path);
     let mut kept = greycard_core::kept::Kept::default();
     let mut ahead = kept.keep(|| read_ahead_kept(path, hint, looks));
-    if looks && ahead.sidecar.now.as_ref().is_some_and(|s| s.xmp.is_some()) {
+    let own = ahead
+        .sidecar
+        .now
+        .as_ref()
+        .is_some_and(|s| s.beside.own.is_some());
+    ahead.sidecar.summed();
+    if looks && own {
         // Held until the pass takes this file, behind the reads before
         // it: not counted at the gate on the buffers a raw's length, or
         // the read the pass waits on could wait behind it.
@@ -3385,10 +3400,11 @@ fn index_paths(
                 };
                 let names = names.clone();
                 let read = move |p: &Path| {
-                    let sidecar = Names::among(names.as_ref(), || sidecar_of(p, looks));
+                    let mut sidecar = Names::among(names.as_ref(), || sidecar_of(p, looks));
                     let now = sidecar.now.as_ref();
                     let stands = same.is_some_and(|row| row.stands(now));
                     let summary = (!stands).then(|| summary_with(now, p, &stars));
+                    sidecar.summed();
                     (sidecar, summary)
                 };
                 let (sidecar, summary) = match far {
@@ -3477,17 +3493,15 @@ fn index_paths(
                 );
                 // A `.gcd` that could not be looked at after the take:
                 // the row as the pass read it before.
-                let SidecarRead {
-                    now: sidecar,
-                    unlooked: None,
-                } = sidecar_of(p, true)
-                else {
+                let mut read = sidecar_of(p, true);
+                if read.unlooked.is_some() {
                     return None;
-                };
+                }
                 // A take that wrote no `.gcd` leaves the camera's stars
                 // where they were.
-                let summary = summary_with(sidecar.as_ref(), p, &stars);
-                Some((sidecar, summary))
+                let summary = summary_with(read.now.as_ref(), p, &stars);
+                read.summed();
+                Some((read.now, summary))
             };
             match (far, takes_out.as_mut()) {
                 (Some(f), Some(out)) => {
@@ -5469,7 +5483,7 @@ fn summary_of(
     let said = now
         .path
         .clone()
-        .or_else(|| now.xmp.clone())
+        .or_else(|| now.beside.own.as_ref().map(|x| x.path.clone()))
         .unwrap_or_else(|| raw.to_path_buf());
     // The edit as the editor reads it (§724): every state shown under
     // the file's turn from the turn it was placed under, by the shape
@@ -5535,17 +5549,13 @@ fn summary_of(
         }
     };
     let mut took = greycard_edit_io::xmp::Adoption::default();
-    if now.xmp.is_some() || now.shared.is_some() {
+    if now.beside.own.is_some() || now.beside.shared.is_some() {
         // The camera's tag is asked for only when the packet says
         // something about the orientation, as the editor asks. What
-        // the pass found beside the frame is the adoption's, so the
-        // shared XMP is not read and parsed twice.
-        let found = greycard_edit_io::xmp::Beside {
-            own: now.xmp.clone(),
-            shared: now.shared.clone(),
-        };
+        // the pass found beside the frame is the adoption's, so no
+        // XMP is read and parsed twice.
         took = greycard_edit_io::xmp::adopt_beside(
-            &found,
+            &now.beside,
             &mut sidecar,
             || {
                 disk_call();
@@ -5574,9 +5584,10 @@ fn summary_of(
     // at the write (by its blend) has one too; a develop with no edit
     // to read gets the mark that says so.
     // Keyed with the headroom's version where the raw may decode with
-    // one, the DNG decode's for a DNG, and the Sony decode's for an
-    // ARW, as the engine keys what it keeps (`decode_key`). A state
-    // whose masks wait on the frame's shape is no picture to key.
+    // one, the DNG decode's for a DNG, the Sony decode's for an ARW, and
+    // the picture decode's for a picture file, as the engine keys what
+    // it keeps (`decode_key`). A state whose masks wait on the frame's
+    // shape is no picture to key.
     let develop_key = if p.current.is_some()
         && let Some(current) = sidecar.ready()
     {
@@ -5692,8 +5703,7 @@ pub(crate) fn summary_from_json(json: &[u8], sidecar: &Path, raw: Option<&Path>)
         hash: String::new(),
         mtime: 0,
         json: Some(json.to_vec()),
-        xmp: None,
-        shared: None,
+        beside: Default::default(),
     };
     summary_of(Some(&now), raw.unwrap_or(Path::new("frame.cr3")), || {
         Some(Default::default())
@@ -8168,6 +8178,112 @@ pub(crate) mod tests {
         greycard_core::testing::remove_dir_retry(&dir);
     }
 
+    /// A camera's JPEG and its raw name one body and one lens two ways
+    /// (issue 225): each is one chip, a chip or a term in any spelling
+    /// finds every frame of it, as a filter saved from an older index
+    /// has it, and the rows keep what the files say.
+    #[test]
+    fn a_camera_or_a_lens_spelled_two_ways_is_one_chip() {
+        use crate::filter::{Facet, Term};
+        let dir = scratch("one-name");
+        // As the EXIF has the names, and as the decoder does.
+        let as_decoded =
+            |of: &crate::fixture::Frame<'static>, make, model, lens| crate::fixture::Frame {
+                make,
+                model,
+                lens,
+                ..*of
+            };
+        write_frame(&dir.join("a.tif"), &A7, 1);
+        let a7 = as_decoded(&A7, "Sony", "ILCE-7M4", "FE 24-70mm f/2.8 GM II");
+        write_frame(&dir.join("b.tif"), &a7, 2);
+        write_frame(&dir.join("c.tif"), &R6, 3);
+        let r6 = as_decoded(&R6, "Canon", "EOS R6 Mark II", "RF 50mm F1.8 STM");
+        write_frame(&dir.join("d.tif"), &r6, 4);
+        // A lens the decoder's table lacks, twice one way and once
+        // another.
+        for (name, lens) in [
+            ("e.tif", "Acme 35mm F2.0 X"),
+            ("f.tif", "Acme 35mm F2.0 X"),
+            ("g.tif", "ACME 35mm f/2 X"),
+        ] {
+            let r5 = as_decoded(&R5, "Canon", "Canon EOS R5", lens);
+            write_frame(&dir.join(name), &r5, name.as_bytes()[0].into());
+        }
+        let mut lib = Library::open_in_memory().unwrap();
+        lib.index_folder(&dir, &mut quiet()).unwrap();
+
+        let counts = |facet| -> Vec<(String, usize)> {
+            lib.facet_counts(facet, None, &Filter::default())
+                .unwrap()
+                .into_iter()
+                .map(|c| (c.label, c.count))
+                .collect()
+        };
+        let pairs = |want: &[(&str, usize)]| -> Vec<(String, usize)> {
+            want.iter().map(|(v, n)| (v.to_string(), *n)).collect()
+        };
+        assert_eq!(
+            counts(Facet::Camera),
+            pairs(&[
+                ("Canon EOS R5", 3),
+                ("Canon EOS R6 Mark II", 2),
+                ("Sony ILCE-7M4", 2)
+            ])
+        );
+        assert_eq!(
+            counts(Facet::Lens),
+            pairs(&[
+                ("Acme 35mm F2.0 X", 3),
+                ("FE 24-70mm F2.8 GM II", 2),
+                ("RF 50mm F1.8 STM", 2)
+            ])
+        );
+        for (facet, spelled, n) in [
+            (Facet::Camera, "SONY ILCE-7M4", 2),
+            (Facet::Camera, "Sony ILCE-7M4", 2),
+            (Facet::Camera, "Canon EOS R6m2", 2),
+            (Facet::Lens, "RF50mm F1.8 STM", 2),
+            (Facet::Lens, "ACME 35mm f/2 X", 3),
+        ] {
+            let values = vec![spelled.to_string()];
+            let on = Filter {
+                terms: vec![Term::Facet {
+                    facet,
+                    values: values.clone(),
+                }],
+            };
+            assert_eq!(lib.count(&on).unwrap(), n, "{spelled}");
+            let out = Filter {
+                terms: vec![Term::NotFacet { facet, values }],
+            };
+            assert_eq!(lib.count(&out).unwrap(), 7 - n, "not {spelled}");
+        }
+        for (typed, n) in [
+            (r#"camera="SONY ILCE-7M4""#, 2),
+            (r#"camera!="SONY ILCE-7M4""#, 5),
+            (r#"camera="Canon EOS R6m2""#, 2),
+            (r#"camera:"Mark II""#, 2),
+            (r#"lens="RF50mm F1.8 STM""#, 2),
+            (r#"lens:"RF 50mm""#, 2),
+            // The file's own spelling is still found, where it has it.
+            ("lens:RF50mm", 1),
+            ("camera:R6m2", 1),
+        ] {
+            let filter = Filter::parse(typed).unwrap();
+            assert_eq!(lib.count(&filter).unwrap(), n, "{typed}");
+        }
+
+        let kept = lib.by_path(&dir.join("a.tif")).unwrap().unwrap().exif;
+        assert_eq!(
+            (kept.make.as_str(), kept.camera.as_str()),
+            ("SONY", "SONY ILCE-7M4")
+        );
+        let named = lib.named(Facet::Lens).unwrap();
+        let rf = named.iter().find(|(n, _)| n == "RF 50mm F1.8 STM").unwrap();
+        assert_eq!(rf.1, ["RF50mm F1.8 STM", "RF 50mm F1.8 STM"]);
+    }
+
     /// The filter bar's chips: a facet's values counted with one
     /// `GROUP BY`, and a chip pressed matches exactly the files its
     /// count counted, whatever the facet.
@@ -8184,7 +8300,6 @@ pub(crate) mod tests {
         s.save(&r6b).unwrap();
         let mut lib = Library::open_in_memory().unwrap();
         lib.index_folder(&dir, &mut quiet()).unwrap();
-        let sony = lib.by_path(&a7).unwrap().unwrap().exif.camera;
         let counts = |facet, within: Option<&[i64]>, filter: &Filter| -> Vec<(String, usize)> {
             lib.facet_counts(facet, within, filter)
                 .unwrap()
@@ -8198,14 +8313,18 @@ pub(crate) mod tests {
         let all = Filter::default();
         assert_eq!(
             counts(Facet::Camera, None, &all),
-            pairs(&[("Canon EOS R6m2", 2), ("Canon EOS R5", 1), (&sony, 1)])
+            pairs(&[
+                ("Canon EOS R6 Mark II", 2),
+                ("Canon EOS R5", 1),
+                ("Sony ILCE-7M4", 1)
+            ])
         );
         assert_eq!(
             counts(Facet::Lens, None, &all),
             pairs(&[
-                ("RF50mm F1.8 STM", 2),
+                ("RF 50mm F1.8 STM", 2),
                 ("FE 24-70mm F2.8 GM II", 1),
-                ("RF35mm F1.4 L VCM", 1)
+                ("RF 35mm F1.4L VCM", 1)
             ])
         );
         // Numbers in their own order, not the text's: 100 before 3200.
@@ -8294,7 +8413,7 @@ pub(crate) mod tests {
         let two: Vec<i64> = ids.iter().flatten().copied().collect();
         assert_eq!(
             counts(Facet::Camera, Some(&two), &all),
-            pairs(&[("Canon EOS R5", 1), ("Canon EOS R6m2", 1)])
+            pairs(&[("Canon EOS R5", 1), ("Canon EOS R6 Mark II", 1)])
         );
         assert_eq!(counts(Facet::Camera, Some(&[]), &all), pairs(&[]));
         let every: Vec<i64> = lib
@@ -15397,7 +15516,8 @@ pub(crate) mod tests {
     /// A schema 8 library gains the develop key column empty; the next
     /// pass over a folder reads the sidecar of each edited row without
     /// a key and fills it, and nothing else of the folder is read. The
-    /// key is the edit's own, as the editor makes it.
+    /// key is the edit's own with how a picture file is read, as the
+    /// editor makes it.
     #[test]
     fn a_schema_8_library_fills_its_develop_keys_on_the_next_pass() {
         use greycard_edit::Edit;
@@ -15414,6 +15534,11 @@ pub(crate) mod tests {
             ..Sidecar::default()
         };
         s.save(&edited).unwrap();
+        let key_under = |lenses: Option<&str>| {
+            let own = greycard_edit_io::key::develop_key(&brightened, lenses);
+            greycard_edit::key::decode_key(own, &edited) as i64
+        };
+        let key = key_under(None);
         let db = dir.join("library.sqlite");
         let key_of = |lib: &mut Library, p: &Path| -> Option<i64> {
             lib.conn_mut()
@@ -15429,7 +15554,7 @@ pub(crate) mod tests {
             lib.index_folder(&dir, &mut quiet()).unwrap();
             assert_eq!(
                 key_of(&mut lib, &edited),
-                Some(greycard_edit_io::key::develop_key(&brightened, None) as i64),
+                Some(key),
                 "the key is written with the row"
             );
             assert_eq!(key_of(&mut lib, &plain), None, "no sidecar, no key");
@@ -15449,10 +15574,7 @@ pub(crate) mod tests {
         // edited row alone gets a key.
         let report = lib.index_folder(&dir, &mut quiet()).unwrap();
         assert_eq!(report.meta_refreshed, 2, "{report:?}");
-        assert_eq!(
-            key_of(&mut lib, &edited),
-            Some(greycard_edit_io::key::develop_key(&brightened, None) as i64)
-        );
+        assert_eq!(key_of(&mut lib, &edited), Some(key));
         // Filled, the next pass reads nothing again.
         let report = lib.index_folder(&dir, &mut quiet()).unwrap();
         assert_eq!(report.meta_refreshed, 0, "{report:?}");
@@ -15465,7 +15587,7 @@ pub(crate) mod tests {
         assert_eq!(report.meta_refreshed, 1, "{report:?}");
         assert_eq!(
             key_of(&mut lib, &edited),
-            Some(greycard_edit_io::key::develop_key(&brightened, Some("elsewhere 2026")) as i64)
+            Some(key_under(Some("elsewhere 2026")))
         );
         drop(named);
         drop(lib);
@@ -15534,7 +15656,10 @@ pub(crate) mod tests {
         assert!(!rows[0].exported && !rows[1].exported);
         assert_eq!(
             rows[0].develop_key,
-            Some(greycard_edit_io::key::develop_key(&brightened, None))
+            Some(greycard_edit::key::decode_key(
+                greycard_edit_io::key::develop_key(&brightened, None),
+                &r5
+            ))
         );
         assert_eq!(
             rows[1].develop_key, None,
@@ -16010,8 +16135,8 @@ pub(crate) mod tests {
     }
 
     /// A row's key takes the DNG decode's version in for a DNG, and the
-    /// Sony decode's for an ARW, as the engine's does, and for a CR3 or
-    /// a RAF neither.
+    /// Sony decode's for an ARW, and the picture decode's for a picture
+    /// file, as the engine's does, and for a CR3 or a RAF none.
     #[test]
     fn a_dng_rows_key_takes_the_dng_decode_in() {
         let _held = lens_name_held();
@@ -16039,6 +16164,10 @@ pub(crate) mod tests {
         assert_eq!(
             row("x.ARW").develop_key,
             Some(greycard_edit::key::sony_decode_key(own, true))
+        );
+        assert_eq!(
+            row("x.tif").develop_key,
+            Some(greycard_edit::key::picture_decode_key(own, true))
         );
     }
 

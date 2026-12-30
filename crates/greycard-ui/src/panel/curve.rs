@@ -143,6 +143,20 @@ pub(crate) fn set_curve_points(app: &App, channel: Channel, points: &[Point]) {
         Channel::RedGreen => app.set_curve_red_green(model),
         Channel::BlueYellow => app.set_curve_blue_yellow(model),
     }
+    // `curve_points` reads a channel with no points as its identity.
+    // In the order of the panel's channel row, which is `Channel::ALL`'s.
+    let edited: Vec<bool> = Channel::ALL
+        .into_iter()
+        .map(|ch| curve_points(app, ch) != ch.identity())
+        .collect();
+    // Only on a change: this runs at every move of a drag.
+    if app
+        .get_channel_curves_edited()
+        .iter()
+        .ne(edited.iter().copied())
+    {
+        app.set_channel_curves_edited(ModelRc::new(VecModel::from(edited)));
+    }
 }
 
 /// Where point `i` of `points` goes when moved to (x, y): every
@@ -475,32 +489,36 @@ pub(crate) fn draw_curve(app: &App, bins: Option<&[u32]>) -> slint::Image {
             b: 0x14,
         };
     }
-    // The tinted ground of a color curve: up is red or yellow, down
-    // is green or blue, strongest at the edges.
-    if channel.is_color() {
-        let (up, down): ([f32; 3], [f32; 3]) = match channel {
-            Channel::RedGreen => (
-                [0x2e as f32, 0x08 as f32, 0x0c as f32],
-                [0.0, 0x24 as f32, 0x08 as f32],
-            ),
-            _ => (
-                [0x2a as f32, 0x22 as f32, 0.0],
-                [0x04 as f32, 0x0e as f32, 0x34 as f32],
-            ),
-        };
+    // The tinted ground: the upper tint, the lower tint, and whether
+    // they meet along the diagonal and not the middle. A color curve
+    // is red or yellow above the middle and green or blue below. A
+    // channel's curve is its own color above the diagonal and the
+    // opposite below, which is what raising or lowering the curve
+    // adds. A channel's tints are what its far corners get.
+    let tint_pair: Option<([f32; 3], [f32; 3], bool)> = match channel {
+        Channel::RedGreen => Some(([46.0, 8.0, 12.0], [0.0, 36.0, 8.0], false)),
+        Channel::BlueYellow => Some(([42.0, 34.0, 0.0], [4.0, 14.0, 52.0], false)),
+        Channel::Red => Some(([90.0, 24.0, 24.0], [18.0, 72.0, 78.0], true)),
+        Channel::Green => Some(([24.0, 81.0, 30.0], [78.0, 24.0, 78.0], true)),
+        Channel::Blue => Some(([27.0, 45.0, 99.0], [81.0, 75.0, 18.0], true)),
+        Channel::Rgb => None,
+    };
+    if let Some((up, down, diagonal)) = tint_pair {
         let mid = top / 2.0;
         for y in 0..n {
-            let t = (y as f32 - mid) / mid;
-            let tint = if t > 0.0 {
-                up.map(|v| v * t)
-            } else {
-                down.map(|v| v * -t)
-            };
             for x in 0..n {
+                let (t, w) = if diagonal {
+                    let t = (y as f32 - x as f32) / top;
+                    (t, t.abs().powf(CHANNEL_TINT_FALLOFF))
+                } else {
+                    let t = (y as f32 - mid) / mid;
+                    (t, t.abs())
+                };
+                let src = if t > 0.0 { up } else { down };
                 let p = &mut px[(n - 1 - y) * n + x];
-                p.r = 0x14 + tint[0] as u8;
-                p.g = 0x14 + tint[1] as u8;
-                p.b = 0x14 + tint[2] as u8;
+                p.r = 0x14u8.saturating_add((src[0] * w) as u8);
+                p.g = 0x14u8.saturating_add((src[1] * w) as u8);
+                p.b = 0x14u8.saturating_add((src[2] * w) as u8);
             }
         }
     }
@@ -526,6 +544,24 @@ pub(crate) fn draw_curve(app: &App, bins: Option<&[u32]>) -> slint::Image {
             let f = v - i as f32;
             bins[c * 256 + i] * (1.0 - f) + bins[c * 256 + i + 1] * f
         };
+        // A bar with no color of its own: the ground under it, lighter,
+        // so a tinted ground shows through it.
+        let lift_bar = |px: &mut [slint::Rgb8Pixel], x: usize, (h, top_cover): (usize, f32)| {
+            let add = |p: &mut slint::Rgb8Pixel, by: u8| {
+                p.r = p.r.saturating_add(by);
+                p.g = p.g.saturating_add(by);
+                p.b = p.b.saturating_add(by);
+            };
+            for y in 0..h {
+                add(&mut px[(n - 1 - y) * n + x], HISTOGRAM_LIFT);
+            }
+            if top_cover > 0.0 {
+                add(
+                    &mut px[(n - 1 - h) * n + x],
+                    (HISTOGRAM_LIFT as f32 * top_cover).round() as u8,
+                );
+            }
+        };
         if channel.is_color() {
             // The lightness histogram: the channels' mean, resampled
             // from the encoded axis to Oklab's L, which for a grey is
@@ -544,37 +580,27 @@ pub(crate) fn draw_curve(app: &App, bins: Option<&[u32]>) -> slint::Image {
             let inner = column(&inner);
             let peak = inner[1..n - 1].iter().copied().fold(1.0f32, f32::max);
             for (x, v) in column(&shown).into_iter().enumerate() {
-                let (h, top_cover) = bar(v / peak);
-                let add = |p: &mut slint::Rgb8Pixel, by: u8| {
-                    p.r = p.r.saturating_add(by);
-                    p.g = p.g.saturating_add(by);
-                    p.b = p.b.saturating_add(by);
-                };
-                for y in 0..h {
-                    add(&mut px[(n - 1 - y) * n + x], 0x1c);
-                }
-                if top_cover > 0.0 {
-                    add(
-                        &mut px[(n - 1 - h) * n + x],
-                        (0x1c as f32 * top_cover).round() as u8,
-                    );
-                }
+                lift_bar(px, x, bar(v / peak));
+            }
+        } else if let Some(c) = match channel {
+            Channel::Red => Some(0),
+            Channel::Green => Some(1),
+            Channel::Blue => Some(2),
+            Channel::Rgb | Channel::RedGreen | Channel::BlueYellow => None,
+        } {
+            // One channel's histogram, on that channel's tinted ground.
+            let peak = backdrop_peak(&inner, &[c]);
+            for x in 0..n {
+                lift_bar(px, x, bar(level_at(&shown, c, x as f32 / top) / peak));
             }
         } else {
-            let channels: Vec<(usize, [u8; 3])> = match channel {
-                Channel::Rgb => vec![
-                    (0, [0x3a, 0x2a, 0x2a]),
-                    (1, [0x2a, 0x3a, 0x2a]),
-                    (2, [0x2a, 0x2a, 0x3a]),
-                ],
-                Channel::Red => vec![(0, [0x4a, 0x26, 0x26])],
-                Channel::Green => vec![(1, [0x26, 0x4a, 0x26])],
-                _ => vec![(2, [0x26, 0x30, 0x4a])],
-            };
-            let peak = backdrop_peak(
-                &inner,
-                &channels.iter().map(|(c, _)| *c).collect::<Vec<_>>(),
-            );
+            // The three channels' histograms, each in its color.
+            let channels: [(usize, [u8; 3]); 3] = [
+                (0, [0x3a, 0x2a, 0x2a]),
+                (1, [0x2a, 0x3a, 0x2a]),
+                (2, [0x2a, 0x2a, 0x3a]),
+            ];
+            let peak = backdrop_peak(&inner, &[0, 1, 2]);
             for x in 0..n {
                 let e = x as f32 / top;
                 for (c, color) in &channels {
@@ -610,6 +636,17 @@ pub(crate) fn draw_curve(app: &App, bins: Option<&[u32]>) -> slint::Image {
     if channel.is_color() {
         rule(px, 0.5, 1.0, [0x3a, 0x3a, 0x3a], true);
     } else {
+        // A channel curve's histogram lightens the ground on the
+        // diagonal to about 0x2c, so its diagonal is the 0x3a of a
+        // color curve's level line.
+        let grey = match channel {
+            Channel::Rgb => 0x2c,
+            Channel::Red
+            | Channel::Green
+            | Channel::Blue
+            | Channel::RedGreen
+            | Channel::BlueYellow => 0x3a,
+        };
         let half = u / 2.0;
         let reach = (half * std::f32::consts::SQRT_2 + 1.5).ceil() as isize;
         for i in 0..n as isize {
@@ -619,17 +656,44 @@ pub(crate) fn draw_curve(app: &App, bins: Option<&[u32]>) -> slint::Image {
                     px,
                     i as usize,
                     y as usize,
-                    [0x2c, 0x2c, 0x2c],
+                    [grey; 3],
                     (half + 0.5 - d).clamp(0.0, 1.0),
                 );
             }
         }
     }
     // The splits of the parametric curve: a line each, under the
-    // curve.
+    // curve. Over them, for the region under the pointer, the band the
+    // curve can reach with that region's amount alone, from -100 to
+    // +100.
     if let Some(p) = &parametric {
         for s in p.ordered_splits() {
             rule(px, s, 1.0, [0x44, 0x44, 0x44], false);
+        }
+        if app.get_curves_enabled()
+            && let Ok(region) = usize::try_from(app.get_para_hover())
+            && region < PARA_REGIONS
+        {
+            let mut p_lo = *p;
+            let mut p_hi = *p;
+            set_para_amount(&mut p_lo, region, -1.0);
+            set_para_amount(&mut p_hi, region, 1.0);
+            for x in 0..n {
+                let at = x as f32 / top;
+                let y0 = (p_lo.at(at) * top).min(p_hi.at(at) * top);
+                let y1 = (p_lo.at(at) * top).max(p_hi.at(at) * top);
+                if y1 - y0 < 0.5 {
+                    continue;
+                }
+                let lo = y0.floor().max(0.0) as usize;
+                let hi = (y1.ceil() as usize).min(n - 1);
+                for y in lo..=hi {
+                    let yf = y as f32;
+                    let cov =
+                        ((yf - y0 + 0.5).clamp(0.0, 1.0)).min((y1 - yf + 0.5).clamp(0.0, 1.0));
+                    blend(px, x, y, [0xff, 0xff, 0xff], 0.14 * cov);
+                }
+            }
         }
     }
     // The curve, two logical pixels wide: each pixel near it covered
@@ -761,11 +825,110 @@ pub(crate) fn draw_curve(app: &App, bins: Option<&[u32]>) -> slint::Image {
     slint::Image::from_rgb8(buf)
 }
 
+/// The parametric region `x` is in, by the splits: 0 the shadows,
+/// 1 the darks, 2 the lights, 3 the highlights.
+pub(crate) fn para_region_at(p: &Parametric, x: f32) -> usize {
+    let s = p.ordered_splits();
+    if x < s[0] {
+        0
+    } else if x < s[1] {
+        1
+    } else if x < s[2] {
+        2
+    } else {
+        3
+    }
+}
+
+/// A region's amount, by its index as [`para_region_at`] gives it.
+pub(crate) fn para_amount(p: &Parametric, region: usize) -> f32 {
+    match region {
+        0 => p.shadows,
+        1 => p.darks,
+        2 => p.lights,
+        _ => p.highlights,
+    }
+}
+
+/// Sets a region's amount, kept within its slider's range.
+pub(crate) fn set_para_amount(p: &mut Parametric, region: usize, value: f32) {
+    let v = value.clamp(-1.0, 1.0);
+    match region {
+        0 => p.shadows = v,
+        1 => p.darks = v,
+        2 => p.lights = v,
+        _ => p.highlights = v,
+    }
+}
+
+/// The parametric curve's regions: shadows, darks, lights, highlights.
+const PARA_REGIONS: usize = 4;
+
+/// How far up from the foot of the parametric curve a press takes a
+/// split, in the curve's own height. Above it a press takes the
+/// region.
+const SPLIT_HANDLE_Y: f32 = 0.14;
+
+/// The least pointer travel, in the curve's own height, that takes a
+/// region's amount from 0 to 100. A region's own travel is `REACH`
+/// times its width, and a narrow region's would be a few pixels.
+const MIN_DRAG_SPAN: f32 = 0.05;
+
+/// How a channel curve's tint grows with the distance from the
+/// diagonal, as a power of it: above 1, the middle of the ground stays
+/// near neutral and the color gathers toward the two far corners.
+const CHANNEL_TINT_FALLOFF: f32 = 1.6;
+
+/// How much lighter than the ground under it a histogram with no color
+/// of its own is drawn.
+const HISTOGRAM_LIFT: u8 = 0x1c;
+
+/// A parametric region held on the curve.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ParaDrag {
+    region: usize,
+    /// The pointer's height at the press.
+    press_y: f32,
+    /// Whether the pointer has cleared the dead zone.
+    moving: bool,
+    /// The height the amount is measured from, and the amount there:
+    /// the dead zone's edge at first, then wherever Shift last went
+    /// down or up, so the amount carries on from where it is.
+    anchor_y: f32,
+    anchor_amount: f32,
+    fine: bool,
+    /// The pointer's height at the last move.
+    last_y: f32,
+}
+
+/// How far the pointer moves from a region's press, up or down,
+/// before the drag starts, in the curve's own height. Half the
+/// sliders' dead zone, since 0 to 100 is about 20 pixels of travel.
+fn region_dead_zone(app: &App) -> f32 {
+    let side = app.get_curve_side();
+    if side > 0.0 {
+        let sliders = app.global::<crate::ValueDrag>().get_dead_zone();
+        sliders / 2.0 * app.window().scale_factor() / side
+    } else {
+        0.0
+    }
+}
+
+/// Shows no region as under the pointer, and draws the curve again if
+/// one was.
+fn clear_para_hover(app: &App, state: &Rc<Shared>) {
+    if app.get_para_hover() != -1 {
+        app.set_para_hover(-1);
+        app.set_curve_image(draw_curve(app, backdrop(app, &state.borrow().develop)));
+    }
+}
+
 pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
     // The curve editor: press selects or adds a point, drag moves it,
     // release records the edit, a double-click removes a point. On
-    // the parametric curve the same presses take a split point
-    // instead, and a double-click puts it back.
+    // the parametric curve a press at the foot of a split drags the
+    // split, and a press anywhere else drags the amount of the region
+    // under it. A double-click puts either back.
     {
         let (state, app_weak) = (state.clone(), app.as_weak());
         app.on_curve_press(move |x, y| {
@@ -774,7 +937,41 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             };
             if parametric_mode(&app) {
                 let p = panel_parametric(&app);
-                state.borrow_mut().develop.curve_drag = p.nearest_split(x);
+                if y <= SPLIT_HANDLE_Y
+                    && let Some(split) = p.nearest_split(x)
+                {
+                    {
+                        let mut st = state.borrow_mut();
+                        st.develop.curve_drag = Some(split);
+                        st.develop.para_drag = None;
+                    }
+                    clear_para_hover(&app, &state);
+                    return;
+                }
+                let region = para_region_at(&p, x);
+                {
+                    let mut st = state.borrow_mut();
+                    st.develop.curve_drag = None;
+                    st.develop.para_drag = Some(ParaDrag {
+                        region,
+                        press_y: y,
+                        moving: false,
+                        anchor_y: y,
+                        anchor_amount: para_amount(&p, region),
+                        fine: false,
+                        last_y: y,
+                    });
+                }
+                // Held as a slider is: the history records the drag
+                // once it is let go, and a frame or a tab left with it
+                // held drops the hold. Alt shows no clipping view
+                // during it.
+                app.global::<crate::SliderHold>()
+                    .invoke_hold(crate::AltView::None);
+                if app.get_para_hover() != region as i32 {
+                    app.set_para_hover(region as i32);
+                    app.set_curve_image(draw_curve(&app, backdrop(&app, &state.borrow().develop)));
+                }
                 return;
             }
             let channel = current_channel(&app);
@@ -820,10 +1017,59 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                 return;
             };
             crate::panel::edit::drawing(&worker);
-            let Some(i) = state.borrow().develop.curve_drag else {
-                return;
-            };
             if parametric_mode(&app) {
+                let drag = state.borrow().develop.para_drag;
+                if let Some(mut drag) = drag {
+                    // The hold ended without the release (a frame or
+                    // a tab left, the window's focus lost): so has the
+                    // drag.
+                    if !app.global::<crate::SliderHold>().get_held() {
+                        state.borrow_mut().develop.para_drag = None;
+                        return;
+                    }
+                    let mut p = panel_parametric(&app);
+                    let fine = app.get_curve_fine();
+                    if !drag.moving {
+                        let dead = region_dead_zone(&app);
+                        if (y - drag.press_y).abs() <= dead {
+                            return;
+                        }
+                        drag.moving = true;
+                        drag.anchor_y = drag.press_y + dead.copysign(y - drag.press_y);
+                        drag.fine = fine;
+                    } else if fine != drag.fine {
+                        drag.anchor_y = drag.last_y;
+                        drag.anchor_amount = para_amount(&p, drag.region);
+                        drag.fine = fine;
+                    }
+                    drag.last_y = y;
+                    state.borrow_mut().develop.para_drag = Some(drag);
+                    let s = p.ordered_splits();
+                    let edges = [0.0, s[0], s[1], s[2], 1.0];
+                    let width = edges[drag.region + 1] - edges[drag.region];
+                    let span = (curve::REACH * width).max(MIN_DRAG_SPAN);
+                    let gain = if drag.fine {
+                        app.global::<crate::ValueDrag>().get_fine_gain()
+                    } else {
+                        1.0
+                    };
+                    set_para_amount(
+                        &mut p,
+                        drag.region,
+                        drag.anchor_amount + (y - drag.anchor_y) / span * gain,
+                    );
+                    if p == panel_parametric(&app) {
+                        return;
+                    }
+                    set_panel_parametric(&app, &p);
+                    app.set_curve_image(draw_curve(&app, backdrop(&app, &state.borrow().develop)));
+                    // An edit at every move, as a slider's drag is.
+                    app.invoke_view_changed();
+                    return;
+                }
+                let Some(i) = state.borrow().develop.curve_drag else {
+                    return;
+                };
                 let mut p = panel_parametric(&app);
                 if i < p.splits.len() {
                     p.set_split(i, x);
@@ -833,6 +1079,9 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                 }
                 return;
             }
+            let Some(i) = state.borrow().develop.curve_drag else {
+                return;
+            };
             let channel = current_channel(&app);
             let mut points = curve_points(&app, channel);
             if i >= points.len() {
@@ -851,8 +1100,65 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             let Some(app) = app_weak.upgrade() else {
                 return;
             };
-            if state.borrow_mut().develop.curve_drag.take().is_some() {
+            let (point, region) = {
+                let mut st = state.borrow_mut();
+                (st.develop.curve_drag.take(), st.develop.para_drag.take())
+            };
+            // A region's moves were edits already, and its release
+            // ends the hold.
+            if region.is_some() {
+                crate::panel::edit::hold_ends(&app);
+            }
+            if point.is_some() {
                 app.invoke_view_changed();
+            }
+        });
+    }
+    {
+        let (state, app_weak) = (state.clone(), app.as_weak());
+        app.on_curve_hover(move |on, x, y| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            if !parametric_mode(&app) {
+                if app.get_para_hover() != -1 {
+                    app.set_para_hover(-1);
+                }
+                return;
+            }
+            let st = state.borrow();
+            let p = panel_parametric(&app);
+            let next = if on && !(y <= SPLIT_HANDLE_Y && p.nearest_split(x).is_some()) {
+                para_region_at(&p, x) as i32
+            } else {
+                -1
+            };
+            if app.get_para_hover() != next {
+                app.set_para_hover(next);
+                app.set_curve_image(draw_curve(&app, backdrop(&app, &st.develop)));
+            }
+        });
+    }
+    {
+        let (state, app_weak) = (state.clone(), app.as_weak());
+        app.on_para_slider_hover(move |region, on| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            if !parametric_mode(&app) {
+                return;
+            }
+            let st = state.borrow();
+            let next = if on {
+                region
+            } else if app.get_para_hover() == region {
+                -1
+            } else {
+                return;
+            };
+            if app.get_para_hover() != next {
+                app.set_para_hover(next);
+                app.set_curve_image(draw_curve(&app, backdrop(&app, &st.develop)));
             }
         });
     }
@@ -864,11 +1170,19 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             };
             if parametric_mode(&app) {
                 let mut p = panel_parametric(&app);
-                let Some(i) = p.nearest_split(x) else {
-                    return;
-                };
-                p.set_split(i, Parametric::DEFAULT_SPLITS[i]);
-                state.borrow_mut().develop.curve_drag = None;
+                if y <= SPLIT_HANDLE_Y
+                    && let Some(i) = p.nearest_split(x)
+                {
+                    p.set_split(i, Parametric::DEFAULT_SPLITS[i]);
+                } else {
+                    let region = para_region_at(&p, x);
+                    set_para_amount(&mut p, region, 0.0);
+                }
+                {
+                    let mut st = state.borrow_mut();
+                    st.develop.curve_drag = None;
+                    st.develop.para_drag = None;
+                }
                 set_panel_parametric(&app, &p);
                 app.set_curve_image(draw_curve(&app, backdrop(&app, &state.borrow().develop)));
                 app.invoke_view_changed();
@@ -965,6 +1279,8 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                 app.invoke_pick_started("Curve".into());
             }
             select_point(&app, None);
+            // The pointer is on the switch, not on a region.
+            app.set_para_hover(-1);
             app.set_curve_image(draw_curve(&app, backdrop(&app, &state.borrow().develop)));
         });
     }
@@ -985,6 +1301,9 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                     let Ok(st) = state.try_borrow() else {
                         return false;
                     };
+                    // An editor built again (its tab come back to) was
+                    // not there to hear the pointer leave.
+                    app.set_para_hover(-1);
                     app.set_curve_image(draw_curve(&app, backdrop(&app, &st.develop)));
                     true
                 }
@@ -2010,6 +2329,875 @@ mod tests {
         assert!(
             app.get_clip_shadows_lit() && app.get_clip_highlights_lit(),
             "the editor's histogram put the lamps out"
+        );
+    }
+
+    /// A window on a frame with the parametric curve in the editor,
+    /// and what keeps it alive.
+    fn parametric_editor() -> (App, Rc<Shared>, Rc<Worker>) {
+        use crate::testing;
+        let app = testing::window(1);
+        let (state, worker) = testing::state_for(&app, testing::folder(1));
+        app.invoke_select(0);
+        app.set_curve_side(256.0);
+        app.set_curve_mode(PARAMETRIC.into());
+        app.invoke_curve_mode_changed();
+        (app, state, worker)
+    }
+
+    /// The region dead zone, 2 px, on the 256 px editor
+    /// `parametric_editor` makes, in the curve's own height.
+    const DEAD: f32 = 2.0 / 256.0;
+
+    /// What Shift leaves of a region's travel.
+    const FINE: f32 = 0.1;
+
+    /// A press that slips inside the dead zone is no edit, up or down,
+    /// and the drag past it starts from the zone's edge with no jump.
+    #[test]
+    fn a_region_drag_starts_past_its_dead_zone() {
+        let (app, _state, _worker) = parametric_editor();
+        let changes = Rc::new(Cell::new(0));
+        {
+            let changes = changes.clone();
+            app.on_view_changed(move || changes.set(changes.get() + 1));
+        }
+        for slip in [1.0 / 256.0, -1.0 / 256.0, DEAD, -DEAD] {
+            app.invoke_curve_press(0.38, 0.5);
+            app.invoke_curve_move(0.38, 0.5 + slip);
+            app.invoke_curve_release();
+            assert_eq!(amounts(&app), [0.0; 4], "a slip of {slip}");
+        }
+        assert_eq!(changes.get(), 0, "no slip was an edit");
+        let span = curve::REACH * 0.25;
+        for (to, want) in [(0.5 + 3.0 / 256.0, 1.0), (0.5 - 3.0 / 256.0, -1.0)] {
+            app.invoke_curve_press(0.38, 0.5);
+            app.invoke_curve_move(0.38, to);
+            let got = amounts(&app)[1];
+            let pixel = 1.0 / 256.0 / span * want;
+            assert!((got - pixel).abs() < 1e-4, "one pixel past: {got}");
+            // Back inside the zone, the drag is still on.
+            app.invoke_curve_move(0.38, 0.5);
+            let got = amounts(&app)[1];
+            assert!((got + DEAD / span * want).abs() < 1e-4, "{got}");
+            app.invoke_curve_release();
+            app.invoke_curve_double(0.38, 0.5);
+        }
+        // Twice the scale is the same zone: 2 px of the 256 the editor
+        // is wide, now 512 physical.
+        app.window()
+            .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+        app.set_curve_side(512.0);
+        app.invoke_curve_press(0.38, 0.5);
+        app.invoke_curve_move(0.38, 0.5 + 1.5 / 256.0);
+        assert_eq!(amounts(&app), [0.0; 4], "inside the zone at 2x");
+        app.invoke_curve_move(0.38, 0.5 + 3.0 / 256.0);
+        let got = amounts(&app)[1];
+        assert!((got - 1.0 / 256.0 / span).abs() < 1e-4, "at 2x: {got}");
+        app.invoke_curve_release();
+    }
+
+    /// Shift moves a region a tenth as far. When Shift changes
+    /// mid-drag, the amount carries on from where it is.
+    #[test]
+    fn shift_makes_a_region_drag_fine() {
+        let (app, _state, _worker) = parametric_editor();
+        let span = curve::REACH * 0.25;
+        let near = |got: f32, want: f32| assert!((got - want).abs() < 1e-4, "{got} for {want}");
+        app.set_curve_fine(true);
+        app.invoke_curve_press(0.38, 0.5);
+        app.invoke_curve_move(0.38, 0.5 + DEAD + 0.03);
+        let fine = 0.03 / span * FINE;
+        near(amounts(&app)[1], fine);
+        app.set_curve_fine(false);
+        app.invoke_curve_move(0.38, 0.5 + DEAD + 0.03);
+        near(amounts(&app)[1], fine);
+        app.invoke_curve_move(0.38, 0.5 + DEAD + 0.04);
+        near(amounts(&app)[1], fine + 0.01 / span);
+        app.set_curve_fine(true);
+        app.invoke_curve_move(0.38, 0.5 + DEAD + 0.05);
+        near(amounts(&app)[1], fine + 0.01 / span + 0.01 / span * FINE);
+        // Fine again from past the slider's end starts at the end,
+        // however far past the pointer went.
+        app.set_curve_fine(false);
+        app.invoke_curve_move(0.38, 2.0);
+        app.invoke_curve_move(0.38, 2.5);
+        assert_eq!(amounts(&app)[1], 1.0);
+        app.set_curve_fine(true);
+        app.invoke_curve_move(0.38, 2.49);
+        near(amounts(&app)[1], 1.0 - 0.01 / span * FINE);
+        app.invoke_curve_release();
+        app.invoke_curve_double(0.38, 0.5);
+
+        // Shift gone down inside the dead zone counts from the start.
+        app.set_curve_fine(false);
+        app.invoke_curve_press(0.38, 0.5);
+        app.invoke_curve_move(0.38, 0.5 + DEAD / 2.0);
+        app.set_curve_fine(true);
+        app.invoke_curve_move(0.38, 0.5 + DEAD + 0.03);
+        near(amounts(&app)[1], fine);
+        app.invoke_curve_release();
+    }
+
+    /// Shift held on the window reaches a drag on the editor itself.
+    #[test]
+    fn shift_on_the_window_makes_the_editors_drag_fine() {
+        use crate::testing;
+        use slint::platform::{Key, PointerEventButton, WindowEvent};
+        let (app, _state, _worker) = parametric_editor();
+        app.window()
+            .set_size(slint::LogicalSize::new(1500.0, 950.0));
+        testing::settle(&app);
+        let (at, size) = testing::by_id(&app, "CurvesSection::editor");
+        let from = slint::LogicalPosition::new(at.x + size.width * 0.38, at.y + size.height / 2.0);
+        // Up the screen 12 px, well short of the region's range.
+        let drag = || {
+            let button = PointerEventButton::Left;
+            let to = slint::LogicalPosition::new(from.x, from.y - 12.0);
+            for event in [
+                WindowEvent::PointerMoved { position: from },
+                WindowEvent::PointerPressed {
+                    position: from,
+                    button,
+                },
+                WindowEvent::PointerMoved { position: to },
+            ] {
+                app.window().dispatch_event(event);
+            }
+            let got = (amounts(&app)[1], app.get_curve_fine());
+            app.window().dispatch_event(WindowEvent::PointerReleased {
+                position: to,
+                button,
+            });
+            app.invoke_curve_double(0.38, 0.5);
+            got
+        };
+        let (plain, fine_off) = drag();
+        let shift: slint::SharedString = Key::Shift.into();
+        app.window().dispatch_event(WindowEvent::KeyPressed {
+            text: shift.clone(),
+        });
+        let (fine, fine_on) = drag();
+        // Let go ahead of the assertions: the window's keys must not
+        // outlive a failed test.
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: shift });
+        assert!(!fine_off && fine_on, "the editor says when Shift is down");
+        assert!(plain > 0.1 && plain < 1.0, "a plain drag: {plain}");
+        assert!((fine - plain * FINE).abs() < 1e-3, "{fine} of {plain}");
+    }
+
+    /// Alt during a region drag shows no clipping view, whichever
+    /// slider was held before it.
+    #[test]
+    fn alt_shows_no_clipping_view_during_a_region_drag() {
+        let (app, _state, _worker) = parametric_editor();
+        let hold = app.global::<crate::SliderHold>();
+        let key = |down: bool| {
+            let text = slint::platform::Key::Alt.into();
+            app.window().dispatch_event(if down {
+                slint::platform::WindowEvent::KeyPressed { text }
+            } else {
+                slint::platform::WindowEvent::KeyReleased { text }
+            });
+        };
+        hold.invoke_hold(crate::AltView::Shadows);
+        key(true);
+        assert_eq!(app.get_alt_view(), crate::AltView::Shadows, "the slider's");
+        hold.set_held(false);
+        app.invoke_curve_press(0.38, 0.5);
+        let held = hold.get_held();
+        let pressed = app.get_alt_view();
+        app.invoke_curve_move(0.38, 0.56);
+        let moved = app.get_alt_view();
+        app.invoke_curve_release();
+        // Let go ahead of the assertions: the window's keys must not
+        // outlive a failed test.
+        key(false);
+        assert!(held, "the region is held");
+        assert_eq!(pressed, crate::AltView::None, "at the press");
+        assert_eq!(moved, crate::AltView::None, "in the drag");
+    }
+
+    /// The four amounts as the panel has them, shadows first.
+    fn amounts(app: &App) -> [f32; 4] {
+        let p = panel_parametric(app);
+        [0, 1, 2, 3].map(|r| para_amount(&p, r))
+    }
+
+    /// A press on the parametric curve away from a split's foot takes
+    /// the region under it, and the curve there follows the pointer up
+    /// and down: the others stay, the amount stops at its slider's end
+    /// and comes back the way it went, and a double-click puts it back.
+    /// It is held as a slider is until it is let go.
+    #[test]
+    fn a_drag_on_a_parametric_region_moves_its_amount() {
+        let (app, _state, _worker) = parametric_editor();
+        for (region, x) in [(0, 0.12), (1, 0.38), (2, 0.62), (3, 0.88)] {
+            let before = panel_parametric(&app).at(x);
+            let hold = app.global::<crate::SliderHold>();
+            app.invoke_curve_press(x, 0.5);
+            assert!(hold.get_held(), "region {region}: held from the press");
+            app.invoke_curve_move(x, 0.53);
+            let now = amounts(&app);
+            // A quarter wide, the region's middle moves 0.075 at +100.
+            // The travel counts from the dead zone's edge.
+            let want = (0.03 - DEAD) / (curve::REACH * 0.25);
+            assert!(
+                (now[region] - want).abs() < 1e-4,
+                "region {region}: {now:?}"
+            );
+            for (other, amount) in now.into_iter().enumerate() {
+                assert!(other == region || amount == 0.0, "region {region}: {now:?}");
+            }
+            assert!(
+                panel_parametric(&app).at(x) > before,
+                "region {region}: the curve rose under the pointer"
+            );
+            app.invoke_curve_move(x, 2.0);
+            assert_eq!(amounts(&app)[region], 1.0, "kept to the slider's range");
+            app.invoke_curve_move(x, 0.53);
+            assert!(
+                (amounts(&app)[region] - want).abs() < 1e-4,
+                "region {region}: back where the pointer had it"
+            );
+            app.invoke_curve_move(x, 0.47);
+            assert!(amounts(&app)[region] < 0.0, "and down past where it began");
+            app.invoke_curve_release();
+            assert!(!hold.get_held(), "region {region}: let go");
+            app.invoke_curve_double(x, 0.5);
+            assert_eq!(amounts(&app), [0.0; 4], "region {region}: put back");
+        }
+    }
+
+    /// A region drag is an edit at every move, and a press let go
+    /// without one is none.
+    #[test]
+    fn a_region_drag_is_an_edit_at_each_move() {
+        let (app, _state, _worker) = parametric_editor();
+        let changes = Rc::new(Cell::new(0));
+        {
+            let changes = changes.clone();
+            app.on_view_changed(move || changes.set(changes.get() + 1));
+        }
+        app.invoke_curve_press(0.38, 0.5);
+        app.invoke_curve_release();
+        assert_eq!(changes.get(), 0, "a click changes nothing");
+        app.invoke_curve_press(0.38, 0.5);
+        app.invoke_curve_move(0.38, 0.52);
+        app.invoke_curve_move(0.38, 0.52);
+        app.invoke_curve_move(0.38, 0.54);
+        app.invoke_curve_release();
+        assert_eq!(changes.get(), 2, "one for each move that moved it");
+    }
+
+    /// A region drag whose hold ended without its release (its frame
+    /// or its tab left) moves nothing more.
+    #[test]
+    fn a_region_drag_ends_with_its_hold() {
+        let (app, state, _worker) = parametric_editor();
+        app.invoke_curve_press(0.38, 0.5);
+        app.invoke_curve_move(0.38, 0.52);
+        let had = amounts(&app);
+        assert!(had[1] > 0.0);
+        crate::panel::edit::hold_dropped(&app);
+        app.invoke_curve_move(0.38, 0.56);
+        assert_eq!(amounts(&app), had, "the drag went with the hold");
+        assert!(state.borrow().develop.para_drag.is_none());
+        app.invoke_curve_release();
+        assert_eq!(amounts(&app), had);
+    }
+
+    /// A narrow region's amount does not run its whole range in a few
+    /// pixels: the travel for 100 has a floor.
+    #[test]
+    fn a_narrow_region_is_no_quicker_than_the_floor() {
+        let (app, _state, _worker) = parametric_editor();
+        let foot = SPLIT_HANDLE_Y / 2.0;
+        app.invoke_curve_press(0.25, foot);
+        app.invoke_curve_move(0.0, foot);
+        app.invoke_curve_release();
+        let width = panel_parametric(&app).ordered_splits()[0];
+        assert!(curve::REACH * width < MIN_DRAG_SPAN, "narrow: {width}");
+        app.invoke_curve_press(width / 2.0, 0.5);
+        app.invoke_curve_move(width / 2.0, 0.5 + DEAD + MIN_DRAG_SPAN / 2.0);
+        app.invoke_curve_release();
+        assert!((amounts(&app)[0] - 0.5).abs() < 1e-4, "{:?}", amounts(&app));
+    }
+
+    /// The panel's own parts: the pointer on a parametric slider shows
+    /// its region's name and value on the curve, and off it none.
+    #[test]
+    fn a_parametric_slider_under_the_pointer_names_its_region() {
+        use crate::testing;
+        let (app, state, _worker) = parametric_editor();
+        app.window()
+            .set_size(slint::LogicalSize::new(1500.0, 950.0));
+        app.set_para_lights(0.4);
+        let move_to = |x: f32, y: f32| {
+            app.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                    position: slint::LogicalPosition::new(x, y),
+                });
+        };
+        let (at, size) = testing::by_id(&app, "CurvesSection::lights-slider");
+        move_to(at.x + size.width / 2.0, at.y + size.height / 2.0);
+        assert_eq!(app.get_para_hover(), 2);
+        // What the region brings in is built on the next event.
+        move_to(at.x + size.width / 2.0 + 1.0, at.y + size.height / 2.0);
+        // Read where it stands: the helpers that settle the window
+        // move the pointer off the slider.
+        let words = |id: &str| {
+            i_slint_backend_testing::ElementHandle::find_by_element_id(&app, id)
+                .next()
+                .map(|e| testing::words_of(&e))
+        };
+        assert_eq!(
+            words("CurvesSection::para-name"),
+            Some(crate::tr!("Lights").to_string())
+        );
+        assert_eq!(words("CurvesSection::para-value"), Some("+40".into()));
+        move_to(at.x + size.width / 2.0, at.y - 400.0);
+        assert_eq!(app.get_para_hover(), -1);
+        move_to(at.x + size.width / 2.0 + 1.0, at.y - 400.0);
+        assert_eq!(words("CurvesSection::para-name"), None);
+
+        // The tab left with a region shown, and come back to with the
+        // pointer elsewhere: none is shown, on the curve or under it.
+        app.invoke_curve_hover(true, 0.62, 0.5);
+        assert_eq!(app.get_para_hover(), 2);
+        for tab in ["Crop", "Develop"] {
+            app.set_panel_tab(tab.into());
+            app.invoke_tab_changed(tab.into());
+            move_to(5.0, 5.0);
+            move_to(6.0, 5.0);
+        }
+        assert_eq!(app.get_para_hover(), -1);
+        let drawn = draw_curve(&app, backdrop(&app, &state.borrow().develop));
+        let shown = app.get_curve_image();
+        assert_eq!(shown.size(), drawn.size());
+        assert!(
+            image_bytes(&shown) == image_bytes(&drawn),
+            "the curve was drawn again without the band"
+        );
+    }
+
+    /// At a split's foot a press takes the split, and a double-click
+    /// there puts it back. Higher up the same line, the press takes
+    /// the region.
+    #[test]
+    fn a_split_is_taken_at_its_foot_and_the_region_above_it() {
+        let (app, _state, _worker) = parametric_editor();
+        let foot = SPLIT_HANDLE_Y / 2.0;
+        app.invoke_curve_press(0.26, foot);
+        app.invoke_curve_move(0.32, foot);
+        app.invoke_curve_release();
+        let p = panel_parametric(&app);
+        assert!(
+            (p.ordered_splits()[0] - 0.32).abs() < 1e-4,
+            "{:?}",
+            p.splits
+        );
+        assert_eq!(amounts(&app), [0.0; 4], "no amount moved");
+        // The same line, above the foot: the darks, to its right.
+        app.invoke_curve_press(0.33, 0.5);
+        app.invoke_curve_move(0.33, 0.6);
+        app.invoke_curve_release();
+        let p = panel_parametric(&app);
+        assert!(
+            (p.ordered_splits()[0] - 0.32).abs() < 1e-4,
+            "the split stayed"
+        );
+        assert!(p.darks > 0.0 && p.shadows == 0.0, "{:?}", amounts(&app));
+        // A double-click at the foot puts the split back and leaves
+        // the amount.
+        app.invoke_curve_double(0.32, foot);
+        let p = panel_parametric(&app);
+        assert_eq!(p.ordered_splits()[0], Parametric::DEFAULT_SPLITS[0]);
+        assert!(p.darks > 0.0, "the amount is not the split's to put back");
+    }
+
+    /// The region under the pointer, on the curve or on its slider, is
+    /// the one shown, with its band: none at a split's foot, none once
+    /// the pointer has left, none with the section switched off, and
+    /// none on the point curve.
+    #[test]
+    fn the_region_under_the_pointer_is_shown() {
+        let (app, _state, _worker) = parametric_editor();
+        let plain = image_bytes(&app.get_curve_image());
+        for (region, x) in [(0, 0.12), (1, 0.38), (2, 0.62), (3, 0.88)] {
+            app.invoke_curve_hover(true, x, 0.5);
+            assert_eq!(app.get_para_hover(), region);
+            assert_ne!(
+                image_bytes(&app.get_curve_image()),
+                plain,
+                "region {region}: its band is drawn"
+            );
+        }
+        app.invoke_curve_hover(true, 0.25, SPLIT_HANDLE_Y / 2.0);
+        assert_eq!(app.get_para_hover(), -1, "a split's foot is no region");
+        assert_eq!(
+            image_bytes(&app.get_curve_image()),
+            plain,
+            "the band is gone"
+        );
+        app.invoke_curve_hover(true, 0.25, 0.5);
+        assert_eq!(app.get_para_hover(), 1, "above the foot it is one again");
+        app.invoke_curve_hover(false, 0.0, 0.0);
+        assert_eq!(app.get_para_hover(), -1);
+        // A slider shows its region, and leaving another slider leaves it shown.
+        app.invoke_para_slider_hover(3, true);
+        assert_eq!(app.get_para_hover(), 3);
+        app.invoke_para_slider_hover(2, false);
+        assert_eq!(app.get_para_hover(), 3, "another slider's leaving");
+        app.invoke_para_slider_hover(3, false);
+        assert_eq!(app.get_para_hover(), -1);
+        assert_eq!(image_bytes(&app.get_curve_image()), plain);
+        // A press shows the region it takes, and a drag let go away
+        // from the editor takes it down.
+        app.invoke_curve_press(0.62, 0.5);
+        assert_eq!(app.get_para_hover(), 2);
+        app.invoke_curve_release();
+        app.invoke_curve_hover(false, 0.0, 0.0);
+        assert_eq!(app.get_para_hover(), -1);
+        // A press at a split's foot takes down a slider's region.
+        app.invoke_para_slider_hover(1, true);
+        app.invoke_curve_press(0.25, SPLIT_HANDLE_Y / 2.0);
+        assert_eq!(app.get_para_hover(), -1);
+        app.invoke_curve_release();
+        // No band with the section switched off.
+        let off = |hover: i32| {
+            app.set_para_hover(hover);
+            image_bytes(&draw_curve(&app, None))
+        };
+        app.set_curves_enabled(false);
+        assert_eq!(off(2), off(-1));
+        app.set_curves_enabled(true);
+        // Never on the point curve, from the moment it is chosen.
+        app.invoke_curve_hover(true, 0.62, 0.5);
+        assert_eq!(app.get_para_hover(), 2);
+        app.set_curve_mode("Point".into());
+        app.invoke_curve_mode_changed();
+        assert_eq!(app.get_para_hover(), -1);
+        app.invoke_curve_hover(true, 0.62, 0.5);
+        assert_eq!(app.get_para_hover(), -1);
+    }
+
+    /// A channel's curve is drawn on its own color above the diagonal
+    /// and on the opposite color below. The RGB curve's ground has no
+    /// color.
+    #[test]
+    fn a_channels_curve_is_drawn_on_its_colors() {
+        use crate::testing;
+        let app = testing::window(1);
+        let (_state, _worker) = testing::state_for(&app, testing::folder(1));
+        app.set_curve_side(256.0);
+        app.set_curve_mode("Point".into());
+        // Away from the line, the grid, and the end points.
+        let grounds = |channel: &str| {
+            app.set_curve_channel(channel.into());
+            let picture = draw_curve(&app, None).to_rgb8().unwrap();
+            let (n, _) = curve_raster(&app);
+            let at = |x: f32, y_up: f32| {
+                let (x, y) = ((x * n as f32) as usize, (y_up * n as f32) as usize);
+                let p = picture.as_slice()[(n - 1 - y) * n + x];
+                [p.r as i32, p.g as i32, p.b as i32]
+            };
+            (at(0.1, 0.9), at(0.9, 0.1), at(0.3, 0.7))
+        };
+        // Halfway to the corner the tint is well under half the
+        // corner's: it gathers there and leaves the middle near grey.
+        let (above, below, halfway) = grounds("Red");
+        let tint = |p: [i32; 3]| p[0] - 0x14;
+        assert!(
+            tint(halfway) > 0 && tint(halfway) * 5 < tint(above) * 2,
+            "red at the corner {above:?} and halfway {halfway:?}"
+        );
+
+        assert!(
+            above[0] > above[1] + 20 && above[0] > above[2] + 20,
+            "red: {above:?}"
+        );
+        assert!(
+            below[1] > below[0] + 20 && below[2] > below[0] + 20,
+            "cyan: {below:?}"
+        );
+        let (above, below, _) = grounds("Green");
+        assert!(
+            above[1] > above[0] + 20 && above[1] > above[2] + 20,
+            "green: {above:?}"
+        );
+        assert!(
+            below[0] > below[1] + 20 && below[2] > below[1] + 20,
+            "magenta: {below:?}"
+        );
+        let (above, below, _) = grounds("Blue");
+        assert!(
+            above[2] > above[0] + 20 && above[2] > above[1] + 20,
+            "blue: {above:?}"
+        );
+        assert!(
+            below[0] > below[2] + 20 && below[1] > below[2] + 20,
+            "yellow: {below:?}"
+        );
+        let (above, below, _) = grounds("RGB");
+        assert_eq!(above, below);
+        assert!(
+            above[0] == above[1] && above[1] == above[2],
+            "no color: {above:?}"
+        );
+    }
+
+    /// A channel curve's histogram is that channel's and has no color
+    /// of its own, so the tint shows through it: it lifts the ground
+    /// under it equally in red, green, and blue. The RGB curve's
+    /// histograms keep their colors.
+    #[test]
+    fn a_channel_curves_histogram_is_its_ground_lighter() {
+        use crate::testing;
+        let app = testing::window(1);
+        let (_state, _worker) = testing::state_for(&app, testing::folder(1));
+        app.set_curve_side(256.0);
+        app.set_curve_mode("Point".into());
+        // Each channel tall in a quarter of its own, the red in the
+        // shadows, the green and the blue in the two middle ones, and
+        // all three low in the highlights.
+        let bins: Vec<u32> = (0..768)
+            .map(|i| match (i / 256, i % 256) {
+                (_, 192..) => 100,
+                (c, level) if level / 64 == c => 1000,
+                _ => 0,
+            })
+            .collect();
+        // A place in each tall quarter, near the top, and one low in
+        // the highlights: away from the grid, the diagonal, the bars'
+        // tops, and the end points.
+        let (red, green, blue, high) = ((0.1, 0.9), (0.37, 0.9), (0.62, 0.9), (0.9, 0.1));
+        let read = |channel: &str, bins: Option<&[u32]>| {
+            app.set_curve_channel(channel.into());
+            let picture = draw_curve(&app, bins).to_rgb8().unwrap();
+            let (n, _) = curve_raster(&app);
+            move |(x, y_up): (f32, f32)| {
+                let (x, y) = ((x * n as f32) as usize, (y_up * n as f32) as usize);
+                let p = picture.as_slice()[(n - 1 - y) * n + x];
+                [p.r as i32, p.g as i32, p.b as i32]
+            }
+        };
+        let lift = HISTOGRAM_LIFT as i32;
+        for (channel, own, others) in [
+            ("Red", red, [green, blue]),
+            ("Green", green, [red, blue]),
+            ("Blue", blue, [red, green]),
+        ] {
+            let (with, without) = (read(channel, Some(&bins)), read(channel, None));
+            for place in [own, high] {
+                let (lit, ground) = (with(place), without(place));
+                assert_eq!(
+                    lit,
+                    ground.map(|v| v + lift),
+                    "{channel} at {place:?}: its ground, lighter"
+                );
+            }
+            for place in others {
+                assert_eq!(
+                    with(place),
+                    without(place),
+                    "{channel} at {place:?}: another channel's levels"
+                );
+            }
+        }
+        let rgb = read("RGB", Some(&bins));
+        let (r, g, b) = (rgb(red), rgb(green), rgb(blue));
+        assert!(
+            r[0] > r[1] && r[0] > r[2],
+            "the red histogram is red: {r:?}"
+        );
+        assert!(g[1] > g[0] && g[1] > g[2], "the green is green: {g:?}");
+        assert!(b[2] > b[0] && b[2] > b[1], "the blue is blue: {b:?}");
+    }
+
+    /// The diagonal shows over a channel curve's histogram: lighter
+    /// than the lifted ground it crosses. The RGB curve's diagonal is
+    /// the darker grey it was.
+    #[test]
+    fn the_diagonal_shows_over_a_channel_curves_histogram() {
+        use crate::testing;
+        let app = testing::window(1);
+        let (_state, _worker) = testing::state_for(&app, testing::folder(1));
+        app.set_curve_side(256.0);
+        app.set_curve_mode("Point".into());
+        let bins = vec![1000u32; 768];
+        // The red level on the diagonal, where the ground has no tint,
+        // and beside it, with the curve itself moved off the diagonal.
+        let levels = |channel: Channel, bins: Option<&[u32]>| {
+            app.set_curve_channel(channel.name().into());
+            set_curve_points(&app, channel, &[[0.0, 0.0], [0.4, 0.9], [1.0, 1.0]]);
+            let picture = draw_curve(&app, bins).to_rgb8().unwrap();
+            let (n, _) = curve_raster(&app);
+            let at = |x: usize, y_up: usize| picture.as_slice()[(n - 1 - y_up) * n + x].r as i32;
+            (at(n * 2 / 5, n * 2 / 5), at(n * 2 / 5 + 6, n * 2 / 5))
+        };
+        for channel in [Channel::Red, Channel::Green, Channel::Blue] {
+            let (on, beside) = levels(channel, Some(&bins));
+            assert!(
+                on >= beside + 8,
+                "{channel:?}: the diagonal {on} over the histogram {beside}"
+            );
+        }
+        assert_eq!(
+            levels(Channel::Rgb, None).0,
+            0x2c,
+            "the RGB curve's diagonal"
+        );
+    }
+
+    /// A curve bent off its identity, for a channel of either kind.
+    fn bent(ch: Channel) -> Vec<Point> {
+        let mut points = ch.identity();
+        points.insert(1, [0.5, 0.6]);
+        points
+    }
+
+    /// The point curve's dots: a channel's is on while its curve is
+    /// bent, whatever the others are, and off once it is put back.
+    #[test]
+    fn a_bent_channel_has_its_dot() {
+        let app = crate::testing::window(0);
+        let dots = || {
+            app.get_channel_curves_edited()
+                .iter()
+                .collect::<Vec<bool>>()
+        };
+        assert_eq!(dots(), [false; 6], "none before any curve is set");
+        for ch in Channel::ALL {
+            set_curve_points(&app, ch, &ch.identity());
+        }
+        assert_eq!(dots(), [false; 6]);
+        let mut want = [false; 6];
+        for (at, ch) in Channel::ALL.into_iter().enumerate() {
+            set_curve_points(&app, ch, &bent(ch));
+            want[at] = true;
+            assert_eq!(dots(), want, "{ch:?} bent");
+        }
+        for (at, ch) in Channel::ALL.into_iter().enumerate() {
+            set_curve_points(&app, ch, &ch.identity());
+            want[at] = false;
+            assert_eq!(dots(), want, "{ch:?} put back");
+        }
+    }
+
+    /// The channels of the row, left to right: their keys and where
+    /// each stands.
+    fn channel_row(app: &App) -> Vec<(String, f32, f32)> {
+        use crate::testing;
+        let names: Vec<&str> = Channel::ALL.iter().map(|ch| ch.name()).collect();
+        let mut row: Vec<(String, f32, f32)> = testing::all_by_id(app, "Segmented::seg")
+            .iter()
+            .filter_map(|e| {
+                let key = testing::key_of(e)?;
+                names
+                    .contains(&key.as_str())
+                    .then(|| (key, e.absolute_position().x, e.size().width))
+            })
+            .collect();
+        row.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+        row
+    }
+
+    /// The dots reach the panel: the channel row stands in the order
+    /// the dots are given in, an edited channel is described as Edited
+    /// to a screen reader and the others are not, and Point is while
+    /// any channel is.
+    #[test]
+    fn the_channel_row_says_which_curves_are_edited() {
+        use crate::testing;
+        let app = testing::window(1);
+        let (_state, _worker) = testing::state_for(&app, testing::folder(1));
+        app.window()
+            .set_size(slint::LogicalSize::new(1500.0, 950.0));
+        app.invoke_select(0);
+        app.set_curve_mode("Point".into());
+        app.invoke_curve_mode_changed();
+        testing::by_id(&app, "CurvesSection::channel-row");
+        let keys: Vec<String> = channel_row(&app).into_iter().map(|c| c.0).collect();
+        let names: Vec<&str> = Channel::ALL.iter().map(|ch| ch.name()).collect();
+        assert_eq!(keys, names, "the row's order is the dots'");
+
+        let described = |key: &str| {
+            testing::keyed(&app, "Segmented::seg", key)
+                .unwrap_or_else(|| panic!("no option {key}"))
+                .accessible_description()
+                .unwrap_or_default()
+                .to_string()
+        };
+        let edited = crate::tr!("Edited").to_string();
+        for key in ["Point", "Parametric", "Red", "Green", "B/Y"] {
+            assert_eq!(described(key), "", "{key}: nothing edited yet");
+        }
+        for ch in [Channel::Green, Channel::BlueYellow] {
+            set_curve_points(&app, ch, &bent(ch));
+        }
+        for key in ["Point", "Green", "B/Y"] {
+            assert_eq!(described(key), edited, "{key}");
+        }
+        for key in ["Parametric", "RGB", "Red", "Blue", "R/G"] {
+            assert_eq!(described(key), "", "{key}");
+        }
+        set_curve_points(&app, Channel::Green, &Channel::Green.identity());
+        assert_eq!(described("Green"), "");
+        assert_eq!(described("Point"), edited, "B/Y is edited still");
+        set_curve_points(&app, Channel::BlueYellow, &Channel::BlueYellow.identity());
+        assert_eq!(described("Point"), "");
+    }
+
+    /// The dots add nothing to the channel row's width or height, so
+    /// it fits a narrow panel as well with them as without, in a
+    /// language of long names too: no channel moves or widens when
+    /// every dot comes on, and the row ends inside the panel. The row's
+    /// dots stand one way together: beside the names, clear of the name
+    /// and of the option's end, while the tightest option has 12 px
+    /// beside its name, and under the names when it does not.
+    #[test]
+    fn the_channel_rows_dots_take_no_width() {
+        use crate::testing;
+        use i_slint_backend_testing::ElementHandle;
+        let app = testing::window(1);
+        let (_state, _worker) = testing::state_for(&app, testing::folder(1));
+        app.window()
+            .set_size(slint::LogicalSize::new(1500.0, 950.0));
+        app.invoke_select(0);
+        app.set_curve_mode("Point".into());
+        app.invoke_curve_mode_changed();
+        let (mut beside, mut under) = (0, 0);
+        for tag in ["en", "fr", "nl", "pt_BR", "ja", "pl"] {
+            let _language = testing::in_language(tag);
+            let mut was_beside = false;
+            // Each width's first option's width and whether its dots
+            // were under, and the first option's name's width.
+            let mut widths: Vec<(f32, f32, bool)> = Vec::new();
+            let mut name: Option<f32> = None;
+            for width in [280.0, 334.0, 460.0] {
+                app.set_right_size(width);
+                for ch in Channel::ALL {
+                    set_curve_points(&app, ch, &ch.identity());
+                }
+                let (_, plain_size) = testing::by_id(&app, "CurvesSection::channel-row");
+                let plain = channel_row(&app);
+                assert_eq!(plain.len(), 6, "{tag} at {width}");
+                for ch in Channel::ALL {
+                    set_curve_points(&app, ch, &bent(ch));
+                }
+                // The dots are built on the next event, and a query
+                // before that finds nothing.
+                testing::settle(&app);
+                let (row_at, row_size) = testing::by_id(&app, "CurvesSection::channel-row");
+                let dotted = channel_row(&app);
+                assert_eq!(dotted, plain, "{tag} at {width}: nothing moved");
+                assert!(
+                    (row_size.height - plain_size.height).abs() < 0.1,
+                    "{tag} at {width}: the row is {} tall with its dots and {} without",
+                    row_size.height,
+                    plain_size.height
+                );
+
+                let view = ElementHandle::find_by_element_id(&app, "App::panel-view")
+                    .next()
+                    .expect("the panel's view");
+                let right = view.absolute_position().x + view.size().width;
+                let (_, x, w) = dotted.last().unwrap();
+                assert!(
+                    x + w <= right + 0.5,
+                    "{tag} at {width}: the row ends at {}, past the panel's {right}",
+                    x + w
+                );
+                // The row's own elements, not the Parametric and Point
+                // row's above it.
+                let in_row = |id: &str| -> Vec<(f32, f32, f32, f32)> {
+                    let mut found: Vec<_> = ElementHandle::find_by_element_id(&app, id)
+                        .map(|e| (e.absolute_position(), e.size()))
+                        .filter(|(at, _)| at.y >= row_at.y && at.y <= row_at.y + row_size.height)
+                        .map(|(at, size)| (at.x, at.y, size.width, size.height))
+                        .collect();
+                    found.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                    found
+                };
+                // Each name's width at its heavier weight, which is what
+                // its option is sized by.
+                let dots = in_row("Segmented::dot");
+                assert_eq!(dots.len(), 6, "{tag} at {width}: a dot in each channel");
+                let middle = row_at.y + row_size.height / 2.0;
+                let is_under = dots[0].1 + dots[0].3 / 2.0 > middle + 2.0;
+                // The chosen channel is the first, drawn at the weight
+                // its option is sized by, and a dot beside it starts
+                // 4 px after its name. That gives the name's width, and
+                // with it the room beside the name at every width.
+                let (_, first_x, first_w) = dotted[0];
+                widths.push((width, first_w, is_under));
+                if !is_under {
+                    name = Some(2.0 * (dots[0].0 - 4.0 - (first_x + first_w / 2.0)));
+                }
+                for ((left, top, size, _), (key, x, w)) in dots.iter().zip(&dotted) {
+                    let (right, center) = (left + size, top + size / 2.0);
+                    if is_under {
+                        let off = (left + right) / 2.0 - (x + w / 2.0);
+                        assert!(
+                            off.abs() < 1.0,
+                            "{tag} at {width}: {key}'s dot is {off} off its name's middle"
+                        );
+                        assert!(
+                            (size - 4.0).abs() < 0.1
+                                && top + size < row_at.y + row_size.height - 0.5,
+                            "{tag} at {width}: {key}'s dot is {size} wide and ends at {}, in a \
+                             row that ends at {}",
+                            top + size,
+                            row_at.y + row_size.height
+                        );
+                    } else {
+                        assert!(
+                            (size - 5.0).abs() < 0.1 && (center - middle).abs() < 0.5,
+                            "{tag} at {width}: {key}'s dot is {size} wide at {center}, off the \
+                             row's middle at {middle}"
+                        );
+                        assert!(
+                            right + 2.5 <= x + w,
+                            "{tag} at {width}: {key}'s dot ends at {right}, with no clear space \
+                             before the option's end at {}",
+                            x + w
+                        );
+                    }
+                }
+                assert!(
+                    !(was_beside && is_under),
+                    "{tag} at {width}: the dots went under the names in a wider panel"
+                );
+                if is_under {
+                    under += 1;
+                } else {
+                    was_beside = true;
+                    beside += 1;
+                }
+            }
+            // The row has no margin beside its names, so the room is
+            // half of what the option has over its name. A room within
+            // a pixel of the line may round either way.
+            let Some(name) = name else {
+                assert_ne!(tag, "en", "English has room beside its names at 460");
+                continue;
+            };
+            for (width, first_w, is_under) in widths {
+                let room = (first_w - name) / 2.0;
+                if (room - 12.0).abs() > 1.0 {
+                    assert_eq!(
+                        is_under,
+                        room < 12.0,
+                        "{tag} at {width}: each option has {room} beside its name"
+                    );
+                }
+            }
+        }
+        assert!(
+            beside > 0 && under > 0,
+            "both ways were seen: {beside} beside, {under} under"
         );
     }
 }

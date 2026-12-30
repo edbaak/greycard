@@ -140,7 +140,7 @@ export component FrameMenu inherits Rectangle {
     /// The version the frame right-clicked is, by name; empty for the
     /// file's own, which Rename, Swap and Delete are not offered on.
     in property <string> version;
-    /// Whether a version can be made here: a frame, not culling.
+    /// Whether a version can be made here (`App.can-version`).
     in property <bool> can-version: true;
     /// New version (Ctrl+'), the frame's edit copied; from the
     /// original, the default edit.
@@ -175,6 +175,8 @@ export component FrameMenu inherits Rectangle {
     callback stack-compare();
     /// Stack bursts, over the folders listed rather than the frame.
     callback stack-bursts();
+    /// Stack brackets, over the selection, or the folders listed.
+    callback stack-brackets();
     /// Merge to HDR, over the selection: offered with more than one
     /// frame chosen.
     callback merge-hdr();
@@ -305,6 +307,10 @@ export component FrameMenu inherits Rectangle {
         if !root.queue: PopItem {
             text: @tr("Stack bursts");
             activated => { root.stack-bursts(); }
+        }
+        if !root.queue: PopItem {
+            text: @tr("Stack brackets");
+            activated => { root.stack-brackets(); }
         }
         if !root.queue && root.count > 1: PopItem {
             text: @tr("Merge to HDR");

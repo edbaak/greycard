@@ -329,6 +329,12 @@ impl Worker {
     /// already torn down. So the editor asks the worker to stop as
     /// its window closes and waits [`LEAVING`] for it to say it has.
     ///
+    /// A develop in hand, its learned denoise and its fills among it,
+    /// gives way at its next ask (`Superseded`, [`crate::walk::Leaving`]):
+    /// a stage, a tile, or a step of the remove. An export's frame is
+    /// asked for by hand and goes on; so does a stage or a model's run
+    /// that cannot stop part way. For those is the wait.
+    ///
     /// True when it has, its thread joined. False when it is still in
     /// a job after that: its thread is kept, so [`Worker::running`]
     /// and [`Worker::finished`] still say so, and the caller must not
@@ -579,8 +585,8 @@ impl Worker {
                                 let at = |recipe| Tag { recipe, stamp };
                                 c.get(&hash, size, at(super::thumbs::thumb_recipe(&frame.path)))
                                     .or_else(|| {
-                                        let earlier = super::thumbs::earlier_recipe(&frame.path)?;
-                                        c.get(&hash, size, at(earlier))
+                                        super::thumbs::earlier_recipes(&frame.path)
+                                            .find_map(|earlier| c.get(&hash, size, at(earlier)))
                                     })
                             })
                             .map(|t| {
@@ -1086,6 +1092,17 @@ impl Worker {
         cv.notify_one();
     }
 
+    /// Each room lent for a develop or a mask of the open frame, as of
+    /// the last job begun.
+    #[cfg(test)]
+    pub(super) fn rooms_lent_by_test(&self) -> Vec<crate::memory::Beside> {
+        let (lock, _) = &*self.queue;
+        lock.lock()
+            .expect("worker queue")
+            .rooms_lent_by_test
+            .clone()
+    }
+
     /// The room each of the open frame's removals was fitted to.
     #[cfg(test)]
     pub(super) fn rooms_by_test(&self) -> Vec<Option<u64>> {
@@ -1280,6 +1297,23 @@ impl Worker {
         }
     }
 
+    /// How many times the asks for thumbnails so far have looked through
+    /// the whole queue: what a test reads to know a list was asked for at
+    /// once ([`crate::thumbpool::Pool::push_all`]).
+    #[cfg(any(test, feature = "testing"))]
+    pub fn thumbnail_asks_looked(&self) -> u64 {
+        self.pool().map_or(0, |p| p.asks_looked())
+    }
+
+    /// Ask for these thumbnails, each as [`Job::Thumbnail`] asks for one,
+    /// with one look at the queue for them all
+    /// ([`crate::thumbpool::Pool::push_all`]).
+    pub fn ask_thumbnails(&self, list: Vec<(usize, Frame)>) {
+        if let Some(pool) = self.pool() {
+            pool.push_all(list);
+        }
+    }
+
     /// Put these thumbnails in the queue in place of the ones there:
     /// a new list, or the same list renumbered by a merge, whose
     /// queued jobs name files by numbers that now mean others. Those
@@ -1287,13 +1321,15 @@ impl Worker {
     /// path), and a frame whose job was among them would never get its
     /// picture, which is how a merge blanked the grid.
     /// `wanted`, the files on screen, are made first, as the grid's
-    /// range would have them. `cells` numbers every frame of the list
-    /// now, for what waits behind the thumbnails.
+    /// range would have them. `cells` numbers the frames now of the
+    /// files it is handed, for what waits behind the thumbnails.
     pub fn replace_thumbnails(
         &self,
         list: Vec<(usize, Frame)>,
         wanted: Option<(usize, usize)>,
-        cells: &std::collections::HashMap<Frame, usize>,
+        cells: impl FnOnce(
+            &std::collections::HashSet<&std::path::Path>,
+        ) -> std::collections::HashMap<Frame, usize>,
     ) {
         let Some(pool) = self.pool() else {
             return;
@@ -1672,9 +1708,21 @@ fn fetch_film(stop: &Arc<std::sync::atomic::AtomicBool>, deliver: &dyn Fn(Outcom
 /// of tests that each make one meets the thread cap macOS sets per
 /// process. No join here: the window's thread would wait out a develop
 /// or a model run, and [`Worker::stop`] is the way out that waits.
+///
+/// A test's worker is waited for. A test has no quit of its own to stop
+/// it, and the process ends as the test returns: the worker would let
+/// its device, and the Vulkan driver with it, go while the C library's
+/// exit handlers take the same driver down on the main thread. Lavapipe
+/// died there with SIGSEGV after the test had passed, and most likely
+/// hung there on CI, where a test that had passed never ended.
 impl Drop for Worker {
     fn drop(&mut self) {
         self.close();
+        // A failed test may hold what its worker waits on.
+        #[cfg(any(test, feature = "testing"))]
+        if !std::thread::panicking() {
+            self.stop_within(std::time::Duration::from_secs(60));
+        }
     }
 }
 

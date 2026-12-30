@@ -531,8 +531,14 @@ pub fn auto_light_kept(h: &Histogram, baseline: f32, headroom: Option<Headroom>)
 /// act on the print, so theirs are aimed by where it has the scene's
 /// tones: `print` gives, in stops over mid grey, where it lays a grey so
 /// many stops over mid grey at the exposure the film takes. A film's
-/// shoulder holds most of what Highlights and Whites would, and the
-/// paper's black is the picture's, so Blacks stays at none. The finish
+/// shoulder holds most of what Highlights and Whites would: Highlights
+/// takes a cut the exposure refused only as what the cut would have
+/// taken off the print, and Whites never goes down, which would grey the
+/// paper. The paper's black is the picture's, so Blacks stays at none.
+///
+/// The Exposure can still differ from the one with no film. What the top
+/// asks past Highlights' limit, or past Whites', comes off the exposure
+/// there, and not here, where the film's shoulder holds it. The finish
 /// pulls no kept range over a print, so a merge's `headroom` is stops of
 /// its exposure alone.
 pub fn auto_light_printed(
@@ -620,6 +626,12 @@ fn auto_light_on(
     let mut exposure = hundredth(exposure);
 
     let p97 = lands(q(HIGHLIGHTS_AT.0) + exposure);
+    // Over a print the cut refused is what it would have taken off the
+    // print, whose shoulder has the lights down already.
+    let refused = match print {
+        Some(_) if refused > 0.0 => (p97 - lands(q(HIGHLIGHTS_AT.0) + asked)).max(0.0),
+        _ => refused,
+    };
     let highlights = (-(p97 - (SCENE_WHITE - HIGHLIGHTS_AT.1)).max(0.0) * HIGHLIGHTS_PULL)
         .min(-refused / HIGHLIGHTS_PEAK)
         .max(-TONE_LIMIT);
@@ -657,6 +669,13 @@ fn auto_light_on(
         None => foot(0.0),
         Some(p) => p(foot(body)).min(PRINT_PIVOT_TOP),
     };
+    // Over a print the finish counts Whites from a display white 0.8 of a
+    // stop over this one, so the top lands under its aim, a tenth of a
+    // stop to a half under white. Left so: `print` is of greys, and a
+    // film prints a saturated light's brightest channel over the grey of
+    // it. Counted from the finish's white, a night street had 2.7% of its
+    // pixels at white in sRGB, and none so; without the little Highlights
+    // takes of a bright print, 1.1%.
     let reach = SCENE_WHITE - f;
     let mut whites = if top - f > 0.5 {
         reach - (top - f) * reach / (reach - WHITE_MARGIN)
@@ -692,6 +711,10 @@ fn auto_light_on(
     // Rounded down to the hundredth the slider shows, which only
     // clips less.
     whites = (whites.min(SCENE_WHITE - start) * 100.0).floor() / 100.0;
+    // Down, Whites would only grey a print's paper.
+    if print.is_some() {
+        whites = whites.max(0.0);
+    }
     // And a frame the default clips is never stretched toward it.
     if clipped > 0.0 {
         whites = whites.min(0.0);
@@ -842,6 +865,33 @@ mod tests {
                 ..scene
             }
         );
+    }
+
+    /// Whites never goes down over a print, however near white the print
+    /// has its lights: that would grey the paper.
+    #[test]
+    fn whites_never_goes_down_over_a_print() {
+        let h = spread(-4.0, 2.4, 20_000);
+        let bright = |g: f32| (g + 0.5).min(2.46);
+        let film = auto_light_printed(&h, 0.8, 0.0, &bright);
+        let top = bright(h.quantile(WHITES_AT) + 0.8 + film.exposure);
+        assert!(top > SCENE_WHITE - WHITE_MARGIN, "{top}");
+        assert_eq!(film.whites, 0.0, "{film:?}");
+    }
+
+    /// A cut the shadows refuse is Highlights' over a print too, by what
+    /// it would have taken off the print: less than off the scene, whose
+    /// lights the film's shoulder has brought down already.
+    #[test]
+    fn a_cut_refused_is_highlights_over_a_print() {
+        // A dark subject under a wide brighter sky.
+        let mut h = spread(-1.2, -0.2, 14_000);
+        h.add_n(MID_GREY * 2f32.powf(-2.6), 6_000);
+        let scene = auto_light(&h, 0.8);
+        let film = auto_light_printed(&h, 0.8, 0.0, &paper);
+        assert_eq!(film.exposure, scene.exposure);
+        assert!(film.highlights < -0.02, "{film:?}");
+        assert!(film.highlights > scene.highlights, "{film:?} {scene:?}");
     }
 
     #[test]

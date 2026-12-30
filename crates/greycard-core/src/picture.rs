@@ -15,7 +15,8 @@
 //!
 //! A profile with lookup tables rather than a matrix (a printer's, a
 //! camera's) is not read; the samples are taken as sRGB and the
-//! picture says so in its [`Picture::space`].
+//! picture says so in its [`Picture::space`]. A grey profile is a curve
+//! alone, and it is read.
 //!
 //! A HEIF (an iPhone's HEIC) is a picture too where the system can
 //! decode it, since HEVC is patent-encumbered and nothing of ours may
@@ -152,6 +153,20 @@ pub fn heif_readable() -> bool {
         libheif::status().is_ok()
     }
 }
+
+/// How a picture file's samples are read that no raw's are, for the
+/// keys of whatever is kept of a frame [`is_picture_path`]: raise it
+/// when that changes, and the pictures, fills, and mask bases kept of
+/// every picture file are made again, those of every raw found again as
+/// they were, as with [`crate::decode::DNG_DECODE`]. Every picture file,
+/// though only one with a grey profile reads otherwise: the profile is
+/// in the file, not its name.
+/// 1: a grey profile's curve read, 2026-12-28.
+pub const PICTURE_DECODE: &str = "picture-decode-1";
+
+/// What [`PICTURE_DECODE`] was called at each earlier version, 1 first:
+/// the names of the fills kept under them, for their removal.
+pub const EARLIER_PICTURE_DECODES: &[&str] = &[];
 
 /// Whether a path's extension is one of a picture's, a HEIF's only
 /// where one is read ([`heif_readable`]).
@@ -1639,25 +1654,35 @@ fn tiff_icc(bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// The transform the samples of a file with this embedded profile go
 /// through, and what that says of their space: the profile's own for
-/// a matrix/TRC one, sRGB for none or one that is not.
+/// a matrix/TRC one, a grey one's curve over sRGB's primaries and white,
+/// under which equal channels are neutral, and sRGB for none or any other.
 fn transform_of(icc: Option<&[u8]>) -> Result<(Transform, String)> {
-    Ok(match icc.map(MatrixTrc::parse) {
-        Some(Some(profile)) => {
-            let name = profile
-                .description
-                .as_deref()
-                .map_or("embedded profile", |said| {
-                    jxl::space_said(said).unwrap_or(said)
-                })
-                .into();
-            (Transform::from_profile(&profile)?, name)
-        }
-        Some(None) => (
-            Transform::srgb()?,
-            "sRGB (the embedded profile is not a matrix one)".into(),
-        ),
-        None => (Transform::srgb()?, "sRGB (no profile)".into()),
-    })
+    let Some(icc) = icc else {
+        return Ok((Transform::srgb()?, "sRGB (no profile)".into()));
+    };
+    let name = |description: Option<&str>| {
+        description
+            .map_or("embedded profile", |said| {
+                jxl::space_said(said).unwrap_or(said)
+            })
+            .to_string()
+    };
+    if let Some(profile) = MatrixTrc::parse(icc) {
+        let name = name(profile.description.as_deref());
+        return Ok((Transform::from_profile(&profile)?, name));
+    }
+    if let Some(profile) = GreyTrc::parse(icc) {
+        let name = name(profile.description.as_deref());
+        let transform = Transform {
+            trc: profile.curves(),
+            ..Transform::srgb()?
+        };
+        return Ok((transform, name));
+    }
+    Ok((
+        Transform::srgb()?,
+        "sRGB (the embedded profile is not a matrix one)".into(),
+    ))
 }
 
 /// A picture file's samples taken to sRGB's, encoded: what
@@ -2108,21 +2133,7 @@ impl MatrixTrc {
         if bytes.len() < 132 || &bytes[16..20] != b"RGB " || &bytes[20..24] != b"XYZ " {
             return None;
         }
-        let u32_at = |at: usize| -> Option<u32> {
-            bytes
-                .get(at..at + 4)
-                .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
-        };
-        let count = u32_at(128)? as usize;
-        let mut tags = std::collections::HashMap::new();
-        for i in 0..count {
-            let at = 132 + i * 12;
-            let sig = bytes.get(at..at + 4)?;
-            let offset = u32_at(at + 4)? as usize;
-            let size = u32_at(at + 8)? as usize;
-            let data = bytes.get(offset..offset.checked_add(size)?)?;
-            tags.insert([sig[0], sig[1], sig[2], sig[3]], data);
-        }
+        let tags = profile_tags(bytes)?;
         let xyz = |sig: &[u8; 4]| -> Option<[f64; 3]> {
             let d = tags.get(sig)?;
             if d.len() < 20 || &d[0..4] != b"XYZ " {
@@ -2163,6 +2174,60 @@ impl MatrixTrc {
             }
         }
     }
+}
+
+/// What a grey ICC profile says: one curve, to the light of a neutral,
+/// with its description when it has one.
+struct GreyTrc {
+    trc: Trc,
+    description: Option<String>,
+}
+
+impl GreyTrc {
+    /// The profile's curve; none for a profile that is not grey to XYZ,
+    /// or that cannot be read, or whose curve gives no light for some
+    /// 16-bit value (a negative gamma's black). One to Lab has a curve
+    /// to lightness, not to light, and is not read.
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() < 132 || &bytes[16..20] != b"GRAY" || &bytes[20..24] != b"XYZ " {
+            return None;
+        }
+        let tags = profile_tags(bytes)?;
+        let trc = parse_curve(tags.get(b"kTRC")?)?;
+        if !trc.lut(16).iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        Some(Self {
+            trc,
+            description: tags.get(b"desc").and_then(|d| parse_description(d)),
+        })
+    }
+
+    /// The curve for each of three equal channels.
+    fn curves(self) -> [Trc; 3] {
+        [self.trc.clone(), self.trc.clone(), self.trc]
+    }
+}
+
+/// A profile's tags by their signatures; none when its table runs past
+/// its end.
+fn profile_tags(bytes: &[u8]) -> Option<std::collections::HashMap<[u8; 4], &[u8]>> {
+    let u32_at = |at: usize| -> Option<u32> {
+        bytes
+            .get(at..at + 4)
+            .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let count = u32_at(128)? as usize;
+    let mut tags = std::collections::HashMap::new();
+    for i in 0..count {
+        let at = 132 + i * 12;
+        let sig = bytes.get(at..at + 4)?;
+        let offset = u32_at(at + 4)? as usize;
+        let size = u32_at(at + 8)? as usize;
+        let data = bytes.get(offset..offset.checked_add(size)?)?;
+        tags.insert([sig[0], sig[1], sig[2], sig[3]], data);
+    }
+    Some(tags)
 }
 
 /// A profile's media white. A version 4 profile's `wtpt` is D50 by
@@ -2665,6 +2730,84 @@ mod tests {
         let want = to.linear(lin);
         for i in 0..3 {
             assert!((got[i] as f32 - want[i] * 255.0).abs() <= 0.6);
+        }
+    }
+
+    /// A grey profile of this curve, to `pcs`.
+    pub(super) fn grey_profile(curve: &[u8], pcs: &[u8; 4], name: &str) -> Vec<u8> {
+        let mut icc = profile_with(
+            SRGB_RED,
+            SRGB_GREEN,
+            SRGB_BLUE,
+            name,
+            vec![(*b"kTRC", curve.to_vec())],
+        );
+        icc[16..20].copy_from_slice(b"GRAY");
+        icc[20..24].copy_from_slice(pcs);
+        icc
+    }
+
+    /// Gamma 2.2 as a profile's one entry holds it, in 256ths.
+    const GAMMA_22: &[u8] = b"curv\0\0\0\0\0\0\0\x01\x02\x33";
+
+    /// A grey file is read by its profile's curve, at 8 and 16 bits, as
+    /// a neutral of that light, and its thumbnail agrees.
+    #[test]
+    fn a_grey_profiles_curve_is_read() {
+        let icc = grey_profile(GAMMA_22, b"XYZ ", "Grey here");
+        let to = ToSrgb::of_profile(Some(&icc)).unwrap();
+        assert!(!to.is_srgb());
+        let sixteen: Vec<u16> = (0..64 * 64).map(|i| (i % 64) as u16 * 1040).collect();
+        let eight: Vec<u8> = sixteen.iter().map(|v| (v >> 8) as u8).collect();
+        let tags = crate::exif::Tags::Nothing;
+        let mut files = [Cursor::new(Vec::new()), Cursor::new(Vec::new())];
+        crate::exif::write_grey16_tiff_tagged(&mut files[0], 64, 64, &sixteen, Some(&icc), tags)
+            .unwrap();
+        crate::exif::write_grey8_tiff_tagged(&mut files[1], 64, 64, &eight, Some(&icc), tags)
+            .unwrap();
+        for (file, bits) in files.into_iter().zip([16u8, 8]) {
+            let bytes = file.into_inner();
+            let pic = decode_picture(&bytes).unwrap();
+            assert_eq!((pic.space.as_str(), pic.bits), ("Grey here", bits));
+            // No light of its own to balance from: sRGB's white, as before.
+            assert_eq!(pic.white, RgbSpace::SRGB.white);
+            let thumb = to.rgb8(&image::load_from_memory(&bytes).unwrap());
+            for x in 0..64 {
+                let v = match bits {
+                    16 => f32::from(sixteen[x]) / 65535.0,
+                    _ => f32::from(eight[x]) / 255.0,
+                };
+                let want = v.powf(563.0 / 256.0);
+                let got = pic.image.pixel(x, 5);
+                assert!(
+                    got.iter().all(|g| (g - want).abs() < 1e-5),
+                    "{bits} bits, {v}: {got:?} for {want}"
+                );
+                let level = f32::from(thumb.get_pixel(x as u32, 5)[1]);
+                let want = 255.0 * crate::color::srgb_encode(want);
+                assert!((level - want).abs() <= 0.6, "{level} for {want}");
+            }
+        }
+        // Under sRGB's own curve the samples stay as they are.
+        let srgb = grey_profile(&srgb_table(1024), b"XYZ ", "sGray here");
+        assert!(ToSrgb::of_profile(Some(&srgb)).unwrap().is_srgb());
+        // A curve to lightness is not one to light, a table cut short is
+        // none, and gamma -1 has no light for black: taken as sRGB, as
+        // any profile not read is.
+        let lab = grey_profile(GAMMA_22, b"Lab ", "Lab here");
+        let negative = b"para\0\0\0\0\0\0\0\0\xff\xff\0\0";
+        let negative = grey_profile(negative, b"XYZ ", "Negative here");
+        // And one whose light runs out between two 8-bit values alone:
+        // (x - 1/512)^-1 above 1/1024.
+        let between = [
+            &b"para\0\0\0\0\0\x03\0\0\xff\xff\0\0\0\x01\0\0"[..],
+            b"\xff\xff\xff\x80\0\0\0\0\0\0\0\x40",
+        ]
+        .concat();
+        let between = grey_profile(&between, b"XYZ ", "Between here");
+        for icc in [&lab[..], &icc[..200], &negative, &between] {
+            assert!(GreyTrc::parse(icc).is_none());
+            assert!(transform_of(Some(icc)).unwrap().1.starts_with("sRGB ("));
         }
     }
 

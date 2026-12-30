@@ -376,9 +376,11 @@ pub fn take_prepared() -> bool {
     OPENED_AHEAD.swap(false, std::sync::atomic::Ordering::SeqCst)
 }
 
-/// The UNet held open between removals let go, whatever the [`Memory`]
-/// mode: for giving the card back once a queue of fills is done. True
-/// when one went.
+/// The last removal fitted had no room to keep a UNet at [`PREPARED`]
+/// open ([`no_room_ahead`]): the next is not opened ahead ([`prepare`]),
+/// as it would be let go again before the encoder.
+static NO_ROOM_AHEAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Whether a UNet for removals by `steps` at a size other than `size`
 /// is held or being opened: a queue's, which a removal at `size` does
 /// not run.
@@ -389,6 +391,9 @@ pub fn unet_held_elsewhere(store: &Store, steps: Steps, size: usize) -> bool {
         .any(|s| unet_slot().holds(&unet_path(store, steps, s)))
 }
 
+/// The UNet held open between removals let go, whatever the [`Memory`]
+/// mode: for giving the card back once a queue of fills is done. True
+/// when one went.
 pub fn let_go_unet() -> bool {
     unet_slot().let_go_unless(|_| false)
 }
@@ -727,11 +732,14 @@ pub fn opens_ahead(unified: Option<bool>, available: Option<u64>) -> bool {
 /// way, `machine`, where its [`Way::peak`] at `size` fits, else the first way down
 /// [`Way::LADDER`] from it that fits, else the lowest it may take, which
 /// runs whatever is short: nothing is refused for it. Never more than
-/// the machine's way, and never a way that lets go of what it keeps
-/// open: where it keeps the UNet, the lowest is the UNet kept with the
-/// decoder in tiles, so its load is paid no more often than the
-/// machine's way pays it; where it keeps nothing, its own way. Off
-/// unified memory, with the room not known, or with the environment
+/// the machine's way. A machine sized to run the decoder whole (24 GB
+/// and up) may go down to one session at a time: there it is a large
+/// frame that leaves it short, and the UNet kept through the encoder and
+/// the decoder is 2.1 GiB the system would swap for (a 102 MP frame on a
+/// 24 GB Mac). The UNet's load is then paid by each such removal. One
+/// that keeps the UNet with the decoder in tiles (16 GB) stays there: it
+/// is short at 24 MP already, and every removal would pay the load.
+/// Off unified memory, with the room not known, or with the environment
 /// choosing (`forced`), the machine's way, untouched.
 pub fn fitted(machine: Way, unified: bool, forced: bool, room: Option<u64>, size: usize) -> Way {
     let Some(room) = room.filter(|_| unified && !forced) else {
@@ -740,8 +748,8 @@ pub fn fitted(machine: Way, unified: bool, forced: bool, room: Option<u64>, size
     let Some(from) = Way::LADDER.iter().position(|&w| w == machine) else {
         return machine;
     };
-    let lowest = if machine.memory.keeps(Part::Unet) {
-        Way::LADDER.len() - 2
+    let lowest = if machine.vae == Vae::Whole {
+        Way::LADDER.len() - 1
     } else {
         from
     };
@@ -750,6 +758,18 @@ pub fn fitted(machine: Way, unified: bool, forced: bool, room: Option<u64>, size
         .copied()
         .find(|w| w.peak(size) <= room)
         .unwrap_or(Way::LADDER[lowest])
+}
+
+/// Whether a UNet opened ahead ([`prepare`]) would be let go before its
+/// removal's encoder: with `room` free, the machine's way, `machine`,
+/// keeps it and the one fitted ([`fitted`]) at [`PREPARED`], the side it
+/// is opened at, does not. Whatever side the removal that read the room
+/// ran at: one at 512 may keep its own where a 1024 has not the room.
+fn no_room_ahead(machine: Way, room: Option<u64>) -> bool {
+    machine.memory.keeps(Part::Unet)
+        && !fitted(machine, true, false, room, PREPARED)
+            .memory
+            .keeps(Part::Unet)
 }
 
 /// How the VAE's decoder runs on a square larger than [`TILE`]. The
@@ -1912,6 +1932,12 @@ pub fn prepare(store: &Store, steps: Steps) {
                 );
                 return;
             }
+            if NO_ROOM_AHEAD.load(std::sync::atomic::Ordering::SeqCst) {
+                log::info!(
+                    "remove: the UNet not opened ahead: the last removal had no room to keep it open"
+                );
+                return;
+            }
             // The next frame's denoise, which nobody asked for, off the
             // card first.
             if !runtime::HELD.ahead_gives_way(AHEAD_WAIT) {
@@ -2098,7 +2124,7 @@ impl Remove {
     /// The way the next removal, at `size`, runs, for `room` bytes of
     /// unified memory free for it beside the editor, or none known
     /// ([`fitted`]): the machine's way where it fits, else a more frugal
-    /// one that keeps open what the machine's way keeps. The VAE's
+    /// one. The VAE's
     /// sessions go now where the new way does not keep them (they open
     /// in a tenth of a second). Nothing changes but where the room is
     /// fitted ([`fits_room`]) and the environment did not choose; there
@@ -2123,6 +2149,10 @@ impl Remove {
             }
             self.memory = way.memory;
         }
+        NO_ROOM_AHEAD.store(
+            no_room_ahead(self.chosen, room),
+            std::sync::atomic::Ordering::SeqCst,
+        );
         if let Some(room) = room {
             let gib = |b: u64| b as f64 / (1u64 << 30) as f64;
             log::info!(
@@ -2141,6 +2171,14 @@ impl Remove {
                 }
             );
         }
+    }
+
+    /// Whether the next removal's way was fitted down from one that keeps
+    /// the UNet open to one that does not ([`fitted`]): the UNet is then
+    /// open for its own steps alone, one opened ahead let go before the
+    /// encoder and none kept for a queue.
+    pub fn lets_unet_go(&self) -> bool {
+        self.chosen.memory.keeps(Part::Unet) && !self.memory.keeps(Part::Unet)
     }
 
     /// Whether its way is fitted to the room on this machine, as the
@@ -2674,9 +2712,10 @@ impl Remove {
         ask: &mut Ask,
         f: impl FnOnce(&mut dyn Graph) -> Result<T>,
     ) -> Result<(T, f64)> {
+        let queued = self.queued && !self.lets_unet_go();
         let keep = self
             .memory
-            .keeps_queued(part, self.queued, size, self.queued_up_to);
+            .keeps_queued(part, queued, size, self.queued_up_to);
         let path = self.path(part, size);
         // One held for a queue whose last removal this is runs it too,
         // and is let go after.
@@ -2788,7 +2827,20 @@ impl Remove {
         // A UNet a queue held at another size or sampler goes before
         // this removal's encoder opens, so it is never on the card
         // beside this removal's parts.
-        if !self.memory.keeps(Part::Unet) {
+        if self.lets_unet_go() {
+            // Nor one opened ahead, or kept by a removal that had the
+            // room; one being opened is let land first, at whatever side
+            // and sampler: opened ahead it is a 1024 one, and left to
+            // land later it would stay open beside this removal's own.
+            for steps in [Steps::Euler25, Steps::Lcm4] {
+                for side in SIZES {
+                    unet_slot().wait_open(&unet_path(&self.store, steps, side), OPEN_WAIT);
+                }
+            }
+            if unet_slot().let_go_unless(|_| false) {
+                log::info!("remove: the UNet held open let go before the encoder, for its memory");
+            }
+        } else if !self.memory.keeps(Part::Unet) {
             let want = self.path(Part::Unet, size);
             if unet_slot().let_go_unless(|p| p == want) {
                 log::info!("remove: the UNet held for a queue of fills let go for another size");
@@ -3908,8 +3960,9 @@ mod tests {
     }
 
     /// On unified memory the way steps down from the machine's to the
-    /// first that fits the room at the run's side, never under the UNet
-    /// kept where the machine's way keeps it, never above the machine's;
+    /// first that fits the room at the run's side, down to one session at
+    /// a time where the machine's way runs the decoder whole, never under
+    /// the UNet kept where it runs it in tiles, never above the machine's;
     /// off it, unknown, or chosen by the environment, it is the
     /// machine's whatever the room. A run at 512 takes less of every
     /// way, so it steps down less.
@@ -3932,7 +3985,7 @@ mod tests {
                 assert_eq!(fit(Some(64 * GIB)), machine);
                 assert_eq!(fit(Some(machine.peak(size))), machine);
                 assert_eq!(fit(None), machine);
-                let lowest = if machine == one { one } else { tiled };
+                let lowest = if machine == tiled { tiled } else { one };
                 assert_eq!(fit(Some(0)).peak(size), lowest.peak(size));
                 for room in [0, 7 * GIB, 9 * GIB, 64 * GIB] {
                     assert_eq!(fitted(machine, false, false, Some(room), size), machine);
@@ -3940,9 +3993,11 @@ mod tests {
                     let way = fit(Some(room));
                     let at = |w| Way::LADDER.iter().position(|&l| l == w).unwrap();
                     assert!(at(way) >= at(machine), "{machine:?} at {room}: {way:?}");
-                    // What the machine's way keeps open, the fitted one does.
+                    // The UNet goes only where keeping it does not fit.
                     assert!(
-                        !machine.memory.keeps(Part::Unet) || way.memory.keeps(Part::Unet),
+                        !machine.memory.keeps(Part::Unet)
+                            || way.memory.keeps(Part::Unet)
+                            || tiled.peak(size) > room,
                         "{machine:?} at {room}: {way:?}"
                     );
                 }
@@ -3958,11 +4013,12 @@ mod tests {
         );
         assert_eq!(
             fitted(all, true, false, Some(tiled.peak(MAX) - 1), MAX),
-            tiled
+            one
         );
         // 8 GiB free: at 1024 the UNet in tiles is past it, at 512 the
         // machine's own way fits.
-        assert_eq!(fitted(whole, true, false, Some(8 * GIB), MAX), tiled);
+        assert_eq!(fitted(whole, true, false, Some(8 * GIB), MAX), one);
+        assert_eq!(fitted(tiled, true, false, Some(8 * GIB), MAX), tiled);
         assert_eq!(fitted(whole, true, false, Some(8 * GIB), 512), whole);
         let odd = Way {
             memory: Memory::OneAtATime,
@@ -4246,9 +4302,13 @@ mod tests {
         let mut mac = Remove::for_test(machine(24.0, true), true);
         assert!(mac.fits());
         assert_eq!(mac.way(), Way::LADDER[1]);
-        mac.fit_to(Some(5 * GIB), MAX);
+        mac.fit_to(Some(9 * GIB), MAX);
         assert_eq!(mac.way(), Way::LADDER[2]);
         assert_eq!(mac.held(), Way::LADDER[2].peak(MAX));
+        assert!(!mac.lets_unet_go());
+        mac.fit_to(Some(5 * GIB), MAX);
+        assert_eq!(mac.way(), Way::FRUGAL);
+        assert!(mac.lets_unet_go());
         assert_eq!(mac.queued_up_to, 1024);
         mac.fit_to(Some(64 * GIB), MAX);
         assert_eq!(mac.way(), Way::LADDER[1]);
@@ -4330,6 +4390,66 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The UNet is not opened ahead where a removal at 1024 would let it
+    /// go, though the last ran at 512, whose own UNet the room keeps; a
+    /// machine whose way keeps none, or keeps it however short, says
+    /// nothing of it.
+    #[test]
+    fn a_small_fill_does_not_open_a_large_unet_ahead_without_room() {
+        const GIB: u64 = 1 << 30;
+        let [all, whole, tiled, one] = Way::LADDER;
+        let room = Some(7 * GIB);
+        assert!(
+            fitted(whole, true, false, room, 512)
+                .memory
+                .keeps(Part::Unet)
+        );
+        assert!(no_room_ahead(whole, room));
+        assert!(no_room_ahead(all, room));
+        assert!(!no_room_ahead(whole, Some(tiled.peak(MAX))));
+        assert!(!no_room_ahead(whole, None));
+        assert!(!no_room_ahead(tiled, Some(0)));
+        assert!(!no_room_ahead(one, Some(0)));
+    }
+
+    /// A UNet being opened ahead at 1024 as a removal at 512 begins with
+    /// no room to keep one: waited for and let go before the encoder,
+    /// never left open beside the removal's own.
+    #[test]
+    fn a_unet_opening_at_another_side_goes_before_a_short_removal() {
+        use std::sync::{Arc, Mutex, mpsc};
+        let image = Rgbf::new(400, 300, vec![0.461; 400 * 300 * 3]);
+        let mut hole = vec![0.0; 400 * 300];
+        hole[150 * 400 + 200] = 1.0;
+        let slot_held = Arc::new(Mutex::new(Vec::new()));
+        let seen = slot_held.clone();
+        let mut remove =
+            Remove::for_test(machine(24.0, true), true).loading_by_test(Arc::new(move |_| {
+                seen.lock().unwrap().push(unet_slot().holds_any());
+                Box::new(())
+            }));
+        let slot = unet_slot();
+        let ahead = unet_path(&remove.store, Steps::Euler25, PREPARED);
+        let (opening, begun) = mpsc::channel();
+        let opener = std::thread::spawn(move || {
+            slot.prepare(&ahead, || {
+                opening.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                Ok::<Loaded, ()>(Box::new(Flat {
+                    part: Part::Unet,
+                    _held: Box::new(()),
+                }))
+            })
+        });
+        begun.recv().unwrap();
+        remove.fit_to(Some(0), 512);
+        assert!(remove.lets_unet_go());
+        remove.remove_window(&image, &hole, 1).expect("made");
+        assert_eq!(opener.join().unwrap(), Ok(true));
+        assert_eq!(*slot_held.lock().unwrap(), [false; 3]);
+        assert!(!slot.holds_any());
     }
 
     /// A removal's progress counts the UNet calls its sampler makes.

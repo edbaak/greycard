@@ -62,10 +62,12 @@ use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::rows::Held;
 
+mod align;
 mod checks;
 mod counts;
 mod kept_up;
 mod landing;
+mod listed;
 mod look;
 mod pane;
 #[cfg(test)]
@@ -113,18 +115,6 @@ fn rows_listed(
     match (only, under) {
         (true, [folder]) => lib.rows_in_canonical(folder, order),
         _ => lib.rows_under_canonical(under, order),
-    }
-}
-
-/// How many frames a view of the index lists, for the status line,
-/// counted by the index's own ranges.
-fn count_listed(lib: &greycard_library::Library, under: &[PathBuf], only: bool) -> usize {
-    match (only, under) {
-        (true, [folder]) => lib.count_in_canonical(folder).unwrap_or(0),
-        (_, [one]) => lib.count_under_canonical(one).unwrap_or(0),
-        _ => lib
-            .counts_under_canonical(under)
-            .map_or(0, |counts| counts.iter().sum()),
     }
 }
 
@@ -443,10 +433,32 @@ pub(crate) struct Brought {
     /// disk or standing in from its row.
     pub(crate) read: HashMap<PathBuf, Held>,
     pub(crate) seen: OnScreen,
-    /// Each listed file's row, by path, where the index has one; none
-    /// at all when the read had no index to ask, and the merge then
-    /// asks it. A frame whose sidecar stands in takes its row's meta.
-    pub(crate) rows: Option<HashMap<PathBuf, RowMeta>>,
+    /// Each file's row, in the order of the list merged, where the index
+    /// has one; none at all when the read had no index to ask, and the
+    /// merge then asks it. A frame whose sidecar stands in takes its
+    /// row's meta.
+    pub(crate) rows: Option<Vec<Option<RowMeta>>>,
+    /// What a raw with no edit started with as `read` was held, when it
+    /// is known (`rows::follow_read`).
+    pub(crate) under: Option<greycard_edit_io::on_disk::Fresh>,
+    /// Where each file of the list merged is in the window's, when it
+    /// has been asked already.
+    was: Option<Vec<align::Was>>,
+    /// Which files of `rows` have a camera's frame there other than the
+    /// one known when they were read; none asked, every one may.
+    pub(crate) cameras: Option<Vec<usize>>,
+}
+
+/// `what` let go on a thread of its own when it is `count` files of a
+/// long list: freeing one takes the window's thread as long as a frame.
+pub(crate) fn let_go<T: Send + 'static>(what: T, count: usize) {
+    if count < 10_000 {
+        return;
+    }
+    // With no thread to be had it goes with the closure, here.
+    let _ = std::thread::Builder::new()
+        .name("greycard list let go".into())
+        .spawn(move || drop(what));
 }
 
 /// A read done: the list as the disk has it now, and the sidecars of
@@ -463,11 +475,17 @@ pub(crate) struct Found {
     /// The files new to the list, in the list's order, and their
     /// sidecars as brought.
     fresh: Vec<PathBuf>,
-    held: Vec<Held>,
+    held: Bringing,
+    /// What a raw with no edit started with as they were held.
+    under: greycard_edit_io::on_disk::Fresh,
     /// How many of those were read from disk; the rest stand in from
     /// their rows.
     from_disk: usize,
-    rows: Option<HashMap<PathBuf, RowMeta>>,
+    /// Each file's row, in the list's order.
+    rows: Option<Vec<Option<RowMeta>>>,
+    /// Which of those have a camera's frame other than the one known,
+    /// for a merge.
+    cameras: Vec<usize>,
     /// The frame to open, for an open.
     select: usize,
     /// The roots found offline; none when no root was looked at.
@@ -494,10 +512,18 @@ pub(crate) struct Found {
     queue: Option<crate::panel::queue_view::Listed>,
     /// The camera's JPEGs beside the listed raws, raw by raw: from the
     /// folder's listing, or from the index's rows for a view of it.
-    companions: Vec<(PathBuf, Vec<PathBuf>)>,
+    companions: HashMap<PathBuf, Vec<PathBuf>>,
     /// The order the list was read in: a view opened before a sort was
     /// chosen lands in the order it was asked in, and is read again.
     order: Option<greycard_library::Order>,
+}
+
+/// The files a read brings, as what lands it takes them.
+enum Bringing {
+    /// A new list's, taken apart.
+    List(crate::rows::HeldList),
+    /// A merge's, by path: those new to the list.
+    New(HashMap<PathBuf, Held>),
 }
 
 /// One root's look, out on a thread of its own: its answer when it has
@@ -956,11 +982,11 @@ fn land_sent_in(state: &Rc<Shared>, app: &App, worker: &Rc<Worker>, reversed: bo
         if reversed {
             looks.reverse();
         }
-        // The folder trees and the roots' counts a landing asked for,
+        // The folder trees, the roots' counts, and the views' asked for,
         // read and landed with it; not counted, since they are not reads
         // of the list.
         let trees = crate::tree::land_sent(state, app);
-        let counts = counts::land_counts_sent(state, app);
+        let counts = counts::land_counts_sent(state, app) + listed::land_counts_sent(state, app);
         if looks.is_empty() && trees == 0 && counts == 0 {
             return landed;
         }

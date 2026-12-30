@@ -75,6 +75,8 @@ mod plumbing;
 mod sharpen;
 mod shrink;
 mod transfer;
+#[cfg(test)]
+mod wgsl_layout;
 mod xtrans;
 mod xtrans_blend;
 

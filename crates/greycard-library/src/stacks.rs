@@ -74,6 +74,15 @@ impl Stack {
         }
     }
 
+    /// The same stack under an id of its own, for one put back after its
+    /// deletion was carried: the deletion is of the old id.
+    pub fn anew(&self) -> Stack {
+        Stack {
+            id: new_id(),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn to_file(&self) -> StackFile {
         StackFile {
             version: VERSION,

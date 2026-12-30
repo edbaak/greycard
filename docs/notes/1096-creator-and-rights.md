@@ -1,4 +1,4 @@
-# A frame's creator and rights
+# §1096. A frame's creator and rights (2026-12-28)
 
 The first step of the IPTC fields: who made a frame, its rights, and how
 to reach whoever holds them, kept a frame at a time, in the XMP, and in

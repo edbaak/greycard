@@ -1,6 +1,8 @@
 //! Changes laid over a set of frames at once: a turn, the meta, a
 //! preset, and a sync.
 
+use std::borrow::BorrowMut;
+
 use crate::{Edit, LineMut, Preset, Section, Sidecar, meta};
 
 /// Turn every frame in `frames` by `quarters` quarter turns
@@ -40,8 +42,8 @@ pub fn turn_into(
 /// sidecar holds the meta beside the edit, and this writes only the
 /// one field. A frame past the end of the list is passed over rather
 /// than a panic; a selection can outlive a folder change.
-pub fn meta_into(
-    sidecars: &mut [Sidecar],
+pub fn meta_into<S: BorrowMut<Sidecar>>(
+    sidecars: &mut [S],
     frames: &[usize],
     change: meta::Change,
 ) -> (meta::Change, Vec<usize>) {
@@ -49,7 +51,7 @@ pub fn meta_into(
         frames
             .iter()
             .filter_map(|&i| sidecars.get(i))
-            .map(|s| &s.meta),
+            .map(|s| &s.borrow().meta),
     );
     let moved = frames
         .iter()
@@ -57,7 +59,7 @@ pub fn meta_into(
         .filter(|&i| {
             sidecars
                 .get_mut(i)
-                .is_some_and(|sidecar| change.apply(&mut sidecar.meta))
+                .is_some_and(|sidecar| change.apply(&mut sidecar.borrow_mut().meta))
         })
         .collect();
     (change, moved)
@@ -67,13 +69,16 @@ pub fn meta_into(
 /// one into all, unsettled: a geotag's run, a place a frame. The frames
 /// that moved, in the order given; one past the end of the list is
 /// passed over.
-pub fn meta_each_into(sidecars: &mut [Sidecar], changes: &[(usize, meta::Change)]) -> Vec<usize> {
+pub fn meta_each_into<S: BorrowMut<Sidecar>>(
+    sidecars: &mut [S],
+    changes: &[(usize, meta::Change)],
+) -> Vec<usize> {
     changes
         .iter()
         .filter(|(i, change)| {
             sidecars
                 .get_mut(*i)
-                .is_some_and(|sidecar| change.apply(&mut sidecar.meta))
+                .is_some_and(|sidecar| change.apply(&mut sidecar.borrow_mut().meta))
         })
         .map(|(i, _)| *i)
         .collect()
@@ -166,7 +171,8 @@ pub fn sync_into(
     sections: &[Section],
     label: Option<&str>,
 ) -> Vec<usize> {
-    let carried = Preset::from_edit("", from, sections);
+    let mut carried = Preset::from_edit("", from, sections);
+    carried.of_a_frame = true;
     let learned = carried.sections.contains(&Section::Noise);
     apply_preset_into(sidecars, &carried, frames, learned.then_some(from), label)
 }

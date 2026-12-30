@@ -9,7 +9,8 @@
 //! point ([`crate::walk::would_resume`]). A base a slider's develop
 //! needs anyway is made through and kept; the stages after it, whose
 //! picture the newer develop makes again, are not. An open of another
-//! file needs nothing of this one's, and is given way to at once.
+//! file needs nothing of this one's, and is given way to at once; so is
+//! the editor stopping, which would otherwise wait out a denoise.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -58,6 +59,8 @@ pub(super) struct Superseded<'a> {
 enum Newer {
     /// Nothing the walk gives way to.
     Nothing,
+    /// The editor is stopping: nobody is left to take the picture.
+    Leaving,
     /// An open of another file: nothing of this walk serves it.
     Elsewhere,
     /// A develop of this frame of this generation, with its edit and
@@ -113,6 +116,9 @@ impl<'a> Superseded<'a> {
         }
         #[cfg(not(test))]
         let _ = stage;
+        if q.stopping {
+            return Newer::Leaving;
+        }
         match &q.develop {
             Some(Job::Open { path, .. }) if self.path != Some(path.as_path()) => Newer::Elsewhere,
             Some(Job::Develop {
@@ -177,7 +183,7 @@ impl<'a> Superseded<'a> {
         let known = self.newer.borrow().as_ref().map(|(g, _)| *g);
         let stops = match self.newer(name, known) {
             Newer::Nothing => false,
-            Newer::Elsewhere => true,
+            Newer::Leaving | Newer::Elsewhere => true,
             Newer::Develop(generation, made) => {
                 let mut newer = self.newer.borrow_mut();
                 if let Some((edit, turn)) = made {
@@ -189,7 +195,8 @@ impl<'a> Superseded<'a> {
         };
         if stops {
             tracing::debug!(
-                "a newer request has no use for this develop: it gives way at the {name}"
+                "nothing wants this develop now (a newer request, or the editor stopping): \
+                 it gives way at the {name}"
             );
             #[cfg(test)]
             self.lock

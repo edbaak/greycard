@@ -51,6 +51,18 @@ export global Tips {
     }
 }
 
+// The clock of what turns or slides for a job that cannot say how far it
+// has got: a step ten times a second while there is one, moved by the
+// window. A pass over a large root runs for hours, and `animation-tick()`
+// draws the window at every refresh of the screen for as long as
+// anything on it reads it. One clock for all of it, so that the ring and
+// a bar beside it move in one drawing.
+export global JobsClock {
+    /// Goes round at 84: whole turns of the ring's 12 steps, and whole
+    /// slides of a bar's 28.
+    in-out property <int> step;
+}
+
 // Which of the mask shapes' models are not in the store: their buttons
 // say a download comes first. Set by the window.
 export global MaskModels {
@@ -285,6 +297,17 @@ export global BrushFeather {
     pure public function stepped(feather: float, steps: float) -> float {
         max(0, min(1, round((feather + steps * 0.05) * 100) / 100))
     }
+}
+
+// How a drag on a value starts and how Shift slows it, for every
+// control that drags one.
+export global ValueDrag {
+    /// How far the pointer moves from the press, either way, before
+    /// the drag starts. A click that slips is no edit.
+    out property <length> dead-zone: 4px;
+    /// How much of the pointer's travel moves the value while Shift
+    /// is held.
+    out property <float> fine-gain: 0.1;
 }
 
 // The keys as the window's own last saw them, counted up at each that

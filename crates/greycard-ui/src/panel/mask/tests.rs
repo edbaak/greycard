@@ -9525,3 +9525,41 @@ fn a_mask_worked_on_stays_when_its_shape_finds_nothing() {
         "inverted"
     );
 }
+
+/// A mask whose shape waits on its model turns an arc on its row in a
+/// language that writes a decimal comma, as in English.
+#[test]
+fn a_waiting_masks_arc_is_drawn_in_a_language_with_a_decimal_comma() {
+    use i_slint_backend_testing::ElementHandle;
+    let app = window(1);
+    app.window()
+        .set_size(slint::LogicalSize::new(1500.0, 900.0));
+    let (_state, _worker) = crate::testing::state_for(&app, Vec::new());
+    app.set_panel_tab("Masks".into());
+    app.invoke_new_mask();
+    settle_layout(&app);
+    app.set_adjustment_pending(std::rc::Rc::new(slint::VecModel::from(vec![true])).into());
+    for tag in ["", "de"] {
+        let _language = crate::testing::in_language(tag);
+        // A tenth of a turn or so on, where its ends are no whole numbers.
+        crate::testing::settle(&app);
+        let finding = ElementHandle::find_by_element_type_name(&app, "Finding")
+            .next()
+            .expect("the row says it waits");
+        let paths = crate::testing::paths_in(&app, crate::testing::bounds_of(&finding));
+        assert_eq!(paths.len(), 2, "the track and the arc");
+        let (from, to) = match paths[1][..] {
+            [from, .., to] => (from, to),
+            _ => panic!("{tag:?}: no arc, {:?}", paths[1]),
+        };
+        // A quarter turn: as far across as the radius by the root of 2,
+        // against the track's own diameter.
+        let track = paths[0].iter().map(|p| p.1).fold(0.0, f32::max)
+            - paths[0].iter().map(|p| p.1).fold(f32::MAX, f32::min);
+        let across = (from.0 - to.0).hypot(from.1 - to.1);
+        assert!(
+            (across - track / 2.0 * 2f32.sqrt()).abs() < 0.05,
+            "{tag:?}: {from:?} to {to:?}, a track of {track}"
+        );
+    }
+}

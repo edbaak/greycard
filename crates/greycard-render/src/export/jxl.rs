@@ -36,6 +36,12 @@ pub fn distance(quality: u8) -> Option<f32> {
     }
 }
 
+/// Whether the encoder can name `space`, and so codes a lossy file in it
+/// in XYB. In any other it holds more memory for the same pixels.
+pub fn is_named(space: &Output) -> bool {
+    named(space).is_some()
+}
+
 /// The name the format has for a space, for those it can say without a
 /// profile and the encoder can name; none for the rest, which go in
 /// under their profile. Every named one here has the sRGB curve, as the

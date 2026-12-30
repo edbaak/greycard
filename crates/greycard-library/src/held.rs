@@ -171,6 +171,50 @@ impl FromRow {
         }
     }
 
+    /// Whether this is what [`Self::of`] makes of `row`, with nothing
+    /// made: a list read again asks it of every frame.
+    pub fn is_of(&self, row: &RowMeta) -> bool {
+        // Taken apart whole: a field added is compared here too.
+        let FromRow {
+            read,
+            turns,
+            key,
+            edited,
+            exported,
+            edit_marks,
+            gcd,
+            iso,
+            sidecar,
+            unread,
+            missing,
+            develop_key,
+            versions,
+            start,
+            camera_stars,
+            camera_words,
+            owed,
+        } = self;
+        !read
+            && *turns == row.shown_turns()
+            && key
+                .as_ref()
+                .is_some_and(|(hash, stamp)| *hash == row.hash && *stamp == row.mtime.max(0) as u64)
+            && *edited == row.edited
+            && *exported == row.exported
+            && *edit_marks == row.marks
+            && *gcd == row.gcd
+            && *iso == Some(row.iso)
+            && *sidecar == row.sidecar_hash
+            && unread.is_none()
+            && !missing
+            && *develop_key == row.develop_key.filter(|&k| k != 0)
+            && *versions == row.versions
+            && *start == row.start
+            && *camera_stars == row.camera_stars
+            && *camera_words == row.camera_words
+            && *owed == row.owed
+    }
+
     /// The marks of version `version` of the frame as the row has
     /// them, the file's own for none: whether it shows as edited and
     /// as exported.
@@ -274,14 +318,16 @@ pub fn from_row(path: &Path, row: &RowMeta, write_sidecars: bool, fresh: &Fresh)
     // The start as the row knows it, its capture's lift and all: a
     // listing opens no raw.
     let lift = Lift::Known(row.start.unwrap_or_default());
-    let default = || greycard_edit_io::on_disk::fresh_sidecar_lifted(path, fresh, lift).line;
+    let Sidecar { line, start, .. } =
+        greycard_edit_io::on_disk::fresh_sidecar_lifted(path, fresh, lift);
     Held {
         sidecar: Sidecar {
-            line: default(),
             meta: row.meta.clone(),
             // The versions the row lists, standing in as the file's
             // own line does, so each has its cell.
-            versions: versions_of_row(row, default),
+            versions: versions_of_row(row, || line.clone()),
+            line,
+            start,
             ..Sidecar::default()
         },
         from_row: FromRow::of(row),
@@ -394,10 +440,140 @@ pub fn from_nothing(path: &Path, fresh: &Fresh, lift: Lift) -> Held {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::fixture::{Rated, write_rated_dng};
     use greycard_edit::meta::Change;
     use greycard_edit::{Placement, Sidecar, sync};
     use greycard_edit_io::on_disk::{CameraStars, Lift, frame_shape, load_sidecar_stars};
+
+    /// Whether a frame stands in as its row has it is told with nothing
+    /// made, and is told as making it would: over rows apart in each
+    /// field, and over ones held as no row makes them.
+    #[test]
+    fn a_frame_is_of_a_row_when_the_row_makes_it() {
+        use crate::{EditMarks, VersionRow};
+        use greycard_edit::baseline::FrameStart;
+        let version = |name: &str| VersionRow {
+            id: "v1".into(),
+            name: name.into(),
+            made: 1,
+            edited: false,
+            exported: false,
+            develop_key: None,
+            marks: EditMarks::default(),
+        };
+        type Moves<'a> = Box<dyn Fn(&mut RowMeta) + 'a>;
+        let changes: Vec<Moves> = vec![
+            Box::new(|_| ()),
+            Box::new(|r| r.id = 9),
+            Box::new(|r| r.hash = "other".into()),
+            Box::new(|r| r.mtime = 5),
+            Box::new(|r| r.mtime = -5),
+            Box::new(|r| r.turns = 1),
+            Box::new(|r| r.edited = true),
+            Box::new(|r| r.exported = true),
+            Box::new(|r| r.marks = EditMarks::unpack(1)),
+            Box::new(|r| r.gcd = true),
+            Box::new(|r| r.iso = Some(400)),
+            Box::new(|r| r.sidecar_hash = Some("s".into())),
+            Box::new(|r| r.develop_key = Some(0)),
+            Box::new(|r| r.develop_key = Some(7)),
+            Box::new(|r| r.versions = vec![version("Warm")]),
+            Box::new(|r| r.versions = vec![version("Cool")]),
+            Box::new(|r| r.start = Some(FrameStart::lifted(Some(0.5)))),
+            Box::new(|r| r.camera_stars = Some(3)),
+            Box::new(|r| r.camera_words = Some(Box::default())),
+            Box::new(|r| r.owed = true),
+        ];
+        let plain = RowMeta {
+            id: 1,
+            hash: "h".into(),
+            mtime: 1,
+            meta: Default::default(),
+            edited: false,
+            turns: 0,
+            exported: false,
+            iso: None,
+            sidecar_hash: None,
+            develop_key: None,
+            versions: Vec::new(),
+            taken: None,
+            edited_at: None,
+            focus: None,
+            camera_frame: None,
+            start: None,
+            camera_stars: None,
+            camera_words: None,
+            gps: None,
+            gcd: false,
+            marks: EditMarks::default(),
+            owed: false,
+        };
+        let rows: Vec<RowMeta> = changes
+            .iter()
+            .map(|change| {
+                let mut row = plain.clone();
+                change(&mut row);
+                row
+            })
+            .collect();
+        let mut held: Vec<FromRow> = rows.iter().map(FromRow::of).collect();
+        let base = FromRow::of(&rows[0]);
+        held.push(FromRow::read());
+        held.push(FromRow {
+            missing: true,
+            ..base.clone()
+        });
+        held.push(FromRow {
+            key: None,
+            ..base.clone()
+        });
+        held.push(FromRow { iso: None, ..base });
+        for (h, from) in held.iter().enumerate() {
+            for (r, row) in rows.iter().enumerate() {
+                assert_eq!(from.is_of(row), *from == FromRow::of(row), "{h} {r}");
+            }
+        }
+    }
+
+    /// A frame standing in from its row starts, line and sidecar both, as
+    /// the settings say: following them again leaves it as it is, which is
+    /// what lets a list just read go without.
+    #[test]
+    fn a_stand_in_starts_as_the_settings_say() {
+        let row = RowMeta {
+            id: 1,
+            hash: "h".into(),
+            mtime: 1,
+            meta: Default::default(),
+            edited: false,
+            turns: 0,
+            exported: false,
+            iso: None,
+            sidecar_hash: None,
+            develop_key: None,
+            versions: Vec::new(),
+            taken: None,
+            edited_at: None,
+            focus: None,
+            camera_frame: None,
+            start: Some(greycard_edit::baseline::FrameStart::lifted(Some(0.5))),
+            camera_stars: None,
+            camera_words: None,
+            gps: None,
+            gcd: false,
+            marks: Default::default(),
+            owed: false,
+        };
+        for lens in [false, true] {
+            let fresh = Fresh::lens(lens);
+            let path = Path::new("/r/IMG_0001.CR3");
+            let held = from_row(path, &row, true, &fresh).sidecar;
+            let mut followed = held.clone();
+            greycard_edit_io::on_disk::follow_fresh(path, &mut followed, &fresh);
+            assert_eq!(format!("{held:?}"), format!("{followed:?}"), "lens {lens}");
+        }
+    }
 
     /// A raw whose camera wrote no rating, loaded as the window loads
     /// one with no row (its head read for the stars), against the same

@@ -1705,6 +1705,15 @@ fn tools_follow(st: &mut State, app: &App, key: Key, index: usize) {
     }
 }
 
+/// Where the chosen mask is once the edit is `now`: the place of that
+/// mask itself, which an Undo that brings back one above it moves, and
+/// none when it is gone, not the mask that took its place. Asked with the
+/// edit moved from still in place, as [`tools_after`] is.
+pub(crate) fn target_after(st: &State, now: &Edit) -> Option<usize> {
+    let id = st.develop.edit.adjustments.get(st.develop.target?)?.id;
+    now.adjustments.iter().position(|a| a.id == id)
+}
+
 /// The edit is about to be `now`, by an Undo, a Redo, or anything else that
 /// makes a state current ([`crate::panel::history::take_current`]): the tool
 /// in hand goes down if its next stroke or pick would land in another shape
@@ -2220,7 +2229,7 @@ fn take_back(st: &mut State, app: &App, index: usize, which: usize) {
 /// others). The crop's tools are the Crop tab's alone, and a tab
 /// change puts the rest down. Whether a develop is due: the
 /// defringe's dropper had its pass off so it could see the fringes,
-/// and putting it down puts the pass back.
+/// Neutral had Film off, and putting them down puts those back.
 #[must_use]
 pub(crate) fn put_down(st: &mut State, app: &App) -> bool {
     settle_brush_row(st, app);
@@ -3306,6 +3315,7 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             put_tool_down(&mut st, &app);
             let edit = read_edit(&app, &st.develop.edit, st.develop.target);
             st.develop.edit = edit;
+            crate::panel::edit::keep_brush_settings(&mut st);
             if i < st.develop.edit.adjustments.len() {
                 let id = st.develop.edit.adjustments.remove(i).id;
                 masks_removed(&mut st, &[id]);

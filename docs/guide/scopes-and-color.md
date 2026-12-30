@@ -55,8 +55,9 @@ are **Blacks**, **Shadows**, **Exposure**, **Highlights**, and
 **Whites**. Hovering highlights the active zone and shows its name and
 value at the bottom left. The matching slider in LIGHT updates live,
 each drag records a single history step, and holding **Alt** (**Option**
-on a Mac) shows the clipping preview for that zone. Histogram dragging
-is inactive while LIGHT is off or a mask is selected.
+on a Mac) shows the clipping preview for that zone. Hold **Shift**
+while dragging to move the zone a tenth as far, like a slider.
+Histogram dragging is inactive while LIGHT is off or a mask is selected.
 
 ### Pinned RGB readouts
 

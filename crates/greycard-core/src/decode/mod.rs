@@ -12,6 +12,7 @@ use crate::error::Result;
 use crate::raw::{Orientation, RawFrame};
 
 mod buffers;
+mod canon_whites;
 mod focus;
 mod pef;
 pub(crate) mod rating;
@@ -31,6 +32,7 @@ pub use buffers::{
 };
 #[cfg(feature = "testing")]
 pub use buffers::{hold_all_but, hold_budget, idle_pooled, pool_idle_buffer, take_in_line};
+pub use canon_whites::{canon_whites_of_cr2, canon_whites_of_ctmd};
 pub use rating::CameraRating;
 pub use sequence::{Bracket, Sequence};
 
@@ -44,9 +46,11 @@ pub use rawler_backend::{
     CameraWhite, IndexRead, MosaicRead, Probe, RawMetadata, RawlerDecoder, inside_decoder,
 };
 pub use style::{
-    Adaptive, AdaptiveKind, AdaptiveValue, CameraStyle, DngStart, IfdFacts, Maker, MapFacts,
-    dng_facts_stream, exposure_lift_path, exposure_lift_stream,
-    focal_length_35mm_path as focal_length_35mm, style_debug_path, style_debug_stream,
+    Adaptive, AdaptiveKind, AdaptiveValue, CameraStyle, DngStart, ExternalJpegStyle,
+    FujifilmRawRef, IfdFacts, Maker, MapFacts, dng_facts_stream, exposure_lift_path,
+    exposure_lift_stream, focal_length_35mm_path as focal_length_35mm, read_fujifilm_external_jpeg,
+    read_fujifilm_external_jpeg_with_ref, read_fujifilm_raw_ref, style_debug_path,
+    style_debug_stream,
 };
 #[cfg(any(test, feature = "testing"))]
 pub use style::{LIFT_HEAD_READS, lift_heads_read_under};
@@ -68,6 +72,51 @@ pub trait Decoder {
 /// `rawler_backend::preview_path`.
 pub fn preview_path(path: impl AsRef<Path>) -> Result<Option<(image::RgbImage, Orientation)>> {
     rawler_backend::preview_path(path.as_ref())
+}
+
+/// A standalone JPEG file decoded to RGB alongside its EXIF orientation,
+/// for matching against an external camera JPEG beside a raw. When
+/// `long_edge` is set and the JPEG exceeds it, downscales in `u8` before
+/// returning so full-resolution 40–100 MP exports avoid huge `f32`
+/// buffers downstream. Refused, as every picture's decode is
+/// ([`crate::picture::picture_decoder`]), where it would hold more than
+/// one may take of the machine's memory; a panic in the decoder is this
+/// file's error.
+pub fn jpeg_preview_path(
+    path: impl AsRef<Path>,
+    long_edge: Option<u32>,
+) -> Result<(image::RgbImage, Orientation)> {
+    let path = path.as_ref();
+    rawler_backend::guarded(
+        || rawler_backend::half_copy_at(path),
+        || jpeg_preview(path, long_edge),
+    )
+}
+
+fn jpeg_preview(path: &Path, long_edge: Option<u32>) -> Result<(image::RgbImage, Orientation)> {
+    use image::ImageDecoder;
+    let orientation = style::jpeg_orientation_path(path);
+    let decoder = crate::picture::picture_decoder(image::ImageReader::with_format(
+        std::io::BufReader::new(std::fs::File::open(path)?),
+        image::ImageFormat::Jpeg,
+    ))?;
+    let (w, h) = decoder.dimensions();
+    let shrunk = long_edge.filter(|&max| w.max(h) > max);
+    match shrunk {
+        // The resize's first pass keeps the full width at the new
+        // height, in four floats a pixel.
+        Some(max) => {
+            let rows = (u64::from(h) * u64::from(max)).div_ceil(u64::from(w.max(h)));
+            decoder.beside(u64::from(w) * rows * 16)?;
+        }
+        None => decoder.beside_rgb8()?,
+    }
+    let mut img = image::DynamicImage::from_decoder(decoder)
+        .map_err(|e| crate::error::Error::Decode(e.to_string()))?;
+    if let Some(max) = shrunk {
+        img = img.resize(max, max, image::imageops::FilterType::Triangle);
+    }
+    Ok((img.into_rgb8(), orientation))
 }
 
 /// [`preview_path`] for a picture made `long_edge` or smaller: a file
@@ -469,6 +518,28 @@ pub fn sequence_path(path: impl AsRef<Path>) -> Result<Option<Sequence>> {
     )
 }
 
+/// Whether the raw at `path` was shot with the camera set to bracket its
+/// exposures, by its maker note: a Canon CR3's BracketMode, which it
+/// writes whatever EXIF's `ExposureMode` says (1, manual, for a bracket
+/// shot in manual). `None` for any other file, and a note that does not
+/// say. Read from the file's head with no decode.
+pub fn exposure_bracket_path(path: impl AsRef<Path>) -> Result<Option<bool>> {
+    let path = path.as_ref();
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cr3"))
+    {
+        return Ok(None);
+    }
+    rawler_backend::guarded(
+        || rawler_backend::half_copy_at(path),
+        || {
+            let file = std::fs::File::open(path)?;
+            Ok(style::canon_brackets(std::io::BufReader::new(file)))
+        },
+    )
+}
+
 /// The extensions of the raws [`sequence_path`] can find a shot in:
 /// Olympus's and OM System's. Another maker read later adds its own.
 const SEQUENCE_EXTENSIONS: [&str; 2] = ["orf", "ori"];
@@ -570,6 +641,14 @@ pub fn may_have_camera_frame(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| FRAMED_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+}
+
+/// Whether the file at `path` is of a kind whose decode can find the
+/// camera's own white balance presets ([`crate::raw::CameraWhites`]), by
+/// its name alone: what a preset waits for the decode of.
+pub fn may_have_camera_whites(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cr3") || e.eq_ignore_ascii_case("cr2"))
 }
 
 /// Whether the file at `path` is of a kind [`sequence_path`] can find a
@@ -1095,6 +1174,42 @@ pub fn orientation_path(path: impl AsRef<Path>) -> Result<Orientation> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    /// A JPEG beside a raw is read as every picture is: one too short a
+    /// file for the size its frame claims is refused before its pixels
+    /// are set aside, and a panic in the decoder is that file's error.
+    #[test]
+    fn a_jpeg_beside_a_raw_is_judged_and_guarded() {
+        let dir = std::env::temp_dir().join(format!("greycard-ext-jpeg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.jpg");
+        image::RgbImage::from_pixel(400, 200, image::Rgb([90, 120, 150]))
+            .save(&path)
+            .unwrap();
+        let (rgb, _) = super::jpeg_preview_path(&path, Some(100)).unwrap();
+        assert_eq!(rgb.dimensions(), (100, 50));
+        let (rgb, _) = super::jpeg_preview_path(&path, None).unwrap();
+        assert_eq!(rgb.dimensions(), (400, 200));
+
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        super::rawler_backend::tests::RAWLER_PANICS.set(true);
+        let panicked = super::jpeg_preview_path(&path, Some(100));
+        super::rawler_backend::tests::RAWLER_PANICS.set(false);
+        std::panic::set_hook(hook);
+        let why = panicked.expect_err("a panic is an error").to_string();
+        assert!(why.contains("gave up"), "{why}");
+
+        let mut bytes = std::fs::read(&path).unwrap();
+        let sof = bytes.windows(2).position(|w| w == [0xff, 0xc0]).unwrap();
+        bytes[sof + 5..sof + 9].copy_from_slice(&[0x1f, 0x40, 0x1f, 0x40]);
+        std::fs::write(&path, &bytes).unwrap();
+        let why = super::jpeg_preview_path(&path, Some(100))
+            .expect_err("8000 by 8000 pixels in a file of a few KB")
+            .to_string();
+        assert!(why.contains("8000 by 8000"), "{why}");
+        crate::testing::remove_dir_retry(&dir);
+    }
 
     /// A stem's short names are a lone raw's, an ORF's over its ORI,
     /// and nobody's between two raws that are not siblings; an ORI's

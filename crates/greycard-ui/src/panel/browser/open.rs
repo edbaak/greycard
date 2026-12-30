@@ -80,7 +80,7 @@ pub(crate) fn open_loaded(
     app: &App,
     worker: &Rc<Worker>,
     files: Vec<PathBuf>,
-    held: Vec<crate::rows::Held>,
+    held: impl Into<crate::rows::HeldList>,
     ids_known: bool,
     select: usize,
 ) {
@@ -130,28 +130,28 @@ pub(crate) fn open_loaded(
     // The narrowed counts held are the old list's, never this one's.
     st.views.narrowed.get_mut().opened();
     let count = files.len();
-    let mut sidecars = Vec::with_capacity(count);
-    let mut from_row = Vec::with_capacity(count);
-    let mut ids = Vec::with_capacity(count);
-    for h in held {
-        sidecars.push(h.sidecar);
-        from_row.push(h.from_row);
-        ids.push(h.id);
-    }
+    let crate::rows::HeldList {
+        sidecars,
+        from_row,
+        ids,
+        titles,
+        under,
+    } = held.into();
     // An edit not saved is in memory only: the disk's copy just read
     // would put the older edit back. So is one made while a move holds
     // its frame, the later of the two when a frame has both.
     let mut carried = crate::sidecars::carried(&st);
     carried.extend(crate::panel::move_frames::edits_waiting(&st));
-    st.sidecars = sidecars;
-    st.from_row = from_row;
+    // The old list's own go with no hold on the window.
+    let old = (
+        std::mem::replace(&mut st.sidecars, sidecars),
+        std::mem::replace(&mut st.from_row, from_row),
+        std::mem::replace(&mut st.files, files),
+    );
+    let old_count = old.2.len();
+    crate::roots::let_go(old, old_count);
+    st.views.titles = titles;
     let ids = ids_known.then_some(ids);
-    // The cells, each file's own and its versions' (a collection's
-    // frames, found by their files' paths, so the files go in first),
-    // and their pictures' vectors, every one to be asked for. A folder
-    // of its own: the grid's zoom does not carry its appetite for large
-    // pictures over to it.
-    st.files = files.clone();
     // Each frame still listed keeps its edit not saved over the disk's;
     // one gone from the list lets it go, and says so.
     crate::sidecars::put_back(&mut st, carried);
@@ -159,7 +159,11 @@ pub(crate) fn open_loaded(
     crate::panel::merge::held(&mut st);
     // A read out when the lens setting for new edits flipped, and an
     // edit not saved put back, start as it says now.
-    crate::rows::follow_fresh(&mut st);
+    crate::rows::follow_read(&mut st, under.as_ref());
+    // The cells, each file's own and its versions' (a collection's
+    // frames, found by their files' paths), and their pictures' vectors,
+    // every one to be asked for. A folder of its own: the grid's zoom
+    // does not carry its appetite for large pictures over to it.
     crate::versions::list(&mut st);
     // The frame a Go to folder asked for, its stack opened when a closed
     // one hides it: before anything is sized to the cells.
@@ -190,7 +194,7 @@ pub(crate) fn open_loaded(
     crate::edited::note_list(&st, worker);
     // The new folder's rows as the index has them now, and a pass
     // over it on the indexer's thread to bring them up to date.
-    st.views.index_passed = vec![true; files.len()];
+    st.views.index_passed = vec![true; count];
     st.views.index_pass_ready = false;
     st.views.index_progress = None;
     st.views.index_tries = 0;
@@ -248,7 +252,7 @@ pub(crate) fn open_loaded(
     // runs on the GPU like every later one.
     // A frame the setup was to open belongs to the list just
     // replaced, and goes with it.
-    let deferred = !st.launch.setup_ran && !files.is_empty();
+    let deferred = !st.launch.setup_ran && count > 0;
     st.launch.select_at_start = deferred
         .then_some(select)
         .filter(|_| not_reopened.is_none());
@@ -264,9 +268,7 @@ pub(crate) fn open_loaded(
     {
         let st = state.borrow();
         let seed = seed_near(&st, worker, seed);
-        for c in 0..st.cells.len() {
-            worker.send(crate::rows::thumb_job(&st, c));
-        }
+        crate::rows::ask_all(&st, worker, 0..st.cells.len());
         // After the pushes, which clear the queue's order.
         if let Some(cell) = seed {
             worker.want_thumbnails(cell, cell);
@@ -275,7 +277,7 @@ pub(crate) fn open_loaded(
     tracing::debug!(
         "browser: {} frames in, rows read by {:.1} ms, the list made by {:.1} ms, \
          thumbnails asked by {:.1} ms",
-        files.len(),
+        count,
         ids.as_secs_f64() * 1e3,
         listed.as_secs_f64() * 1e3,
         started.elapsed().as_secs_f64() * 1e3
@@ -298,7 +300,7 @@ pub(crate) fn open_loaded(
         if gone_to.is_some() {
             app.invoke_reveal_selected();
         }
-    } else if !files.is_empty() && !deferred && not_reopened.is_none() {
+    } else if count > 0 && !deferred && not_reopened.is_none() {
         tracing::warn!("no frames pass the filter");
         app.set_status(filter::nothing_shown().into());
         // A batch run would wait for a picture that never comes.

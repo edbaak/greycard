@@ -228,6 +228,8 @@ pub(crate) fn set_rows(app: &App, thumbs: Vec<Thumb>) {
     // A new list until the caller says it is the old one changed in
     // place (`drop_files`, `stacks::settle`).
     app.set_rows_held(false);
+    app.set_still_row(-2);
+    app.set_rows_laid(false);
     // A model of its own each time: the window re-flows when `thumbs`
     // changes, not when the rows under it do.
     app.set_thumbs(ModelRc::new(Rows {

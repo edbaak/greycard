@@ -374,6 +374,11 @@ impl Fresh {
         }
     }
 
+    /// Whether `other` is this very say of the settings, not one like it.
+    pub fn is(&self, other: &Fresh) -> bool {
+        Arc::ptr_eq(&self.raw, &other.raw)
+    }
+
     /// What the frame at `f` starts at, before anything of the frame's
     /// own (its lift, its ISO's blend).
     pub fn start(&self, f: &Path) -> &Edit {

@@ -46,6 +46,9 @@ mod highlight_rounds;
 mod keep;
 mod let_go;
 mod masks;
+mod merge_memory;
+#[cfg(test)]
+mod merge_memory_tests;
 // One measurement, read from /proc: Linux only, its helpers with it.
 #[cfg(all(test, target_os = "linux"))]
 mod memory_tests;
@@ -89,10 +92,11 @@ use self::{
 
 pub use self::base::{cached, run_tiling};
 pub(crate) use self::base::{learned_failure, network};
+pub use self::merge_memory::MergeMemory;
 #[cfg(any(test, feature = "testing"))]
 pub use self::prefetch::{behind_prefetch, claim};
 pub use self::thumbs::{
-    THUMB_RECIPE, THUMB_WIDTH, count_thumb_cache, earlier_recipe, thumb_recipe,
+    THUMB_RECIPE, THUMB_WIDTH, count_thumb_cache, earlier_recipes, thumb_recipe,
 };
 pub use self::{
     handle::order_thumbnails,
@@ -1024,6 +1028,12 @@ struct Queue {
     /// the window's wiring.
     #[cfg(any(test, feature = "testing"))]
     remote_checks_by_test: (usize, Option<prefetch::RemoteFs>),
+    /// Merges short of the machine's memory, for the worker to let go of
+    /// what it can make again ([`MergeMemory`]).
+    merge_asks: std::collections::VecDeque<merge_memory::Ask>,
+    /// How many merges under way were let have the editor's memory: no
+    /// neighbor is prefetched into it.
+    merges_hold: usize,
     /// The newest open or develop; an older one still queued is dropped.
     develop: Option<Job>,
     /// What the worker's thread is on, by `Job::kind`, and since when:
@@ -1195,6 +1205,10 @@ struct Queue {
     /// ran at, for a test.
     #[cfg(test)]
     ran_at_by_test: Vec<(String, usize)>,
+    /// Each room lent for a develop or a mask of the open frame, for a
+    /// test.
+    #[cfg(test)]
+    rooms_lent_by_test: Vec<crate::memory::Beside>,
     /// The room each of the open frame's removals was fitted to, for a
     /// test.
     #[cfg(test)]
@@ -1498,6 +1512,11 @@ impl FrameDevelop {
     /// (`greycard_edit::baseline::FrameStart::of_frame`).
     pub fn lift(&self) -> Option<f32> {
         self.lift
+    }
+
+    /// The bytes the developed picture holds.
+    pub(crate) fn bytes(&self) -> u64 {
+        std::mem::size_of_val(self.image.data.as_slice()) as u64
     }
 
     /// Reduce the developed picture once in linear light to `long_edge`,

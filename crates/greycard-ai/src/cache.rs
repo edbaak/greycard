@@ -19,7 +19,7 @@
 //! are the ones the file was written under.
 
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use greycard_core::CameraImage;
 use greycard_core::develop::Prepared;
@@ -31,6 +31,9 @@ use crate::denoise::{Runs, Tier, Tiling};
 use crate::registry::Model;
 use crate::runtime::Provider;
 use crate::store::{self, Store};
+
+/// How old a cut-off file is before [`Cache::trim`] removes it.
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -337,8 +340,10 @@ impl Cache {
         Ok(())
     }
 
-    /// Remove the least recently used answers until the rest fit the
-    /// budget. Best effort; the cache is never worth an error.
+    /// Remove the cut-off files of a greycard that closed or crashed
+    /// while writing, then the least recently used answers until the
+    /// rest fit the budget. Best effort; the cache is never worth an
+    /// error.
     fn trim(&self) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
@@ -347,11 +352,20 @@ impl Cache {
             .filter_map(|e| {
                 let e = e.ok()?;
                 let path = e.path();
+                let meta = e.metadata().ok()?;
+                let modified = meta.modified().ok()?;
+                if e.file_name().to_string_lossy().ends_with(".dng.partial") {
+                    // A fresh one may be another greycard's, being
+                    // written now.
+                    if modified.elapsed().is_ok_and(|age| age > DAY) {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    return None;
+                }
                 if path.extension().is_none_or(|x| x != "dng") {
                     return None;
                 }
-                let meta = e.metadata().ok()?;
-                Some((meta.modified().ok()?, meta.len(), path))
+                Some((modified, meta.len(), path))
             })
             .collect();
         let mut total: u64 = files.iter().map(|f| f.1).sum();
@@ -713,6 +727,29 @@ mod tests {
         for (a, b) in back.iter().zip(&rgb) {
             assert!((a - b).abs() <= step, "{a} vs {b}");
         }
+        greycard_core::testing::remove_dir_retry(cache.dir());
+    }
+
+    #[test]
+    fn a_cut_off_file_goes_after_a_day() {
+        let cache = temp_cache();
+        std::fs::create_dir_all(cache.dir()).unwrap();
+        let file = |name: &str, age: Duration| {
+            let path = cache.dir().join(name);
+            let file = std::fs::File::create(&path).unwrap();
+            file.set_modified(SystemTime::now() - age).unwrap();
+            path
+        };
+        let hour = Duration::from_secs(60 * 60);
+        let cut_off = file("a.dng.partial", DAY + hour);
+        let being_written = file("b.dng.partial", DAY - hour);
+        let answer = file("c.dng", DAY + hour);
+
+        cache.trim();
+
+        assert!(!cut_off.exists());
+        assert!(being_written.exists());
+        assert!(answer.exists());
         greycard_core::testing::remove_dir_retry(cache.dir());
     }
 

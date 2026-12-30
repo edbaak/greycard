@@ -453,6 +453,19 @@ pub struct Patched<'a> {
 /// keys its answers; none where neither is known.
 pub type DenoisedBy = Option<(greycard_ai::denoise::Tiling, greycard_ai::denoise::Runs)>;
 
+/// Whose memory the learned denoiser works in
+/// ([`Models::denoiser_memory`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DenoiserMemory {
+    /// The process's: it runs on the processor.
+    Process,
+    /// A device's that is on the machine's memory, or is not known not
+    /// to be, and the bytes its run asks of it.
+    Shared(u64),
+    /// A graphics card's own.
+    Card,
+}
+
 /// The models a walk runs, lent by whoever holds them.
 pub trait Models {
     /// Whether the learned denoiser `model` is to be had, and why not
@@ -488,6 +501,13 @@ pub trait Models {
     /// it was made by. None where nothing says, as for a test's.
     fn denoises_by(&mut self, _model: &'static greycard_ai::Model) -> DenoisedBy {
         None
+    }
+
+    /// Whose memory the learned denoiser `model` works in: for a merge,
+    /// which asks the machine for its own first. The process's where
+    /// nothing says.
+    fn denoiser_memory(&mut self, _model: &'static greycard_ai::Model) -> DenoiserMemory {
+        DenoiserMemory::Process
     }
 
     /// The steps of the last [`Models::denoise_until`] and their
@@ -668,6 +688,12 @@ pub trait Hold {
         false
     }
 
+    /// Whether the editor is stopping, for a walk that gives way to
+    /// nothing else ([`Leaving`]).
+    fn leaving(&self) -> bool {
+        false
+    }
+
     /// Whether a device error short of a lost device leaves the
     /// session its context, this walk going on on the CPU: a walk
     /// nobody waits on (a prefetch) or a file's (an export) is not
@@ -724,6 +750,20 @@ const READ_BACK_TRIES: u32 = 3;
 pub struct NoHold;
 
 impl Hold for NoHold {}
+
+/// A walk that gives way once the editor is stopping, as the hold it is
+/// of says ([`Hold::leaving`]), and to nothing else that hold would.
+pub struct Leaving<'a>(pub &'a dyn Hold);
+
+impl Hold for Leaving<'_> {
+    fn give_way(&self, _next: &Stage) -> bool {
+        self.0.leaving()
+    }
+
+    fn give_way_inside(&self, _stage: &Stage) -> bool {
+        self.0.leaving()
+    }
+}
 
 /// An export's walk: nothing to hold, a give-way only once `stop` is
 /// set (its set canceled), between stages and inside those that can
@@ -876,8 +916,15 @@ struct Point {
 /// The learned denoiser's pair [`Kept::drop_pair`] let go: its pictures
 /// are freed when this is dropped, on whichever thread that is.
 #[must_use = "dropping it frees the pair's pictures here"]
-// Held only to be dropped where the pair is to be freed.
-pub struct DroppedPair(#[allow(dead_code)] Vec<Point>);
+pub struct DroppedPair(Vec<Point>);
+
+#[cfg(test)]
+impl DroppedPair {
+    /// A pair of no pictures.
+    pub(crate) fn empty_by_test() -> Self {
+        Self(Vec::new())
+    }
+}
 
 /// What walks keep for the walks after them. A clone shares every
 /// picture it holds, and is a walk's own to resume from and keep in
@@ -1467,6 +1514,14 @@ impl Kept {
         self.points = rest;
         self.drop_orphaned_upload();
         DroppedPair(pair)
+    }
+
+    /// The pair [`Kept::drop_pair`] handed back, kept again: between the
+    /// two, nothing was walked.
+    pub fn keep_pair(&mut self, pair: DroppedPair) {
+        for point in pair.0 {
+            self.put(point);
+        }
     }
 
     /// The bytes of the learned pair kept while the denoiser is off
@@ -3824,7 +3879,7 @@ fn cpu_op(
                 Some(_) => None,
             };
             let stage = quick.as_ref().unwrap_or(stage);
-            let before = BeforeFilm::of(&image, st.meta.source);
+            let before = BeforeFilm::of(&image, st.meta.source, stage.stock());
             match crate::film::apply(image, stage, &give_way).map_err(failed)? {
                 crate::film::Applied::Printed(print, read) => {
                     // The regions stay the scene's, placed on the print.
@@ -4155,7 +4210,7 @@ fn device_run(
             };
             let give_way = || hold.give_way_inside(asked);
             let mut let_go = |need, free| models.let_go_for_op(need, free);
-            let before = BeforeFilm::of(input, st.meta.source);
+            let before = BeforeFilm::of(input, st.meta.source, stage.stock());
             match crate::film::apply_on_device(ctx, input, stage, &give_way, &mut let_go)? {
                 crate::film::Applied::Printed(print, read) => {
                     // The regions stay the scene's, placed on the print.
@@ -4701,7 +4756,7 @@ impl PlanesJob {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::Cell;
 
     use greycard_core::develop::defringe::defringe;
@@ -4719,7 +4774,7 @@ mod tests {
 
     /// A small Bayer raw with edges and texture for every stage to
     /// bite on: a ramp, a bright disk, and a fine checker.
-    fn frame() -> Arc<RawFrame> {
+    pub(crate) fn frame() -> Arc<RawFrame> {
         frame_of(160, 120, [1.0, 1.0])
     }
 
@@ -6522,7 +6577,7 @@ mod tests {
         let printed = after.taps.guide.clone().expect("a guide plane");
         // Beside them the scene printed, which Auto reads: it aims at it,
         // not at the print of it.
-        let scene = BeforeFilm::of(&picture(&before), before.meta.source);
+        let scene = BeforeFilm::of(&picture(&before), before.meta.source, stage.stock());
         assert_eq!(
             *printed,
             guide.over(&picture(&after)).with_before_film(scene)
@@ -7618,6 +7673,78 @@ mod tests {
             .fold(0f32, f32::max);
         println!("a monochrome raw on the device against the CPU: {worst:.3e} relative at worst");
         assert!(worst <= 1e-4, "{worst:.3e}");
+    }
+
+    /// A float raw's NaN photosites are repaired before the mosaic
+    /// reaches the device: the picture made there is finite, the CPU's
+    /// within the demosaics' tolerance, and the clean frame's where the
+    /// defects were.
+    #[test]
+    fn a_float_raws_nan_photosites_leave_no_mark_on_a_device() {
+        let Some(mut gpu) = device() else {
+            return;
+        };
+        let e = Edit::default();
+        let purpose = Purpose::Export(Box::default());
+        for pattern in [CfaPattern::rggb(), CfaPattern::xtrans()] {
+            let raw = frame_on(pattern.clone(), 160, 120, [1.0, 1.0]);
+            let floats = raw.samples.to_f32();
+            let with = |defects: &[(usize, f32)]| {
+                let mut v = floats.clone();
+                for &(i, bad) in defects {
+                    v[i] = bad;
+                }
+                Input::Raw(Arc::new(RawFrame {
+                    samples: Samples::F32(v),
+                    ..(*raw).clone()
+                }))
+            };
+            // Off the checker's edges and the disk's: singles and a pair
+            // on the ramp.
+            let defects = [
+                (100 * 160 + 40, f32::NAN),
+                (100 * 160 + 41, f32::NAN),
+                (20 * 160 + 30, f32::NAN),
+                (60 * 160 + 20, f32::NAN),
+            ];
+            let mut go = |input: &Input, on_device: bool| {
+                let mut none = None;
+                let steps = stages::stages(&e, &purpose, &input.facts(0), None);
+                let plan = plan(&steps, &purpose, on_device);
+                let walked = walk(
+                    &steps,
+                    &plan,
+                    input,
+                    &mut Kept::new(),
+                    &mut NoModels,
+                    if on_device { &mut gpu } else { &mut none },
+                    &NoHold,
+                )
+                .unwrap();
+                assert_eq!(walked.places.contains(&Place::Gpu), on_device);
+                picture(&walked)
+            };
+            let broken = with(&defects);
+            let (device, cpu) = (go(&broken, true), go(&broken, false));
+            let clean = go(&with(&[]), true);
+            let worst = |a: &WorkingImage, b: &WorkingImage| {
+                a.data
+                    .iter()
+                    .zip(&b.data)
+                    .map(|(a, b)| {
+                        if a.is_finite() {
+                            (a - b).abs()
+                        } else {
+                            f32::MAX
+                        }
+                    })
+                    .fold(0f32, f32::max)
+            };
+            let (apart, mark) = (worst(&device, &cpu), worst(&device, &clean));
+            println!("{pattern}: {apart:.3e} from the CPU, {mark:.3e} from the clean frame");
+            assert!(apart < 2e-3, "{pattern}: {apart:.3e} from the CPU");
+            assert!(mark < 0.1, "{pattern}: {mark:.3e} from the clean frame");
+        }
     }
 
     /// An export lent a device whose ops fail goes on on the CPU, as

@@ -71,6 +71,7 @@ fn moved() -> Edit {
     e.film.base = Some(-0.3);
     e.film.set_halation(0.0);
     e.film.set_grain(1.5);
+    e.film.format = greycard_edit::FilmFormat::FourFive;
     e.demosaic = Demosaic::Rcd;
     e.highlight_fill = Some("hl-1".into());
     e.geometry.crop = Some(Crop {
@@ -88,6 +89,7 @@ fn moved() -> Edit {
     e.geometry.angle = 3.0;
     e.geometry.vertical = 5.0;
     e.geometry.horizontal = -2.0;
+    e.geometry.desqueeze = 1.5;
     e
 }
 
@@ -180,6 +182,40 @@ fn every_header_reset_puts_back_what_a_new_edit_has() {
     assert!(!reset_section(&mut e, &original, Some(0), "noise"));
     assert!(!reset_section(&mut e, &original, Some(5), "light"));
     assert_eq!(e, masked);
+}
+
+/// The film switched on and off again keeps the stocks it named, and
+/// its reset is hidden: off, it renders as one never touched. Switched
+/// back on it is lit, with the same stocks; off where a new edit has
+/// it on, it is lit too.
+#[test]
+fn the_films_reset_is_hidden_once_it_is_off_again() {
+    let (app, state) = open_with(Edit::default());
+    let pack = greycard_engine::film::made_pack();
+    crate::panel::film::offer(&app, pack.clone());
+    assert!(!live(&app, "film"), "never touched");
+    let switch = |on: bool| {
+        app.set_film_enabled(on);
+        app.invoke_develop_changed();
+        save(&app, &state);
+    };
+    switch(true);
+    let on = current(&state).film;
+    assert!(on.enabled && !on.negative.is_empty() && !on.paper.is_empty());
+    assert!(live(&app, "film"), "on");
+    switch(false);
+    let off = current(&state).film;
+    assert!(!off.enabled);
+    assert_eq!((&off.negative, &off.paper), (&on.negative, &on.paper));
+    assert!(!live(&app, "film"), "off again");
+    switch(true);
+    let again = current(&state).film;
+    assert_eq!((again.negative, again.paper), (on.negative, on.paper));
+    assert!(live(&app, "film"), "on once more");
+
+    let mut start = Edit::default();
+    start.film.enabled = true;
+    assert!(!section_at_reset(&Edit::default(), &start, None, "film"));
 }
 
 /// Each header in `app.slint` that draws a reset is wired to its own
@@ -532,6 +568,7 @@ fn the_crop_resets_through_its_header() {
     edit.geometry.aspect = Aspect::Ratio { w: 1.0, h: 1.0 };
     edit.geometry.angle = 2.0;
     edit.geometry.vertical = 4.0;
+    edit.geometry.desqueeze = 1.33;
     let (app, state) = open_with(edit.clone());
     app.set_panel_tab("Crop".into());
     app.invoke_tab_changed("Crop".into());
@@ -541,6 +578,7 @@ fn the_crop_resets_through_its_header() {
     resets_through_the_window(&app, &state, "CropSection", "crop", &expect);
     let mut expect = edit.clone();
     expect.geometry.vertical = 0.0;
+    expect.geometry.desqueeze = 1.0;
     resets_through_the_window(&app, &state, "PerspectiveSection", "perspective", &expect);
 }
 
@@ -1083,6 +1121,7 @@ fn review_rotate_property() {
                                     stretch,
                                     shear,
                                     strength,
+                                    desqueeze: 1.0,
                                     crop,
                                     aspect,
                                     portrait,
@@ -1511,8 +1550,13 @@ fn the_tool_strips_dots_follow_an_undo_and_a_redo() {
 
 /// Dispatch a window-level Alt key press or release.
 fn alt_key(app: &App, down: bool) {
+    window_key(app, slint::platform::Key::Alt, down);
+}
+
+/// Dispatch a window-level press or release of `key`.
+fn window_key(app: &App, key: slint::platform::Key, down: bool) {
     use slint::platform::WindowEvent;
-    let text: slint::SharedString = slint::platform::Key::Alt.into();
+    let text: slint::SharedString = key.into();
     app.window().dispatch_event(if down {
         WindowEvent::KeyPressed { text }
     } else {
@@ -1639,6 +1683,71 @@ fn a_click_on_the_histogram_moves_no_tone() {
     pointer(&app, (x + 2.0, y), None);
     assert!(app.get_exposure() < 0.0, "back past where it started");
     pointer(&app, (x + 2.0, y), Some(false));
+}
+
+/// Shift moves a tone a tenth as far on the RGB histogram. When Shift
+/// changes mid-drag, the tone carries on from where it is.
+#[test]
+fn shift_makes_a_histogram_drag_fine() {
+    let (app, _state) = open_with(Edit::default());
+    app.set_scope("RGB".into());
+    slint::platform::update_timers_and_animations();
+    let (at, size) = crate::testing::by_id(&app, "PanelHead::scope-box");
+    let (x, y) = (at.x + size.width * 0.5, at.y + size.height / 2.0);
+    // One twentieth of the width is 0.2 EV plain, or 0.02 EV with Shift.
+    let step = size.width * 0.05;
+    let shift = |down| window_key(&app, slint::platform::Key::Shift, down);
+    let mut seen = Vec::new();
+    shift(true);
+    pointer(&app, (x, y), Some(true));
+    pointer(&app, (x + 4.0 + 2.0 * step, y), None);
+    seen.push(app.get_exposure());
+    shift(false);
+    pointer(&app, (x + 4.0 + 2.0 * step, y), None);
+    seen.push(app.get_exposure());
+    pointer(&app, (x + 4.0 + 3.0 * step, y), None);
+    seen.push(app.get_exposure());
+    shift(true);
+    pointer(&app, (x + 4.0 + 4.0 * step, y), None);
+    seen.push(app.get_exposure());
+    // Let go ahead of the assertions: the window's keys must not
+    // outlive a failed test.
+    shift(false);
+    pointer(&app, (x + 4.0 + 4.0 * step, y), Some(false));
+
+    // Past Shadows' +2 EV limit, Shift fine-tunes back from the limit
+    // and not from how far past it the pointer went.
+    let sx = at.x + size.width * 0.2;
+    let far = sx + 4.0 + size.width * 0.8;
+    pointer(&app, (sx, y), Some(true));
+    pointer(&app, (far, y), None);
+    let limit = app.get_shadows();
+    shift(true);
+    pointer(&app, (far - step, y), None);
+    let backed = app.get_shadows();
+    shift(false);
+    pointer(&app, (far - step, y), Some(false));
+
+    // Shift pressed inside the dead zone counts from the zone's edge,
+    // and Blacks takes the same tenth of its own range.
+    let bx = at.x + size.width * 0.05;
+    pointer(&app, (bx, y), Some(true));
+    pointer(&app, (bx + 2.0, y), None);
+    shift(true);
+    pointer(&app, (bx + 4.0 + size.width * 0.5, y), None);
+    let blacks = app.get_blacks();
+    shift(false);
+    pointer(&app, (bx + 4.0 + size.width * 0.5, y), Some(false));
+
+    for (got, want) in seen.iter().zip([0.04, 0.04, 0.24, 0.26]) {
+        assert!((got - want).abs() < 0.005, "{seen:?}");
+    }
+    assert_eq!(limit, 2.0);
+    assert!(
+        (backed - 1.98).abs() < 0.005,
+        "back from the limit: {backed}"
+    );
+    assert!((blacks - 0.03).abs() < 0.002, "blacks: {blacks}");
 }
 
 /// Dragging the RGB histogram moves the tone zone it starts on, keeps

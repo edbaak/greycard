@@ -2098,14 +2098,14 @@ pub(crate) mod tests {
         let (_app, state, files, dir) = three("batch-lands", 0.0, 0.5);
         let mut st = state.borrow_mut();
         st.window.xmp_sidecars = true;
-        for s in &mut st.sidecars[..3] {
+        for s in st.sidecars.iter_mut().take(3) {
             s.meta.rating = 3;
         }
         HOLD.set(true);
         save(&mut st, &[0, 1, 2]);
         HOLD.set(false);
         assert!(out(&st));
-        for (f, s) in st.sidecars[..3].iter().enumerate() {
+        for (f, s) in st.sidecars.iter().take(3).enumerate() {
             assert_eq!(s.xmp, None, "{f}");
         }
         // The list sorted the other way under the batch: each file is
@@ -2143,7 +2143,7 @@ pub(crate) mod tests {
     fn a_batch_over_a_newer_build_s_save_writes_nothing_and_goes_read_only() {
         let (_app, state, files, dir) = three("batch-newer", 0.0, 0.5);
         let mut st = state.borrow_mut();
-        let newer = r#"{"floors": {"read": 10, "write": 44}, "current": {"version": 44, "light": {"exposure": -1.0}}, "saved": 50}"#;
+        let newer = r#"{"floors": {"read": 10, "write": 48}, "current": {"version": 48, "light": {"exposure": -1.0}}, "saved": 50}"#;
         let path = Sidecar::path_for(&files[0]);
         std::fs::write(&path, newer).unwrap();
         HOLD.set(true);

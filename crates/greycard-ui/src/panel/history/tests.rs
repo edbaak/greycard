@@ -947,6 +947,41 @@ fn undo_takes_back_a_quick_brush_s_stroke_and_leaves_its_size() {
     assert_eq!(quick_mask(&state), (1, 0.2));
 }
 
+/// A size set just before the mask is deleted, no save between, is what
+/// the mask comes back with.
+#[test]
+fn a_deleted_quick_brush_comes_back_as_it_was_last_set() {
+    let (app, state, _worker) = quick_brush_in_hand();
+    app.set_brush_size(0.1);
+    app.invoke_delete_adjustment();
+    save(&app, &state);
+    assert!(state.borrow().sidecars[0].current().adjustments.is_empty());
+    app.invoke_undo();
+    assert_eq!(quick_mask(&state), (1, 0.1));
+    assert_eq!(rows(&app).len(), 3, "the size made no step");
+
+    // With two sliders moved first: the one's step is owed still, and is
+    // recorded by the delete's save.
+    app.invoke_target_changed(1);
+    assert_eq!(app.get_brush_size(), 0.1);
+    app.set_exposure(0.5);
+    app.invoke_view_changed();
+    app.set_contrast(0.3);
+    app.invoke_view_changed();
+    app.set_brush_size(0.2);
+    app.invoke_delete_adjustment();
+    save(&app, &state);
+    app.invoke_undo();
+    assert_eq!(quick_mask(&state), (1, 0.2));
+    assert_eq!(
+        state.borrow().sidecars[0].current().adjustments[0]
+            .look
+            .light
+            .exposure,
+        0.5
+    );
+}
+
 /// A row clicked forward goes where Redo does, the size set since not a
 /// change that cuts what was undone.
 #[test]
@@ -1786,6 +1821,66 @@ fn walk(state: &Rc<Shared>) -> (Vec<f32>, usize) {
         .map(|i| s.state(i).unwrap().light.exposure)
         .collect();
     (all, s.position())
+}
+
+/// The chosen mask stays chosen through an Undo that brings back one
+/// above it and a Redo that takes that away again, so the sliders are its
+/// own; a mask the step takes away leaves none chosen, not its neighbor.
+#[test]
+fn an_undo_keeps_the_chosen_mask_and_not_its_place() {
+    let app = crate::testing::window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    app.invoke_select(0);
+    app.set_panel_tab("Masks".into());
+    for ev in [0.2, 0.4] {
+        app.invoke_new_mask();
+        app.set_exposure(ev);
+        app.invoke_view_changed();
+        save(&app, &state);
+    }
+    // The chosen mask's name, and what its slider shows.
+    let chosen = || {
+        let st = state.borrow();
+        let target = st.develop.target;
+        assert_eq!(app.get_target(), target.map_or(0, |t| t as i32 + 1));
+        target.map(|t| {
+            let name = st.develop.edit.adjustments[t].name.clone();
+            (name, app.get_exposure())
+        })
+    };
+    let first = || Some(("Mask 1".to_string(), 0.2));
+    let second = || Some(("Mask 2".to_string(), 0.4));
+
+    // The first deleted, the second chosen in its place.
+    app.invoke_target_changed(1);
+    assert_eq!(chosen(), first());
+    app.invoke_delete_adjustment();
+    save(&app, &state);
+    app.invoke_target_changed(1);
+    assert_eq!(chosen(), second());
+    app.invoke_undo();
+    assert_eq!(state.borrow().develop.edit.adjustments.len(), 2);
+    assert_eq!(chosen(), second(), "the first is back above it");
+    app.invoke_redo();
+    assert_eq!(state.borrow().develop.edit.adjustments.len(), 1);
+    assert_eq!(chosen(), second(), "and gone again");
+
+    // A slider moved after the Undo is the chosen mask's.
+    app.invoke_undo();
+    app.set_exposure(0.6);
+    app.invoke_view_changed();
+    save(&app, &state);
+    let shown: Vec<f32> = (state.borrow().sidecars[0].current().adjustments.iter())
+        .map(|a| a.look.light.exposure)
+        .collect();
+    assert_eq!(shown, [0.2, 0.6]);
+
+    // A copy of the first, chosen between the two: undone, it is gone.
+    app.invoke_mask_duplicated(0);
+    assert_eq!(state.borrow().develop.target, Some(1));
+    app.invoke_undo();
+    assert_eq!(state.borrow().develop.edit.adjustments.len(), 2);
+    assert_eq!(chosen(), None, "not the mask after it");
 }
 
 /// A click back in the history with a mask chosen, over states
@@ -2660,6 +2755,7 @@ fn a_flip_back_keeps_a_step_an_export_waiting_on_its_folder_holds() {
     let (app, state) = flip_window();
     let dir = crate::testing::scratch_dir("flip-back-folder");
     state.borrow_mut().work.export_last_folder = Some(dir.join("gone"));
+    app.set_export_place(crate::sheet::IN_FOLDER.into());
     let n = state.borrow().sidecars[0].states();
     flip_lens(&app);
     HELD.with(|h| *h.borrow_mut() = Some(Vec::new()));

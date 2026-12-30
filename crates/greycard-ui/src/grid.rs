@@ -758,6 +758,14 @@ impl Layout {
         };
         wanted.clamp(0.0, self.max_scroll(height, top))
     }
+
+    /// Whether the sheet at `offset` shows frame `i`'s cell whole.
+    pub fn shows(&self, offset: f32, height: f32, i: i32, top: f32) -> bool {
+        self.place(i).is_some_and(|p| {
+            let y = PAD + top + p.y;
+            y >= offset && y + self.rooms[p.line as usize] + LABEL <= offset + height
+        })
+    }
 }
 
 #[cfg(test)]

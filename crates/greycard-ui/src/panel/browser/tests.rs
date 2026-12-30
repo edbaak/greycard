@@ -472,13 +472,21 @@ fn the_badges_read_the_meta() {
         ..Meta::default()
     };
     // A rating past the range does not draw two hundred stars.
-    let thumb = thumb_for(Path::new("/tmp/IMG_0001.CR3"), &meta, (true, false));
+    let thumb = thumb_for(
+        &Title::of(Path::new("/tmp/IMG_0001.CR3")),
+        &meta,
+        (true, false),
+    );
     assert_eq!(thumb.name, "IMG_0001.CR3");
     assert_eq!(thumb.rating, 5);
     assert_eq!(thumb.flag, 2);
     assert_eq!(thumb.label, 5);
     assert_eq!((thumb.edited, thumb.exported), (true, false));
-    let bare = thumb_for(Path::new("/tmp/a.CR3"), &Meta::default(), (false, false));
+    let bare = thumb_for(
+        &Title::of(Path::new("/tmp/a.CR3")),
+        &Meta::default(),
+        (false, false),
+    );
     assert_eq!((bare.rating, bare.flag, bare.label), (0, 0, 0));
     assert_eq!((bare.edited, bare.exported), (false, false));
     assert_eq!(Flag::Pick.code(), 1);
@@ -690,7 +698,7 @@ fn pictures_that_came_while_hidden_wait_for_a_cell_when_the_filter_clears() {
     let (state, _worker) = crate::testing::state_for(&app, files.clone());
     {
         let mut st = state.borrow_mut();
-        for s in &mut st.sidecars[500..1000] {
+        for s in st.sidecars.iter_mut().skip(500).take(500) {
             s.meta.flag = meta::Flag::Reject;
         }
         st.views.filter = filter::Filter::from_name("No rejects").expect("it parses");
@@ -2085,7 +2093,8 @@ fn the_culling_keys_reach_the_browser_in_both_views() {
     for key in ["1", "5", "0", "p", "X", "u", "6", "9"] {
         press(&app, key);
     }
-    assert_eq!(*pressed.borrow(), ["1", "5", "0", "p", "X", "u", "6", "9"]);
+    // A flag's key sends the flag's letter, whatever its own text is.
+    assert_eq!(*pressed.borrow(), ["1", "5", "0", "P", "X", "U", "6", "9"]);
     // And the grid, where the plus and minus are still its own.
     press(&app, "g");
     press(&app, "3");

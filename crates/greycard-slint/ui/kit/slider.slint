@@ -1,5 +1,5 @@
 import { Theme, LabelColumn } from "../theme.slint";
-import { SliderKeys, SliderHold, AltView, Typing, HeldKeys } from "globals.slint";
+import { SliderKeys, SliderHold, AltView, Typing, HeldKeys, ValueDrag } from "globals.slint";
 import { NameTip } from "tip.slint";
 
 // A reading that a click turns into a text field. Enter hands the
@@ -255,6 +255,11 @@ export component EditSlider inherits Rectangle {
     /// (`SliderHold.showing`).
     in property <AltView> alt-shows: AltView.none;
     callback changed(float);
+    /// The pointer came onto the slider or left it. A drag begun on
+    /// it counts as on it until the hold ends.
+    callback hovered(bool);
+    property <bool> under-pointer: root.enabled && (ta.has-hover || (root.holding && SliderHold.held));
+    changed under-pointer => { root.hovered(self.under-pointer); }
     // A slider whose default is not a number of its own: the
     // double-click calls `reset` and leaves the value to the owner.
     in property <bool> owner-resets: false;
@@ -291,11 +296,10 @@ export component EditSlider inherits Rectangle {
     property <length> handle-center-x: track-left + root.fraction * track-width;
     // A press within the handle does not move it: a click to focus, or
     // to then use the wheel, must not nudge the value. A drag off the
-    // handle starts moving it only past this dead zone (the same 4px
-    // the viewport uses to tell a click from a drag), and from the
-    // zone's edge on, so the value leaves its press value smoothly
-    // rather than with the zone's 4px at once.
-    property <length> drag-dead-zone: 4px;
+    // handle starts moving it only past `ValueDrag.dead-zone` (the
+    // same 4px the viewport uses to tell a click from a drag), and
+    // from the zone's edge on, so the value leaves its press value
+    // smoothly rather than with the zone's 4px at once.
     property <bool> handle-grabbed: false;
     // A press on the track but off the handle still jumps, and drags
     // by following the pointer from there, as it always has. A press
@@ -354,7 +358,7 @@ export component EditSlider inherits Rectangle {
         root.set-fraction((x - track-left) / track-width);
     }
     function drag-gain(fine: bool) -> float {
-        return fine ? 0.1 : 1;
+        return fine ? ValueDrag.fine-gain : 1;
     }
     function drag-fraction(x: length) -> float {
         return root.anchor-fraction + (x - root.anchor-x) / track-width * root.drag-gain(root.fine-drag);
@@ -662,11 +666,11 @@ export component EditSlider inherits Rectangle {
         moved => {
             if (!self.pressed) { return; }
             if (root.handle-grabbed && !root.dragging) {
-                if (abs(self.mouse-x - root.press-x) <= root.drag-dead-zone) { return; }
+                if (abs(self.mouse-x - root.press-x) <= ValueDrag.dead-zone) { return; }
                 // From the zone's edge on the pointer's side, at the
                 // value it was pressed at.
                 root.begin-drag(
-                    root.press-x + (self.mouse-x > root.press-x ? root.drag-dead-zone : -root.drag-dead-zone),
+                    root.press-x + (self.mouse-x > root.press-x ? ValueDrag.dead-zone : -ValueDrag.dead-zone),
                     root.fraction);
             }
             if (root.dragging) {
@@ -813,7 +817,6 @@ export component RangeSlider inherits Rectangle {
     property <int> active-end: 0;
     // As `EditSlider`'s: a press within a handle moves nothing until
     // the pointer clears the dead zone.
-    property <length> drag-dead-zone: 4px;
     property <bool> handle-grabbed: false;
     // The press is on both handles, and the drag's way has yet to pick
     // one.
@@ -864,7 +867,7 @@ export component RangeSlider inherits Rectangle {
         root.set(end, minimum + clamp(f, 0, 1) * (maximum - minimum));
     }
     function drag-fraction(x: length) -> float {
-        return root.anchor-fraction + (x - root.anchor-x) / track-width * (root.fine-drag ? 0.1 : 1);
+        return root.anchor-fraction + (x - root.anchor-x) / track-width * (root.fine-drag ? ValueDrag.fine-gain : 1);
     }
     function begin-drag(x: length, fraction: float) {
         root.dragging = true;
@@ -1208,14 +1211,14 @@ export component RangeSlider inherits Rectangle {
         moved => {
             if (!self.pressed) { return; }
             if (root.handle-grabbed && !root.dragging) {
-                if (abs(self.mouse-x - root.press-x) <= root.drag-dead-zone) { return; }
+                if (abs(self.mouse-x - root.press-x) <= ValueDrag.dead-zone) { return; }
                 if (root.undecided) {
                     root.undecided = false;
                     root.active-end = self.mouse-x < root.press-x ? 0 : 1;
                     root.focus-end();
                 }
                 root.begin-drag(
-                    root.press-x + (self.mouse-x > root.press-x ? root.drag-dead-zone : -root.drag-dead-zone),
+                    root.press-x + (self.mouse-x > root.press-x ? ValueDrag.dead-zone : -ValueDrag.dead-zone),
                     root.fraction-of(root.value-of(root.active-end)));
             }
             if (root.dragging) {

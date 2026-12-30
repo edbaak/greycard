@@ -159,7 +159,7 @@ fn listed_with_lens_on(
         assert!(st.window.lens_on_new);
     }
     let fresh = state.borrow().window.fresh();
-    let held = files
+    let held: Vec<_> = files
         .iter()
         .map(|f| crate::rows::from_disk(f, Some(Placement::Beside), &fresh))
         .collect();
@@ -252,7 +252,7 @@ fn frames_listed_with_the_lens_switch_off_follow_it_on() {
     }
     {
         let fresh = state.borrow().window.fresh();
-        let held = files
+        let held: Vec<_> = files
             .iter()
             .map(|f| crate::rows::from_disk(f, Some(Placement::Beside), &fresh))
             .collect();
@@ -1326,9 +1326,32 @@ fn the_first_themes_keep_the_blue_on_the_curve_and_the_picture() {
     }
 }
 
-/// The theme row: a click puts its palette in force at once, the
-/// window's `Theme` with it, and a name the settings do not know
-/// goes back to Charcoal.
+/// Each built-in palette's appearance, as the window's `Theme` gives
+/// it once the palette is in force, and `light` with it. A name that
+/// is no palette's reads as Charcoal, a dark one.
+#[test]
+fn each_theme_says_its_appearance() {
+    let app = crate::testing::window(0);
+    let theme = app.global::<crate::Theme>();
+    for name in crate::settings::THEMES {
+        theme.set_name(name.into());
+        let light = matches!(name, "Light" | "Studio Light");
+        let want = if light {
+            crate::Appearance::Light
+        } else {
+            crate::Appearance::Dark
+        };
+        assert_eq!(theme.get_appearance(), want, "{name}'s appearance");
+        assert_eq!(theme.get_light(), light, "{name}'s light");
+    }
+    theme.set_name("No such palette".into());
+    assert_eq!(theme.get_appearance(), crate::Appearance::Dark);
+    assert!(!theme.get_light());
+}
+
+/// The theme list: a pick puts its palette in force at once, the
+/// window's `Theme` with it, Studio's white ink over its blue among
+/// them, and a name the settings do not know goes back to Charcoal.
 #[test]
 fn the_theme_row_sets_the_palette() {
     let app = crate::testing::window(0);
@@ -1338,9 +1361,30 @@ fn the_theme_row_sets_the_palette() {
     let charcoal = app.global::<crate::Theme>().get_surface();
     let chosen = |t: &crate::Theme| (t.get_selection(), t.get_focus_ring());
     let charcoal_chosen = chosen(&app.global::<crate::Theme>());
-    const ROW: &str = "SettingsSheet::theme-row";
-    assert_eq!(crate::testing::count_id(&app, ROW), 1);
-    crate::testing::click_segment(&app, ROW, "Light");
+    const BOX: &str = "SettingsSheet::theme-box";
+    assert_eq!(crate::testing::count_id(&app, BOX), 1);
+    // The list opened and walked from its head to the name.
+    let pick = |name: &str| {
+        use slint::platform::Key;
+        const NAMES: [&str; 6] = [
+            "Charcoal",
+            "Grey",
+            "Light",
+            "Lambda",
+            "Studio",
+            "Studio Light",
+        ];
+        let at = NAMES.iter().position(|n| *n == name).expect("a theme");
+        crate::testing::click_id(&app, BOX);
+        crate::testing::settle(&app);
+        crate::testing::press(&app, Key::Home);
+        for _ in 0..at {
+            crate::testing::press(&app, Key::DownArrow);
+        }
+        crate::testing::press(&app, Key::Return);
+        crate::testing::settle(&app);
+    };
+    pick("Light");
     assert_eq!(app.get_theme(), "Light");
     let theme = app.global::<crate::Theme>();
     assert_eq!(theme.get_name(), "Light");
@@ -1350,7 +1394,7 @@ fn the_theme_row_sets_the_palette() {
     let light_chosen = chosen(&theme);
     assert_ne!(light_chosen.0, charcoal_chosen.0);
     assert_ne!(light_chosen.1, charcoal_chosen.1);
-    crate::testing::click_segment(&app, ROW, "Grey");
+    pick("Grey");
     assert_eq!(app.global::<crate::Theme>().get_name(), "Grey");
     // Lambda is Charcoal's surfaces under another accent, its chosen
     // row tinted with it, and a fill at rest that is not the accent;
@@ -1358,7 +1402,7 @@ fn the_theme_row_sets_the_palette() {
     let theme = app.global::<crate::Theme>();
     assert_eq!(theme.get_fill(), theme.get_accent());
     let blue = theme.get_accent();
-    crate::testing::click_segment(&app, ROW, "Lambda");
+    pick("Lambda");
     assert_eq!(theme.get_name(), "Lambda");
     assert_eq!(theme.get_surface(), charcoal);
     assert_ne!(theme.get_accent(), blue);
@@ -1366,9 +1410,48 @@ fn the_theme_row_sets_the_palette() {
     assert_eq!(theme.get_overlay(), blue);
     assert_ne!(chosen(&theme), charcoal_chosen);
     assert_ne!(theme.get_selection(), theme.get_hover());
-    crate::testing::click_segment(&app, ROW, "Charcoal");
+    // Studio: greys of its own under a deeper blue, with white over
+    // it; Studio Light the same in daylight. The marks on the picture
+    // keep the blue in both.
+    let white = slint::Color::from_rgb_u8(0xff, 0xff, 0xff);
+    pick("Studio");
+    assert_eq!(theme.get_name(), "Studio");
+    assert!(!theme.get_light());
+    assert_ne!(theme.get_surface(), charcoal);
+    assert_ne!(theme.get_accent(), blue);
+    assert_eq!(theme.get_on_accent(), white);
+    assert_eq!(theme.get_overlay(), blue);
+    let reads = |ground: slint::Color| {
+        let lum = |c: slint::Color| {
+            let lin = |v: u8| {
+                let v = f32::from(v) / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c.red()) + 0.7152 * lin(c.green()) + 0.0722 * lin(c.blue())
+        };
+        (lum(white) + 0.05) / (lum(ground) + 0.05)
+    };
+    for blue in [
+        theme.get_accent(),
+        theme.get_accent_hover(),
+        theme.get_accent_pressed(),
+    ] {
+        assert!(reads(blue) >= 4.5, "white on {blue:?}");
+    }
+    let studio = theme.get_surface();
+    pick("Studio Light");
+    assert_eq!(theme.get_name(), "Studio Light");
+    assert!(theme.get_light());
+    assert_ne!(theme.get_surface(), studio);
+    assert_eq!(theme.get_on_accent(), white);
+    pick("Charcoal");
     assert_eq!(app.global::<crate::Theme>().get_surface(), charcoal);
     assert_eq!(theme.get_accent(), blue);
+    assert_ne!(theme.get_on_accent(), white);
     app.set_theme("Mauve".into());
     app.invoke_theme_changed();
     assert_eq!(app.global::<crate::Theme>().get_name(), "Charcoal");

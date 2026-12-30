@@ -12,7 +12,7 @@ use slint::ComponentHandle;
 
 use super::{
     LOADING_SHOWN_AFTER, LOADING_STALLED, LOADING_TICK, LOADING_WAITING_AFTER, Library, Listing,
-    Look, Progress, Purpose, READ_GIVES_UP, Select, Source, View, count_listed, one_root_named,
+    Look, Progress, Purpose, READ_GIVES_UP, Select, Source, View, listed, one_root_named,
     rows_listed, send_off, show,
 };
 use crate::panel::browser::open_loaded;
@@ -131,7 +131,7 @@ pub(crate) fn open_view_on(
             app,
             view,
             source,
-            count,
+            Some(count),
             Instant::now(),
             None,
             None,
@@ -180,7 +180,17 @@ pub(crate) fn open_view_on(
             shown,
         };
         drop(st);
-        send_view(state, app, view, source, count, asked, None, order, on);
+        send_view(
+            state,
+            app,
+            view,
+            source,
+            Some(count),
+            asked,
+            None,
+            order,
+            on,
+        );
         return true;
     }
     let order = listed_order(&st, &view);
@@ -190,16 +200,16 @@ pub(crate) fn open_view_on(
         _ => None,
     };
     // The rows are read off the window's thread, on a connection of the
-    // read's own, when the window knows where the index is; here only
-    // their count, for the status line, from the folder index's range.
-    // A window with a reader and no path (the tests') reads them here.
+    // read's own, when the window knows where the index is, and their
+    // count for the status line on another (`listed`). A window with a
+    // reader and no path (the tests') reads them here.
     let (rows, count) = if st.views.index_path.is_some() {
-        (None, count_listed(lib, &roots, only))
+        (None, None)
     } else {
         match rows_listed(lib, &roots, only, order) {
             Ok(rows) => {
                 let count = rows.len();
-                (Some(rows), count)
+                (Some(rows), Some(count))
             }
             Err(e) => {
                 tracing::warn!("library: {e}");
@@ -210,12 +220,7 @@ pub(crate) fn open_view_on(
             }
         }
     };
-    tracing::info!(
-        "library: {} files under {} root(s), counted in {:.1} ms",
-        count,
-        roots.len(),
-        asked.elapsed().as_secs_f64() * 1e3
-    );
+    let under = count.is_none().then(|| roots.clone());
     let source = Source::Roots {
         roots,
         only,
@@ -224,6 +229,9 @@ pub(crate) fn open_view_on(
     };
     drop(st);
     send_view(state, app, view, source, count, asked, at, Some(order), on);
+    if let Some(under) = under {
+        listed::count(&state.borrow(), app, under, only);
+    }
     true
 }
 
@@ -251,7 +259,8 @@ pub(crate) fn open_nothing(state: &Rc<Shared>, app: &App, worker: &Rc<Worker>) {
 /// A view's read sent off the window's thread: the frame `on` says
 /// kept when it is in the new list, the folders
 /// looked at again, and the bar put up if the read is slow. `order` is
-/// what it is read in.
+/// what it is read in, and `count` its frames when they are known
+/// already, for the status line.
 // The view, its source, its count and time asked, and what the read keeps.
 #[allow(clippy::too_many_arguments)]
 fn send_view(
@@ -259,7 +268,7 @@ fn send_view(
     app: &App,
     view: View,
     source: Source,
-    count: usize,
+    count: Option<usize>,
     asked: Instant,
     at: Option<String>,
     order: Option<greycard_library::Order>,
@@ -280,7 +289,7 @@ fn send_view(
             (!last.is_empty()).then(|| PathBuf::from(last))
         })
     };
-    let select = if count == 0 {
+    let select = if count == Some(0) {
         Select::Last(None)
     } else {
         match on {
@@ -291,11 +300,9 @@ fn send_view(
     };
     st.views.library.readable.clear();
     st.views.library.readable_epoch += 1;
-    let line = tr!("reading {n} frame..." | "reading {n} frames..." % count);
-    app.set_status(line.as_str().into());
-    // The pick's end clears it while it is still up, as it does a
-    // pick's own reading line.
-    st.views.reading_line = Some(line);
+    if let Some(count) = count {
+        listed::say(&mut st, app, count);
+    }
     // No sidecar is read for a view of the roots; the count is the
     // roots' and the folders' looks until the read says otherwise.
     let progress = Arc::new(Progress::default());

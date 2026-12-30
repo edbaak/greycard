@@ -15,16 +15,19 @@
 //! on the stack (Unstack, S, Compare stack) takes the stack through any
 //! of its frames shown.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use greycard_library::collections::Reference;
 use slint::ComponentHandle;
 
-use crate::panel::browser::{chosen_frames, open_row, row_of};
+use crate::cells::View as Cells;
+use crate::panel::browser::{chosen_frames, hold_views, open_row, row_of, views_stood};
 use crate::panel::collections::frames_of;
+use crate::regroup::Regroup;
 use crate::stacks::{Listed, listed, stack_of};
+use crate::versions::Cell;
 use crate::worker::Worker;
 use crate::{App, Shared, State, tr};
 
@@ -44,24 +47,27 @@ fn cell_for(st: &State, from_menu: bool) -> Option<usize> {
 /// first met.
 fn chosen_stacks(st: &State) -> Vec<Listed> {
     let all = listed(st);
-    let mut out: Vec<Listed> = Vec::new();
-    for c in chosen_frames(st) {
-        let Some(cell) = st.cell(c) else {
-            continue;
-        };
-        if let Some(l) = all.iter().find(|l| l.members.contains(cell))
-            && !out.iter().any(|o| o.id == l.id)
-        {
-            out.push(l.clone());
+    let mut of: HashMap<&Cell, usize> = HashMap::new();
+    for (i, l) in all.iter().enumerate() {
+        for m in &l.members {
+            of.entry(m).or_insert(i);
         }
     }
-    out
+    let mut met = HashSet::new();
+    chosen_frames(st)
+        .into_iter()
+        .filter_map(|c| of.get(st.cell(c)?).copied())
+        .filter(|&i| met.insert(i))
+        .map(|i| all[i].clone())
+        .collect()
 }
 
 /// The list made again after a change to the stacks, and the browser's
 /// rows with it. The same list with frames folded or unfolded: the
 /// strip and the grid hold their scroll, as they do under a delete
-/// (issue 84's second report).
+/// (issue 84's second report), but for the least move that shows the
+/// frame on screen. A badge, which chooses none, has its own rule
+/// ([`toggle`]).
 pub(crate) fn settle(st: &mut State, app: &App, worker: &Worker) {
     if !crate::versions::settle(st, app, worker) {
         crate::panel::browser::rebuild_browser(st, app);
@@ -106,6 +112,11 @@ fn planned(st: &State) -> Vec<Planned> {
         order.push(c);
     }
     order.extend(chosen.iter().copied().filter(|c| Some(*c) != st.current));
+    let closed: HashMap<&Cell, &Listed> = all
+        .iter()
+        .filter(|l| !l.open)
+        .filter_map(|l| Some((l.members.first()?, l)))
+        .collect();
     let mut seen: HashSet<(String, Option<String>)> = HashSet::new();
     let mut out = Vec::new();
     for c in order {
@@ -116,9 +127,7 @@ fn planned(st: &State) -> Vec<Planned> {
         if seen.insert((hint, cell.version.as_deref().map(str::to_string))) {
             out.push(Planned::Cell(c));
         }
-        if let Some(l) = all
-            .iter()
-            .find(|l| !l.open && l.members.first() == Some(cell))
+        if let Some(l) = closed.get(cell)
             && let Some(s) = st.views.stacks.stack(&l.id)
         {
             for (i, r) in s.refs.iter().enumerate() {
@@ -188,7 +197,8 @@ pub(crate) fn make(st: &mut State, app: &App, worker: &Worker) {
         return;
     }
     let n = refs.len();
-    st.views.stacks.make(refs);
+    let (_, step) = st.views.stacks.make_all(vec![refs]);
+    st.culling.tags.record(step);
     let name = st.current.and_then(|c| st.key_of(c)).map(|k| k.said());
     settle(st, app, worker);
     let said = tr!(
@@ -214,21 +224,95 @@ pub(crate) fn unmake(st: &mut State, app: &App, worker: &Worker) {
         ),
         many => tr!("{n} stack unstacked" | "{n} stacks unstacked" % many.len()),
     };
-    for l in &stacks {
-        st.views.stacks.unstack(&l.id);
-    }
+    let ids = stacks.iter().map(|l| l.id.as_str());
+    let step = st.views.stacks.unstack_all(ids);
+    st.culling.tags.record(step);
     settle(st, app, worker);
     tracing::info!("{said}");
     crate::panel::plate::say_done(st, app, said);
 }
 
-/// A stack opened, or closed: the stack of browser row `row` (its
-/// badge), or, for none, those of the frames chosen (S), opened all when
-/// any is closed and closed all otherwise. A stack closed with the frame
-/// on screen behind its top opens its top in its place.
-pub(crate) fn toggle(st: &mut State, app: &App, worker: &Worker, row: Option<usize>) {
-    let stacks = match row {
-        Some(r) => st
+/// What a stack action did taken back (`back`) or made again, by the
+/// undo the marks have, with the word their steps over several frames
+/// have. A frame on screen that goes behind a closed top gives way to
+/// that top, as when its stack is closed ([`toggle`]).
+pub(crate) fn step_back(st: &mut State, app: &App, worker: &Worker, back: bool, step: &Regroup) {
+    let turned = st.views.stacks.step_back(step);
+    renamed(st, &turned.renamed);
+    if turned.changed.is_empty() {
+        return;
+    }
+    if let Some(cell) = st.current.and_then(|c| st.cell(c)).cloned()
+        && let Some(l) = listed(st)
+            .iter()
+            .find(|l| !l.open && l.members[1..].contains(&cell))
+        && let Some(top) = st.cell_of(l.members[0].file, l.members[0].version.as_deref())
+        && let Some(row) = row_of(st, top)
+    {
+        open_row(st, app, worker, row as i32, false);
+    }
+    settle(st, app, worker);
+    let said = crate::tags::step_notice(back, &[]);
+    tracing::info!("{said}: {} stacks", turned.changed.len());
+    let info = crate::toast::Kind::Info;
+    crate::panel::browser::say_mark(st, app, crate::toast::Slot::Mark, info, said);
+}
+
+/// Stacks put back under ids of their own, told to what holds one by
+/// the id it had: the undo's steps, Last view's Compare, and the places
+/// Back and Forward go to.
+fn renamed(st: &mut State, ids: &HashMap<String, String>) {
+    st.culling.tags.renamed(ids);
+    if let Some(left) = &mut st.culling.left {
+        left.renamed(ids);
+    }
+    st.views.visited.renamed(ids);
+}
+
+/// The stacks a write found gone from the disk, unstacked by another
+/// editor, let go of here (`stacks::Store::drop_lost`).
+pub(crate) fn lost_elsewhere(state: &Rc<Shared>, app: &App, worker: &Worker) {
+    let mut st = state.borrow_mut();
+    if st.views.stacks.drop_lost() {
+        let stood = views_stood(&st, app);
+        settle(&mut st, app, worker);
+        hold_views(&st, app, stood, None);
+    }
+}
+
+/// The stacks in the folder `dir` for the window, their files written on
+/// a thread; in a test, before each call returns.
+pub(crate) fn load(app: &App, dir: PathBuf) -> crate::stacks::Store {
+    let store = crate::stacks::Store::load(dir);
+    if cfg!(test) {
+        return store;
+    }
+    let app = app.as_weak();
+    store.threaded(move || {
+        let _ = app.upgrade_in_event_loop(|app| {
+            if let (Some(state), Some(worker)) = (
+                crate::STATE.with(|s| s.borrow().clone()),
+                crate::WORKER.with(|w| w.borrow().clone()),
+            ) {
+                lost_elsewhere(&state, &app, &worker);
+            }
+        });
+    })
+}
+
+/// A stack opened, or closed: the stack of a badge, by its browser row
+/// and the view it was clicked in, or, for none, those of the frames
+/// chosen (S), opened all when any is closed and closed all otherwise. A
+/// stack closed with the frame on screen behind its top opens its top in
+/// its place.
+///
+/// The view a badge is clicked in stays where it is, the badge under the
+/// pointer, but closed from a member it shows the top left of it. The
+/// other view keeps the frame on screen in sight if it was.
+pub(crate) fn toggle(st: &mut State, app: &App, worker: &Worker, badge: Option<(usize, Cells)>) {
+    let stood = views_stood(st, app);
+    let stacks = match badge {
+        Some((r, _)) => st
             .views
             .shown
             .get(r)
@@ -242,6 +326,9 @@ pub(crate) fn toggle(st: &mut State, app: &App, worker: &Worker, row: Option<usi
         return;
     }
     let open = stacks.iter().any(|l| !l.open);
+    let from_member = badge
+        .and_then(|(r, _)| st.cell(*st.views.shown.get(r)?))
+        .is_some_and(|cell| *cell != stacks[0].members[0]);
     if !open
         && let Some(c) = st.current
         && let Some(cell) = st.cell(c).cloned()
@@ -255,6 +342,15 @@ pub(crate) fn toggle(st: &mut State, app: &App, worker: &Worker, row: Option<usi
         st.views.stacks.set_open(&l.id, open);
     }
     settle(st, app, worker);
+    if let Some((_, view)) = badge {
+        let top = stacks[0]
+            .members
+            .first()
+            .filter(|_| from_member && !open)
+            .and_then(|m| st.cell_of(m.file, m.version.as_deref()))
+            .and_then(|c| row_of(st, c));
+        hold_views(st, app, stood, Some((view, top)));
+    }
 }
 
 /// Set as top (Shift+S): the frame right-clicked, or the one on
@@ -475,11 +571,14 @@ pub(crate) fn menu_asked(st: &State, app: &App, c: usize) {
 /// renamed: the stacks follow, and the list with them.
 pub(crate) fn healed(state: &Rc<Shared>, app: &App, found: crate::stacks::Found<'_>) {
     let mut st = state.borrow_mut();
-    if !st.views.stacks.heal(found) {
+    if !crate::stacks::found(&mut st, found) {
         return;
     }
     if let Some(worker) = crate::WORKER.with(|w| w.borrow().clone()) {
+        // Nobody at the window asked for it: the views stay.
+        let stood = views_stood(&st, app);
         settle(&mut st, app, &worker);
+        hold_views(&st, app, stood, None);
     }
 }
 
@@ -512,13 +611,15 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
     }
     {
         let (state, worker, app_weak) = (state.clone(), worker.clone(), app.as_weak());
-        app.on_stack_badge(move |row| {
+        app.on_stack_badge(move |row, in_grid| {
             if let Some(app) = app_weak.upgrade() {
                 toggle(
                     &mut state.borrow_mut(),
                     &app,
                     &worker,
-                    usize::try_from(row).ok(),
+                    usize::try_from(row)
+                        .ok()
+                        .map(|row| (row, if in_grid { Cells::Grid } else { Cells::Strip })),
                 );
             }
         });
@@ -598,13 +699,19 @@ mod tests {
     /// grid up over every root, its collections and stacks kept in the
     /// test's own folder.
     fn setup(what: &str) -> Setup {
+        setup_of(what, 5)
+    }
+
+    /// [`setup`] with `count` frames, their names in the list's order.
+    fn setup_of(what: &str, count: usize) -> Setup {
         let dir = crate::testing::scratch_dir(&format!("stack-{what}"));
         let root = dir.join("photos");
         let shoot = root.join("shoot");
         std::fs::create_dir_all(&shoot).unwrap();
-        let files: Vec<PathBuf> = (0..5)
+        let digits = count.saturating_sub(1).max(1).to_string().len();
+        let files: Vec<PathBuf> = (0..count)
             .map(|i| {
-                let p = shoot.join(format!("x{i}.tif"));
+                let p = shoot.join(format!("x{i:0digits$}.tif"));
                 write_frame(&p, [&R5, &R6, &A7][i % 3], i as u16 + 1);
                 p
             })
@@ -1037,6 +1144,278 @@ mod tests {
         teardown(s);
     }
 
+    /// A stack's badge folds and unfolds it with the grid where it was
+    /// scrolled, wherever the frame on screen stands: far above, far
+    /// below, in the stack, or its top. Above, at, and below what the
+    /// grid shows alike. The frame chosen is not brought into view: the
+    /// badge did not choose it. A key that moves it still does.
+    #[test]
+    fn a_badge_leaves_the_grid_where_it_was_scrolled() {
+        let s = setup_of("scrolled", 96);
+        let app = &s.app;
+        choose(&s, 48, &[49, 50, 51]);
+        app.invoke_stack_make();
+        crate::testing::settle(app);
+        let badge = |to: &str| {
+            app.invoke_stack_badge(row(&s, cell(&s, 48)), true);
+            crate::testing::settle(app);
+            assert!(rows(app)[48].ends_with(to), "{}", rows(app)[48]);
+        };
+        // The stack's top in the middle of the grid, and a screen past it
+        // either way.
+        app.invoke_select(0);
+        crate::testing::settle(app);
+        assert_eq!(app.get_grid_scroll(), 0.0);
+        app.invoke_scroll_by(100_000.0);
+        let end = app.get_grid_scroll();
+        let place = end / 2.0;
+        assert!(place > 1.2 * app.get_grid_h(), "{end}");
+        let mut wrong = Vec::new();
+        for on in [0, 95, 47, 48, 50] {
+            for from in [-1.0, 0.0, 1.0] {
+                badge("[1/4]");
+                choose(&s, on, &[]);
+                crate::testing::settle(app);
+                let to = place + from * app.get_grid_h();
+                app.invoke_scroll_by(to - app.get_grid_scroll());
+                let was = app.get_grid_scroll();
+                crate::testing::settle(app);
+                assert_eq!(app.get_grid_scroll(), was);
+                badge("[4]");
+                if app.get_grid_scroll() != was {
+                    wrong.push((on, from, "fold", was, app.get_grid_scroll()));
+                }
+                app.invoke_scroll_by(was - app.get_grid_scroll());
+                crate::testing::settle(app);
+                badge("[1/4]");
+                if app.get_grid_scroll() != was {
+                    wrong.push((on, from, "unfold", was, app.get_grid_scroll()));
+                }
+                badge("[4]");
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+
+        // The frame on screen far above, its row as it was or moved by
+        // the fold: the next key that moves it brings it into view.
+        for on in [0, 95] {
+            choose(&s, on, &[]);
+            crate::testing::settle(app);
+            app.invoke_scroll_by(place - app.get_grid_scroll());
+            badge("[1/4]");
+            badge("[4]");
+            assert_eq!(app.get_grid_scroll(), place);
+            press(
+                app,
+                if on == 0 {
+                    Key::RightArrow
+                } else {
+                    Key::LeftArrow
+                },
+            );
+            crate::testing::settle(app);
+            let now = app.get_grid_scroll();
+            assert!((now - place).abs() > 100.0, "{on}: {now}");
+        }
+        teardown(s);
+    }
+
+    /// The strip under the grid holds the same way under a badge, except
+    /// kept centered: there it goes to the frame on screen.
+    #[test]
+    fn a_badge_leaves_the_strip_where_it_was_scrolled() {
+        let s = setup_of("strip-scrolled", 96);
+        let app = &s.app;
+        choose(&s, 48, &[49, 50, 51]);
+        app.invoke_stack_make();
+        crate::testing::settle(app);
+        assert!(!app.get_strip_hidden() && app.get_strip_view() > 0.0);
+        let badge = || {
+            app.invoke_stack_badge(row(&s, cell(&s, 48)), false);
+            crate::testing::settle(app);
+        };
+        app.invoke_strip_hold(1e6);
+        let place = app.get_strip_scroll() / 2.0;
+        assert!(place > app.get_strip_view());
+        for on in [0, 95] {
+            choose(&s, on, &[]);
+            crate::testing::settle(app);
+            app.invoke_strip_hold(place);
+            assert_eq!(app.get_strip_scroll(), place);
+            for way in ["unfold", "fold"] {
+                badge();
+                assert_eq!(app.get_strip_scroll(), place, "{way}, {on} on screen");
+            }
+        }
+        app.set_strip_centered(true);
+        crate::testing::settle(app);
+        app.invoke_strip_hold(place);
+        badge();
+        assert!(app.get_strip_scroll() > place, "at the last frame");
+        teardown(s);
+    }
+
+    /// Ninety-six frames, twenty of them, x20 to x39, in a closed stack.
+    fn long_stack(what: &str) -> Setup {
+        let s = setup_of(what, 96);
+        choose(&s, 20, &(21..40).collect::<Vec<_>>());
+        s.app.invoke_stack_make();
+        crate::testing::settle(&s.app);
+        s
+    }
+
+    /// Whether the strip and the grid each show frame `i` whole.
+    fn in_sight(s: &Setup, i: usize) -> (bool, bool) {
+        let at = row(s, cell(s, i));
+        let app = &s.app;
+        let (left, width) = crate::cells::strip_layout(app).place(at).unwrap();
+        let from = app.get_strip_scroll();
+        let strip = left >= from && left + width <= from + app.get_strip_view();
+        let cell = app.get_tile_cell();
+        let cols = crate::grid::columns(app.get_grid_w(), cell);
+        let top = if app.get_lightbox() {
+            0.0
+        } else {
+            crate::grid::tiles_top(app.get_grid_tiles().row_count() as i32, cell, cols)
+        };
+        let count = app.get_thumbs().row_count() as i32;
+        let grid = crate::grid::Layout::square(cell, cols, count, &[]).shows(
+            app.get_grid_scroll(),
+            app.get_grid_h(),
+            at,
+            top,
+        );
+        (strip, grid)
+    }
+
+    /// A badge clicked in one view leaves the other with the frame on
+    /// screen in sight, if it showed it: a stack before it opened from the
+    /// grid's badge pushes it along the strip, which follows, and the
+    /// grid does under the strip's. Out of sight, it stays out.
+    #[test]
+    fn a_badge_in_one_view_leaves_the_other_its_frame() {
+        let s = long_stack("other-view");
+        let app = &s.app;
+        for in_grid in [true, false] {
+            let badge = || {
+                app.invoke_stack_badge(row(&s, cell(&s, 20)), in_grid);
+                crate::testing::settle(app);
+            };
+            let other = |(strip, grid): (bool, bool)| if in_grid { strip } else { grid };
+            let scroll = || {
+                if in_grid {
+                    app.get_strip_scroll()
+                } else {
+                    app.get_grid_scroll()
+                }
+            };
+            choose(&s, 0, &[]);
+            crate::testing::settle(app);
+            choose(&s, 60, &[]);
+            crate::testing::settle(app);
+            assert!(other(in_sight(&s, 60)));
+            badge();
+            assert!(other(in_sight(&s, 60)), "opened, in the grid: {in_grid}");
+            badge();
+            assert!(other(in_sight(&s, 60)), "closed, in the grid: {in_grid}");
+            app.invoke_strip_hold(0.0);
+            app.invoke_scroll_by(-1e6);
+            assert!(!other(in_sight(&s, 60)));
+            badge();
+            assert_eq!(scroll(), 0.0, "the other view went to its frame");
+            badge();
+            assert_eq!(scroll(), 0.0, "the other view went to its frame");
+        }
+        teardown(s);
+    }
+
+    /// A long stack closed from its last member's badge, its top far out
+    /// of sight: the view clicked in shows the top, wherever the frame on
+    /// screen is.
+    #[test]
+    fn a_stack_closed_from_a_far_member_shows_its_top() {
+        let s = setup_of("far-member", 96);
+        let app = &s.app;
+        choose(&s, 20, &(21..70).collect::<Vec<_>>());
+        app.invoke_stack_make();
+        crate::testing::settle(app);
+        for in_grid in [true, false] {
+            // The grid's members have badges in the lightbox alone.
+            if in_grid {
+                app.invoke_lightbox_enter();
+            } else {
+                app.invoke_lightbox_leave();
+            }
+            crate::testing::settle(app);
+            for on in [0, 69, 95] {
+                app.invoke_stack_badge(row(&s, cell(&s, 20)), in_grid);
+                choose(&s, 69, &[]);
+                crate::testing::settle(app);
+                let place = (app.get_strip_scroll(), app.get_grid_scroll());
+                choose(&s, on, &[]);
+                crate::testing::settle(app);
+                app.invoke_strip_hold(place.0);
+                app.invoke_scroll_by(place.1 - app.get_grid_scroll());
+                let mine = |(strip, grid): (bool, bool)| if in_grid { grid } else { strip };
+                assert!(!mine(in_sight(&s, 20)) && mine(in_sight(&s, 69)));
+                app.invoke_stack_badge(row(&s, cell(&s, 69)), in_grid);
+                crate::testing::settle(app);
+                assert!(mine(in_sight(&s, 20)), "{on} on screen, grid: {in_grid}");
+            }
+        }
+        teardown(s);
+    }
+
+    /// The list changed by nobody at the window, a version a read
+    /// brought and a member renamed on disk: the grid and the strip stay
+    /// where they were scrolled. A new list not laid out yet still is,
+    /// from its start.
+    #[test]
+    fn a_change_nobody_made_leaves_the_views_where_they_were() {
+        let mut s = long_stack("nobody");
+        let version = |s: &Setup, i: usize| {
+            let mut st = s.state.borrow_mut();
+            let f = st.file_by_path(&s.files[i]).unwrap();
+            st.sidecars[f].new_version(None, Some("Warm")).unwrap();
+            crate::versions::settle_later(&s.app);
+            assert!(crate::versions::settle_pending(&mut st, &s.app, &s.worker) > 0);
+        };
+        s.app.invoke_select(0);
+        crate::testing::settle(&s.app);
+        s.app.invoke_scroll_by(1e6);
+        s.app.invoke_strip_hold(1e6);
+        let place = (
+            s.app.get_strip_scroll() / 2.0,
+            s.app.get_grid_scroll() / 2.0,
+        );
+        s.app.invoke_strip_hold(place.0);
+        s.app.invoke_scroll_by(place.1 - s.app.get_grid_scroll());
+        let at = |s: &Setup| (s.app.get_strip_scroll(), s.app.get_grid_scroll());
+        assert_eq!(at(&s), place);
+
+        version(&s, 2);
+        crate::testing::settle(&s.app);
+        assert!(rows(&s.app).contains(&"x02.tif/Warm".to_string()));
+        assert_eq!(at(&s), place, "a version read");
+
+        let to = s.files[30].with_file_name("x30b.tif");
+        greycard_core::testing::rename_retry(&s.files[30], &to);
+        let root = s.files[0].parent().unwrap().parent().unwrap().to_path_buf();
+        let report = s.writer.index_tree(&root, &mut |_| {}).unwrap();
+        crate::WORKER.with(|w| *w.borrow_mut() = Some(s.worker.clone()));
+        healed(&s.state, &s.app, crate::stacks::Found::of(&report));
+        crate::WORKER.with(|w| *w.borrow_mut() = None);
+        crate::testing::settle(&s.app);
+        assert_eq!(on_disk(&s)[0][10], "x30b.tif", "the stack followed");
+        assert_eq!(at(&s), place, "a member renamed");
+
+        crate::panel::browser::rebuild_browser(&mut s.state.borrow_mut(), &s.app);
+        version(&s, 3);
+        crate::testing::settle(&s.app);
+        assert_eq!(at(&s), (0.0, 0.0), "a new list, from its start");
+        teardown(s);
+    }
+
     /// Verify that menu-bar stack state tracks the active photo and
     /// restores after dismissing a context menu opened on another photo.
     #[test]
@@ -1099,7 +1478,7 @@ mod tests {
         app.invoke_select(row(&s, cell(&s, 1)));
         press(app, "s");
         assert_eq!(rows(app), ["x0.tif", "x1.tif [2]", "x2.tif", "x4.tif"]);
-        app.invoke_stack_badge(row(&s, cell(&s, 1)));
+        app.invoke_stack_badge(row(&s, cell(&s, 1)), true);
         seen.clear();
         for _ in 0..2 {
             app.invoke_step(1, false);
@@ -1469,7 +1848,7 @@ mod tests {
             let mut newer = greycard_library::stacks::Stack::new(vec![r(2), r(3)]);
             older.made = 10;
             newer.made = 20;
-            let dir = st.views.stacks.dir.clone().unwrap();
+            let dir = greycard_library::stacks::dir_in(&s.dir.join(crate::collections::DIR));
             newer.write(&dir).unwrap();
             older.write(&dir).unwrap();
             st.views.stacks = crate::stacks::Store::load(dir);
@@ -1564,5 +1943,276 @@ mod tests {
         );
         s.state.borrow_mut().views.collection_frames = None;
         teardown(s);
+    }
+
+    /// The stacks' files, whole, whatever their names.
+    fn whole(s: &Setup) -> Vec<String> {
+        let dir = greycard_library::stacks::dir_in(&s.dir.join(crate::collections::DIR));
+        let mut out: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Ctrl+Z after Ctrl+G and after Ctrl+Shift+G takes the one action
+    /// back, the list and the files as they were, and Ctrl+Shift+Z makes
+    /// it again; a rating given since goes first, as the later. A stack
+    /// put back over the frame on screen shows its top.
+    #[test]
+    fn stack_and_unstack_are_undone_and_redone_by_the_keys() {
+        let s = setup("undo-keys");
+        let app = &s.app;
+        let undo = || with_modifier(app, Key::Control, || press(app, "z"));
+        let redo = || {
+            with_modifier(app, Key::Control, || {
+                with_modifier(app, Key::Shift, || press(app, "Z"))
+            })
+        };
+        let plain = ["x0.tif", "x1.tif", "x2.tif", "x3.tif", "x4.tif"];
+        choose(&s, 1, &[3, 4]);
+        with_modifier(app, Key::Control, || press(app, "g"));
+        let stacked = whole(&s);
+        for _ in 0..2 {
+            undo();
+            assert_eq!(crate::testing::toast(app), "Undone");
+            assert_eq!(rows(app), plain);
+            assert!(whole(&s).is_empty());
+            wants_agree(&s);
+            redo();
+            assert_eq!(crate::testing::toast(app), "Redone");
+            assert_eq!(rows(app), ["x0.tif", "x1.tif [3]", "x2.tif"]);
+            assert_eq!(whole(&s), stacked);
+            wants_agree(&s);
+        }
+
+        // Another by hand, open; both taken apart in one step.
+        choose(&s, 0, &[2]);
+        app.invoke_stack_make();
+        press(app, "s");
+        let both = ["x0.tif [1/2]", "x2.tif [2/2]", "x1.tif [3]"];
+        assert_eq!(rows(app), both);
+        let were = whole(&s);
+        app.invoke_select_all();
+        app.invoke_stack_unmake();
+        assert_eq!(crate::testing::toast(app), "2 stacks unstacked");
+        assert_eq!(rows(app), plain);
+        // x4 rated since, then on screen as its stack comes back.
+        choose(&s, 4, &[]);
+        press(app, "3");
+        undo();
+        assert_eq!(crate::testing::toast(app), "Undo: No stars");
+        assert_eq!(rows(app), plain);
+        undo();
+        assert_eq!(rows(app), both);
+        assert_eq!(whole(&s), were);
+        assert_eq!(s.state.borrow().current, Some(cell(&s, 1)), "its top");
+        wants_agree(&s);
+        redo();
+        assert_eq!(rows(app), plain);
+        assert!(whole(&s).is_empty());
+        teardown(s);
+    }
+
+    /// In Develop the undo reaches a stack action over the open frame,
+    /// and none over others, as with the marks; in culling, the last one
+    /// done.
+    #[test]
+    fn develop_undoes_a_stack_action_on_the_open_frame_alone() {
+        let s = setup("undo-develop");
+        let app = &s.app;
+        choose(&s, 1, &[3]);
+        app.invoke_stack_make();
+        let stacked = whole(&s);
+        app.set_grid_open(false);
+        app.invoke_select(row(&s, cell(&s, 0)));
+        app.invoke_undo();
+        assert_eq!(whole(&s), stacked, "x0 is in no step");
+        app.invoke_select(row(&s, cell(&s, 1)));
+        app.invoke_undo();
+        assert!(whole(&s).is_empty());
+        app.invoke_redo();
+        assert_eq!(whole(&s), stacked);
+        app.invoke_select(row(&s, cell(&s, 0)));
+        crate::panel::cull::enter_cull(&mut s.state.borrow_mut(), app, 1);
+        app.invoke_undo();
+        assert!(whole(&s).is_empty(), "culling's is the last done");
+        teardown(s);
+    }
+
+    /// Frames the window moved out of the folder between an Unstack and
+    /// its undo come back in no stack.
+    #[test]
+    fn a_frame_moved_out_since_is_not_put_back() {
+        let s = setup("undo-moved-out");
+        let app = &s.app;
+        choose(&s, 1, &[2, 4]);
+        app.invoke_stack_make();
+        app.invoke_stack_unmake();
+        assert!(whole(&s).is_empty());
+        {
+            let mut st = s.state.borrow_mut();
+            let x2 = st.file_by_path(&s.files[2]).unwrap();
+            crate::panel::cull::drop_files(&mut st, app, &s.worker, &[x2], "moved".into());
+        }
+        app.invoke_undo();
+        assert_eq!(on_disk(&s), [["x1.tif", "x4.tif"]]);
+        assert_eq!(rows(app), ["x0.tif", "x1.tif [2]", "x3.tif"]);
+        teardown(s);
+    }
+
+    /// A stack the writer found gone leaves the list on screen, though an
+    /// undo that changed nothing came before the window heard of it.
+    #[test]
+    fn a_stack_found_gone_leaves_the_rows_after_an_idle_undo() {
+        let s = setup("undo-lost");
+        let app = &s.app;
+        choose(&s, 1, &[2]);
+        app.invoke_stack_make();
+        let made = s.state.borrow().views.stacks.list[0].id.clone();
+        choose(&s, 3, &[4]);
+        app.invoke_stack_make();
+        {
+            let mut st = s.state.borrow_mut();
+            let store = std::mem::take(&mut st.views.stacks);
+            st.views.stacks = store.threaded(|| {});
+            let other = st.views.stacks.list.iter().find(|l| l.id != made);
+            let other = other.unwrap().id.clone();
+            // Taken apart by hand: the undo of the last Stack has nothing
+            // to put back.
+            st.views.stacks.remove_at(&other, &[1]);
+            settle(&mut st, app, &s.worker);
+            assert!(st.views.stacks.wait());
+            let dir = greycard_library::stacks::dir_in(&s.dir.join(crate::collections::DIR));
+            std::fs::remove_file(greycard_library::stacks::file_of(&dir, &made)).unwrap();
+            st.views.stacks.set_open(&made, true);
+            assert!(st.views.stacks.wait());
+        }
+        assert_eq!(rows(app), ["x0.tif", "x1.tif [2]", "x3.tif", "x4.tif"]);
+        app.invoke_undo();
+        lost_elsewhere(&s.state, app, &s.worker);
+        assert_eq!(
+            rows(app),
+            ["x0.tif", "x1.tif", "x2.tif", "x3.tif", "x4.tif"]
+        );
+        teardown(s);
+    }
+
+    /// The same where a pass brings copies that show nothing of the
+    /// stacks: revisions alone of one that is here, then those and a
+    /// collection. Each writes a stack, and says nothing changed.
+    #[test]
+    fn a_stack_found_gone_leaves_the_rows_after_a_pass_of_revisions() {
+        use greycard_library::carry::{Item, read_folder};
+        for with_a_collection in [false, true] {
+            let s = setup(&format!("pass-lost-{with_a_collection}"));
+            let app = &s.app;
+            choose(&s, 1, &[2]);
+            app.invoke_stack_make();
+            let made = s.state.borrow().views.stacks.list[0].id.clone();
+            choose(&s, 3, &[4]);
+            app.invoke_stack_make();
+            let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let called = || calls.load(std::sync::atomic::Ordering::SeqCst);
+            let mut theirs = {
+                let mut st = s.state.borrow_mut();
+                let store = std::mem::take(&mut st.views.stacks);
+                let heard = calls.clone();
+                st.views.stacks = store.threaded(move || {
+                    heard.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                });
+                let stacks = &mut st.views.stacks;
+                let dir = greycard_library::stacks::dir_in(&s.dir.join(crate::collections::DIR));
+                std::fs::remove_file(greycard_library::stacks::file_of(&dir, &made)).unwrap();
+                stacks.set_open(&made, true);
+                assert!(stacks.wait());
+                stacks.list.iter().find(|l| l.id != made).unwrap().clone()
+            };
+            // Its top changed and put back elsewhere: the same stack, with
+            // two revisions more.
+            let other = theirs.id.clone();
+            for at in [2, 3] {
+                theirs.refs.swap(0, 1);
+                theirs.stamp(at, "elsewhere");
+            }
+            let theirs_revs = theirs.lineage.revs.clone();
+            let shoot = s.files[0].parent().unwrap();
+            greycard_library::carry::put(shoot, &Item::Stack(theirs)).unwrap();
+            if with_a_collection {
+                let mut picks = crate::collections::Collection::new("Picks");
+                let hint = crate::collections::hint_of(&s.files[0]);
+                picks.refs = vec![Reference {
+                    hash: "h0".into(),
+                    hint,
+                    version: None,
+                }];
+                picks.stamp(1, "elsewhere");
+                greycard_library::carry::put(shoot, &Item::Collection(picks)).unwrap();
+            }
+            let before = called();
+            crate::panel::carried::landed(&s.state, app, &read_folder(shoot));
+            {
+                let st = s.state.borrow();
+                assert!(st.views.stacks.wait());
+                let revs = &st.views.stacks.stack(&other).unwrap().lineage.revs;
+                assert!(theirs_revs.iter().all(|r| revs.contains(r)), "taken in");
+                let picks = usize::from(with_a_collection);
+                assert_eq!(st.views.collections.list.len(), picks);
+            }
+            assert!(called() > before, "the window is called again");
+            lost_elsewhere(&s.state, app, &s.worker);
+            assert_eq!(rows(app), ["x0.tif", "x1.tif", "x2.tif", "x3.tif [2]"]);
+            teardown(s);
+        }
+    }
+
+    /// How long the window's thread is held by Unstack over a whole list
+    /// and by its undo and redo, the choosing and the list made again
+    /// with them, carried copies on: timed, not judged. The counts as in
+    /// `stacks::timing`.
+    #[test]
+    #[ignore = "a timing, for a person to read"]
+    fn a_long_list_unstacked_undone_and_redone() {
+        let counts = std::env::var("GREYCARD_STACK_COUNTS").unwrap_or("200,5000".into());
+        for n in counts.split(',').map(|n| n.parse::<usize>().unwrap()) {
+            let s = setup_of("timing", n * 2);
+            let app = &s.app;
+            let stacks = s.files.chunks(2).map(|two| {
+                let of = |p: &PathBuf| Reference {
+                    hash: String::new(),
+                    hint: greycard_library::collections::hint_of(p),
+                    version: None,
+                };
+                two.iter().map(of).collect()
+            });
+            {
+                let mut st = s.state.borrow_mut();
+                st.views.stacks.make_all(stacks.collect());
+                let collections = s.dir.join(crate::collections::DIR);
+                let carrier = crate::carried::Carrier::start(&collections, None);
+                let store = std::mem::take(&mut st.views.stacks);
+                st.views.stacks = store.threaded(|| {});
+                st.views.stacks.carrier = Some(std::sync::Arc::new(carrier));
+                settle(&mut st, app, &s.worker);
+            }
+            app.invoke_select(0);
+            app.invoke_select_all();
+            let timed = |what: &str, act: &dyn Fn()| {
+                let started = std::time::Instant::now();
+                act();
+                eprintln!("{n} stacks, {what}: {:?} held", started.elapsed());
+                s.state.borrow().views.stacks.wait();
+            };
+            let held = || s.state.borrow().views.stacks.list.len();
+            timed("unstacked", &|| app.invoke_stack_unmake());
+            assert_eq!(held(), 0);
+            timed("undone", &|| app.invoke_undo());
+            assert_eq!(held(), n);
+            timed("redone", &|| app.invoke_redo());
+            assert_eq!(held(), 0);
+            teardown(s);
+        }
     }
 }

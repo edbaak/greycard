@@ -672,6 +672,45 @@ fn the_whole_print_meets_the_reference_at_two_sizes() {
     }
 }
 
+/// The whole print meets the reference at the pitch each film format
+/// gives a 24 megapixel frame, 35 mm to 8 × 10 inches: from blurs on the
+/// coarse grids to ones under a pixel. Held as
+/// [`the_whole_print_meets_the_reference_at_two_sizes`] holds it.
+#[test]
+fn the_whole_print_meets_the_reference_at_every_formats_pitch() {
+    let Some(ctx) = context() else { return };
+    let pack = pack();
+    let (w, h) = (330, 220);
+    let img = scene(w, h);
+    for mm in [35.0, 56.0, 70.0, 84.0, 120.0, 245.0] {
+        let pitch = pixel_um(mm, 6000, 4000);
+        for grain in [false, true] {
+            let mut sp = SpatialParams::for_film(&pack.profiles["test_film"], pitch, 0x5EED);
+            if !grain {
+                sp.grain = None;
+            }
+            let f = film(&pack, "test_film", &Params::new(), &sp);
+            let cpu = f.render(&img, Path::Folded, 4);
+            let gpu = print_on_gpu(&ctx, &f, &img);
+            assert!(ctx.film_print_held() <= Context::film_print_bytes(w, h));
+            let (worst, share, mean, line) = print_apart(&gpu, &cpu.data, w, h);
+            println!(
+                "{mm} mm, {pitch:.1} µm, grain {grain}: the worst {worst:.2e}, {:.3}% past 1e-4",
+                100.0 * share
+            );
+            match fresh_draw(&f, &img, &cpu.data) {
+                Some(fresh) => {
+                    assert!(share < 0.01, "{mm}: {:.3}%", 100.0 * share);
+                    assert!(worst <= fresh, "{mm}: {worst} against {fresh}");
+                    assert!(line <= 0.5, "{mm}: {line}");
+                    assert!(mean.abs() < 1e-4, "{mm}: {mean}");
+                }
+                None => assert!(worst <= 1e-4, "{mm}: {worst:.2e}"),
+            }
+        }
+    }
+}
+
 /// A filter in front of the lens on the GPU: the whole print of a
 /// black and white film through each filter, on a pack whose colors
 /// are their own light, meets the reference as the unfiltered print

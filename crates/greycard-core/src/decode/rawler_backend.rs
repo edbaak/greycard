@@ -281,16 +281,16 @@ fn camera_names() -> &'static [(String, String)] {
 /// A body's names in the decoder's table of cameras: the make as the
 /// EXIF spells it and cleaned, and each model the same way, its own
 /// first and then the names it is sold under elsewhere.
-struct Names {
-    make: String,
-    clean_make: String,
-    models: Vec<(String, String)>,
+pub(crate) struct Names {
+    pub(crate) make: String,
+    pub(crate) clean_make: String,
+    pub(crate) models: Vec<(String, String)>,
 }
 
 /// Every body in the decoder's table. rawler's `Camera` keeps no
 /// aliases (its loader makes each alias a camera of its own), so we
 /// read them from the table it is built from, which it publishes.
-fn bodies() -> &'static [Names] {
+pub(crate) fn bodies() -> &'static [Names] {
     static BODIES: std::sync::OnceLock<Vec<Names>> = std::sync::OnceLock::new();
     BODIES.get_or_init(|| {
         let table = match ::rawler::decoders::CAMERAS_TOML.parse::<toml::Table>() {
@@ -326,6 +326,27 @@ fn bodies() -> &'static [Names] {
                 }
             })
             .collect()
+    })
+}
+
+/// A lens's names in the decoder's table: its maker, its model, the two
+/// as one, and the name a file's EXIF has for it where the table is
+/// keyed by one (empty where it is keyed by an id).
+pub(crate) struct LensNames {
+    pub(crate) make: String,
+    pub(crate) model: String,
+    pub(crate) name: String,
+    pub(crate) exif: String,
+}
+
+/// Every lens in the decoder's table, a lens once for each mount and id
+/// it is listed under.
+pub(crate) fn lens_names() -> impl Iterator<Item = LensNames> {
+    ::rawler::lens::get_lenses().iter().map(|l| LensNames {
+        make: l.lens_make.clone(),
+        model: l.lens_model.clone(),
+        name: l.lens_name.clone(),
+        exif: l.identifiers.name.clone().unwrap_or_default(),
     })
 }
 
@@ -1966,6 +1987,10 @@ fn decode_source(source: &RawSource) -> Result<(RawFrame, RawMetadata)> {
     if let Some(stops) = frame.shot.exposure_lift.filter(|s| *s != 0.0) {
         log::info!("exposed {stops:.1} stops under its rendering by its dynamic range");
     }
+    if takes_camera_whites(&frame, decoder.format_hint()) {
+        frame.shot.camera_whites = super::canon_whites::canon_whites(source.buf());
+        log::debug!("the camera's own presets: {:?}", frame.shot.camera_whites);
+    }
     // After the shot: the table reads its ISO and exposure, and the
     // maker note's capture modes.
     if decoder.format_hint() == ::rawler::decoders::FormatHint::CR3 {
@@ -2011,6 +2036,19 @@ fn decode_source(source: &RawSource) -> Result<(RawFrame, RawMetadata)> {
         );
     }
     Ok((frame, metadata))
+}
+
+/// Whether the camera's own white balance presets are gains on this
+/// frame's samples: a Canon mosaic's the camera has not balanced. A
+/// reduced-size CR2 is samples the camera has already worked on, and we
+/// have none to check its gains on. A CR2's multiple exposure is a
+/// mosaic already balanced, which rawler gives as-shot gains of one,
+/// while its table still holds the presets' gains.
+fn takes_camera_whites(frame: &RawFrame, hint: ::rawler::decoders::FormatHint) -> bool {
+    use ::rawler::decoders::FormatHint;
+    matches!(hint, FormatHint::CR3 | FormatHint::CR2)
+        && matches!(frame.layout, SensorLayout::Cfa(_))
+        && frame.as_shot_coefficients != Some([1.0; 3])
 }
 
 /// One of a DNG's IFDs, `None` for every other format. rawler hands
@@ -2435,6 +2473,7 @@ pub(crate) fn shot_of(metadata: &RawMetadata) -> Shot {
         focus_point: None,
         exposure_lift: None,
         pixels_per_site: None,
+        camera_whites: Default::default(),
     }
 }
 
@@ -3252,7 +3291,7 @@ fn as_shot(wb: [f32; 4]) -> Option<[f64; 3]> {
 // its own.
 #[allow(clippy::items_after_test_module)]
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -4574,7 +4613,7 @@ mod tests {
     thread_local! {
         /// Set, every call [`guarded`] makes panics, as rawler did on
         /// a damaged file before it learned to refuse it.
-        pub(super) static RAWLER_PANICS: std::cell::Cell<bool> =
+        pub(in crate::decode) static RAWLER_PANICS: std::cell::Cell<bool> =
             const { std::cell::Cell::new(false) };
     }
 
@@ -6740,6 +6779,7 @@ mod tests {
             long_exposure_nr: Some(0),
             dual_pixel_raw: Some(0),
             hdr: Some(0),
+            bracket: Some(0),
             aspect: Some((0, frame.0, frame.1)),
         }
     }
@@ -6755,6 +6795,24 @@ mod tests {
         frame.shot.iso = Some(iso);
         frame.shot.exposure_time = Some(t);
         frame
+    }
+
+    /// The camera's presets are for a Canon mosaic as the sensor left
+    /// it: not for one the camera balanced (a multiple exposure), for
+    /// three samples a pixel, or for another format.
+    #[test]
+    fn the_cameras_presets_are_for_samples_it_has_not_balanced() {
+        use ::rawler::decoders::FormatHint;
+        let mut frame = canon_frame("EOS 5D Mark III", 2048.0, 15000.0, 100, 0.01);
+        frame.as_shot_coefficients = Some([2.0, 1.0, 1.5]);
+        assert!(takes_camera_whites(&frame, FormatHint::CR2));
+        assert!(takes_camera_whites(&frame, FormatHint::CR3));
+        assert!(!takes_camera_whites(&frame, FormatHint::DNG));
+        let mut balanced = frame.clone();
+        balanced.as_shot_coefficients = Some([1.0; 3]);
+        assert!(!takes_camera_whites(&balanced, FormatHint::CR2));
+        frame.layout = SensorLayout::Linear;
+        assert!(!takes_camera_whites(&frame, FormatHint::CR2));
     }
 
     /// A measured capture gets its saturation; another body, ISO,
@@ -9631,6 +9689,11 @@ pub struct Probe {
     pub fnumber: Option<f64>,
     /// How the camera was set to take it, beyond the exposure.
     pub taking: crate::raw::Taking,
+    /// EXIF `ExposureMode`, the tag's own number: 0 auto, 1 manual,
+    /// 2 auto bracket. A bracket shot in manual may say 1 (Canon's does).
+    pub exposure_mode: Option<u16>,
+    /// EXIF `BodySerialNumber`, trimmed; none where it is blank.
+    pub body_serial: Option<String>,
     /// When the frame was taken, as the file spells it:
     /// `DateTimeOriginal`, or `CreateDate` when only that is there,
     /// in EXIF's `YYYY:MM:DD HH:MM:SS`. Not parsed here; a consumer
@@ -9722,6 +9785,8 @@ impl Probe {
                 white_balance: exif.white_balance,
                 light_source: exif.light_source,
             },
+            exposure_mode: exif.exposure_mode,
+            body_serial: text(&exif.serial_number),
             taken,
             milliseconds,
             orientation: exif

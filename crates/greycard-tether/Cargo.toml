@@ -1,0 +1,24 @@
+[package]
+name = "greycard-tether"
+version.workspace = true
+description = "Camera tethering for greycard: PTP, a USB transport, and the Canon, Fujifilm, Nikon, and Sony vendor operations"
+license = "GPL-3.0-or-later"
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+log.workspace = true
+# USB in Rust alone, no libusb. The transport on Linux; macOS and
+# Windows compile it, and want transports of their own.
+nusb = "0.2.10"
+thiserror.workspace = true
+
+[dev-dependencies]
+# The probe example's arguments and log.
+clap.workspace = true
+tracing-subscriber.workspace = true

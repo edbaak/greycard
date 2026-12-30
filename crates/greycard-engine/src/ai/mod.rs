@@ -45,6 +45,7 @@ mod fill_disk;
 mod fill_mark;
 mod mattes;
 mod memory;
+mod merge_room;
 mod models;
 mod parts;
 mod rasters;
@@ -115,14 +116,19 @@ pub struct Ai {
     /// What is free of the machine's memory beside the editor for the
     /// window's fills now, as the worker reckons it
     /// ([`Ai::set_fill_room`]): on unified memory the remove's way is
-    /// fitted to it, and the shelf's bases let go for it. None outside a
-    /// round of the window's fills.
+    /// fitted to it, the other models' guards count it, and the shelf's
+    /// bases are let go for it. None outside a round of the window's
+    /// fills and, on unified memory, the open frame's develops and masks.
     fill_room: Option<crate::memory::Beside>,
     /// What the system could give without swapping as a round of the
     /// window's fills began ([`Ai::set_fill_available`]): on unified
     /// memory off Apple's hardware no removal is fitted past it, read
     /// at each round, never held from the remove's load.
     fill_available: Option<u64>,
+    /// The open frame's learned pair, and its bytes, lent for a learned
+    /// mask on unified memory ([`Ai::lend_pair`]): the first to go for a
+    /// model short of room ([`Ai::fit_shared`]).
+    pair_lent: Option<(crate::walk::DroppedPair, u64)>,
     /// The worker's other models (a set's, the masks' of frames not
     /// open, a person's looked for), lent for a round of the window's
     /// fills ([`Ai::lend_others`]): idle on the worker's thread while it
@@ -355,6 +361,15 @@ pub struct Ai {
     /// large for it ([`fill_ram`]).
     #[cfg(any(test, feature = "testing"))]
     pub(crate) ram_by_test: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Each room the worker lent for a develop or a mask on unified
+    /// memory ([`Ai::set_fill_room`]), for a test.
+    #[cfg(any(test, feature = "testing"))]
+    pub rooms_lent_by_test: Vec<crate::memory::Beside>,
+    /// The machine a model's room is counted on where its GPU shares the
+    /// memory ([`Ai::fit_shared`]), as a test has it; `None` is a card's,
+    /// whatever machine runs the test.
+    #[cfg(any(test, feature = "testing"))]
+    pub machine_by_test: Option<SharedMachine>,
     /// Whether the adapter's shaders take 16-bit floats, as a test has
     /// it, in place of the adapter's answer; `None` asks the adapter.
     #[cfg(any(test, feature = "testing"))]
@@ -568,6 +583,7 @@ impl Ai {
             fills_queued: false,
             fill_room: None,
             fill_available: None,
+            pair_lent: None,
             lent: Vec::new(),
             elsewhere: Vec::new(),
             shelf_let_go: None,
@@ -637,6 +653,10 @@ impl Ai {
             fill_by_test: None,
             #[cfg(any(test, feature = "testing"))]
             ram_by_test: None,
+            #[cfg(any(test, feature = "testing"))]
+            machine_by_test: None,
+            #[cfg(any(test, feature = "testing"))]
+            rooms_lent_by_test: Vec::new(),
             #[cfg(any(test, feature = "testing"))]
             f16_by_test: None,
             #[cfg(any(test, feature = "testing"))]

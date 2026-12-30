@@ -2,7 +2,7 @@
 // was shot at, the undo and redo buttons, and the scopes.
 
 import { Theme } from "../theme.slint";
-import { NameTip, PanelButton, Segmented, ClipMark, SliderHold, AltView, HeldKeys, Typing } from "../controls.slint";
+import { NameTip, PanelButton, Segmented, ClipMark, SliderHold, AltView, HeldKeys, Typing, ValueDrag } from "../controls.slint";
 import { ScopeMark } from "../structs.slint";
 
 // Crisp vector graticule, skin-tone line, and Rec.709 75% targets and
@@ -499,11 +499,18 @@ export component PanelHead inherits VerticalLayout {
                 property <float> start;
                 // A click moves nothing: a drag starts past the dead zone the
                 // sliders' handles have, and from its edge.
-                property <length> dead-zone: 4px;
                 property <bool> dragging;
                 property <length> from-x;
+                // Shift moves the tone a tenth as far, like a slider.
+                // When Shift is pressed or released mid-drag, the drag
+                // measures from the pointer's last position and the
+                // value there.
+                property <bool> fine-held;
+                property <bool> fine;
+                property <length> last-x;
                 mouse-cursor: MouseCursor.ew-resize;
                 pointer-event(e) => {
+                    self.fine-held = e.modifiers.shift;
                     if (self.holding && (e.kind == PointerEventKind.cancel
                             || (e.kind == PointerEventKind.up && e.button == PointerEventButton.left))) {
                         self.holding = false;
@@ -528,14 +535,21 @@ export component PanelHead inherits VerticalLayout {
                 moved => {
                     if (self.holding && SliderHold.held && self.width > 0px) {
                         if (!self.dragging) {
-                            if (abs(self.mouse-x - self.pressed-x) <= self.dead-zone) { return; }
+                            if (abs(self.mouse-x - self.pressed-x) <= ValueDrag.dead-zone) { return; }
                             self.dragging = true;
                             self.from-x = self.pressed-x
-                                + (self.mouse-x > self.pressed-x ? self.dead-zone : -self.dead-zone);
+                                + (self.mouse-x > self.pressed-x ? ValueDrag.dead-zone : -ValueDrag.dead-zone);
+                            self.fine = self.fine-held;
+                        } else if (self.fine-held != self.fine) {
+                            self.start = root.tone-value(self.held);
+                            self.from-x = self.last-x;
+                            self.fine = self.fine-held;
                         }
+                        self.last-x = self.mouse-x;
                         // Full histogram width maps to 4 EV, or 60% (full range) for Blacks.
                         root.set-tone(self.held, self.start
-                            + (self.mouse-x - self.from-x) / self.width * (self.held == 0 ? 0.6 : 4));
+                            + (self.mouse-x - self.from-x) / self.width * (self.held == 0 ? 0.6 : 4)
+                                * (self.fine ? ValueDrag.fine-gain : 1));
                     }
                 }
                 if self.has-hover || self.holding: Rectangle {

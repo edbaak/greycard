@@ -495,6 +495,8 @@ export component Viewport inherits Rectangle {
     in property <string> picture-pill;
     /// Status plate busy meter, excluding develops covered by the Developing pill.
     in property <bool> plate-busy: root.busy;
+    /// The plate's bar slides by the jobs' clock.
+    in property <bool> plate-stepped;
     property <string> plate-words: root.placeholder && root.placeholder-status != "" ? root.placeholder-status : root.status;
     property <bool> plate-up: !root.plate-hidden
         && (root.plate-words != "" || root.plate-busy || root.filling || root.sync-note != "");
@@ -2273,6 +2275,7 @@ export component Viewport inherits Rectangle {
             height: 3px;
             ground: Theme.over-track;
             sliding: true;
+            stepped: root.plate-stepped;
             slide-share: 0.4;
         }
         // The fill's bar, the camera match's: filled to the steps made.

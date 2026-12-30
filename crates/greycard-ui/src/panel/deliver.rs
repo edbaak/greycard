@@ -198,11 +198,13 @@ pub(crate) fn read_sheet(app: &App) -> Sheet {
         quality: app.get_export_quality(),
         size: app.get_export_size().into(),
         custom: app.get_export_custom().into(),
+        enlarge: app.get_export_enlarge().into(),
         space: app.get_export_space().into(),
         embed: app.get_export_embed(),
         sharpen: app.get_export_sharpen().into(),
         on_exists: app.get_export_on_exists().into(),
         subfolder: app.get_export_subfolder().into(),
+        place: app.get_export_place().into(),
         name: app.get_export_name().into(),
         metadata: app.get_export_metadata().into(),
         mark: app.get_export_mark().into(),
@@ -234,11 +236,13 @@ pub(crate) fn show_sheet(app: &App, s: &Sheet) {
     app.set_export_quality(s.quality);
     app.set_export_size(s.size.as_str().into());
     app.set_export_custom(s.custom.as_str().into());
+    app.set_export_enlarge(s.enlarge.as_str().into());
     app.set_export_space(s.space.as_str().into());
     app.set_export_embed(s.embed);
     app.set_export_sharpen(s.sharpen.as_str().into());
     app.set_export_on_exists(s.on_exists.as_str().into());
     app.set_export_subfolder(s.subfolder.as_str().into());
+    app.set_export_place(s.place().into());
     app.set_export_name(s.name.as_str().into());
     app.set_export_metadata(s.metadata.as_str().into());
     app.set_export_mark(s.mark.as_str().into());
@@ -335,13 +339,22 @@ fn keep_presets(st: &State, app: &App) {
     });
 }
 
-/// The folder an export of `raw` writes to when the sheet names no
-/// subfolder: the one the sheet's Folder row shows and its chooser
-/// opens on. The folder last chosen, else the folder of `raw`. The
-/// disk is not asked here, on the window's thread: whether the folder
-/// still takes files is looked at where it is about to be written to
-/// (`check_folder`), and a chooser opened on one gone since opens on
-/// its nearest parent (`export::ask`).
+/// The one folder an export with `sheet` writes to, and the Output
+/// folder row shows: the last chosen, when the sheet goes to a folder.
+/// None when each frame goes beside its own original, as it does until a
+/// folder is chosen.
+pub(crate) fn output_folder(st: &State, sheet: &Sheet) -> Option<PathBuf> {
+    st.work
+        .export_last_folder
+        .clone()
+        .filter(|_| sheet.takes_folder())
+}
+
+/// The folder a chooser opens on with `raw` on screen: the one last
+/// chosen, else the folder of `raw`. The disk is not asked here, on the
+/// window's thread: whether the folder still takes files is looked at
+/// where it is about to be written to (`check_folder`), and a chooser
+/// opened on one gone since opens on its nearest parent (`export::ask`).
 pub(crate) fn sheet_folder(st: &State, raw: &Path) -> PathBuf {
     st.work
         .export_last_folder
@@ -821,8 +834,8 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 .unwrap_or_default();
             // The listing held, never a walk of the directory here.
             crate::panel::assets::profiles_opened(&mut st);
-            st.develop.profile_tone_for = None;
-            st.develop.looks = greycard_edit_io::looks::list();
+            crate::panel::by_name::frame_opened(&mut st);
+            crate::panel::assets::take_looks(&mut st);
             // Looked at on each open, so a look or a profile an edit
             // names, changed by hand since, is caught here too.
             crate::edited::looks_moved(&mut st);
@@ -834,6 +847,7 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             // After the directory is read, not before: `show_edit`
             // ran earlier in this arm, when there was nothing to list.
             show_looks_again(&st, app);
+            crate::panel::assets::looks_wanted(&mut st, app);
             app.set_shot_camera(shot.camera.as_str().into());
             app.set_shot_exposure(shot.exposure.as_str().into());
             crate::panel::cull::show_style(&st, app);
@@ -1357,7 +1371,8 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 let under = line(None);
                 crate::panel::plate::landed(&mut st, app, status, under, done);
             } else {
-                show_hint(app, &mut st, &picking_hint(picking.as_str()));
+                let hint = picking_hint(&st, picking.as_str());
+                show_hint(app, &mut st, &hint);
                 crate::panel::plate::unstand(&mut st);
             }
             // Its line goes to the log; the status line says what shows.
@@ -2218,7 +2233,14 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 .work
                 .export_held
                 .retain(|(of, i, _)| !(Arc::ptr_eq(of, &set) && *i == index));
-            crate::panel::edit_in::frame_done(&mut state.borrow_mut(), app, &set, &done);
+            {
+                // Before Edit in lets go of its set, which is not counted.
+                let mut st = state.borrow_mut();
+                if exporting(&st, &set) {
+                    crate::panel::export_reveal::frame_done(&mut st, &set, &done);
+                }
+                crate::panel::edit_in::frame_done(&mut st, app, &set, &done);
+            }
             match done {
                 queue::Done::Exported {
                     path,
@@ -2295,14 +2317,10 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 .filter(|(of, _, _)| Arc::ptr_eq(of, &set) && set.total == 1)
                 .map(|(_, line, held)| (line, held));
             let held = one.as_ref().is_some_and(|(_, held)| *held);
-            let line = one.map(|(line, _)| line).unwrap_or_else(|| {
-                queue::finished_line(
-                    &tally,
-                    set.total,
-                    &set.place(),
-                    set.started.elapsed().as_secs_f64(),
-                )
-            });
+            let seconds = set.started.elapsed().as_secs_f64();
+            let line = one
+                .map(|(line, _)| line)
+                .unwrap_or_else(|| queue::finished_line(&tally, set.total, &set.place(), seconds));
             // Said on the terminal without -v when not all went.
             if tally.failed.is_empty() && tally.canceled == 0 {
                 tracing::info!("export: {line}");
@@ -2322,11 +2340,25 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                     .as_ref()
                     .is_some_and(|r| r.set.as_ref().is_some_and(|s| Arc::ptr_eq(s, &set)));
                 if !queued {
-                    ended(&mut st, app, &line, held || !plain(&tally));
+                    ended(
+                        &mut st,
+                        app,
+                        &line,
+                        held || !plain(&tally),
+                        set.is_canceled(),
+                    );
                 }
             }
             if let Some(id) = st.work.jobs.of_set(&set) {
-                st.work.jobs.finish(id, set.is_canceled(), line.clone());
+                // Its row lists the failures under its line, to be read
+                // after the card has gone or the next set has ended.
+                let said = if tally.failed.is_empty() {
+                    line.clone()
+                } else {
+                    queue::finished_counts(&tally, set.total, &set.place(), seconds)
+                };
+                st.work.jobs.keep_failures(id, &tally.failed);
+                st.work.jobs.finish(id, set.is_canceled(), said);
                 st.work.jobs.show(app);
             }
             // The queue's entry: what is left of it kept, and the next
@@ -2354,14 +2386,16 @@ pub(crate) fn plain(tally: &queue::Tally) -> bool {
 /// over the earlier file said in the line or not. The card is up
 /// in every view, so the end is said there alone: the status line's
 /// step on the way, and a status line that says the same (a queue's
-/// why, taken from it), are taken off.
-pub(crate) fn ended(st: &mut State, app: &App, line: &str, held: bool) {
+/// why, taken from it), are taken off. `stopped` when it did not run to
+/// its end: what it wrote is then shown only when asked for.
+pub(crate) fn ended(st: &mut State, app: &App, line: &str, held: bool, stopped: bool) {
     way_done(st, app);
     if app.get_status() == line {
         app.set_status("".into());
     }
     app.set_export_line(line.into());
     app.set_export_ended_held(held);
+    crate::panel::export_reveal::ended(st, app, stopped);
     app.set_export_ended(true);
 }
 
@@ -2980,6 +3014,10 @@ fn start_set_answered(
     // the way here ("exporting to FOLDER...") is done with.
     way_done(st, app);
     app.set_export_ended(false);
+    // A queue's batch: its run began the count (`export_queue::run`).
+    if st.work.queue_run.is_none() {
+        crate::panel::export_reveal::begun(st, app);
+    }
     app.set_export_line(
         tr!("exporting {n} frame..." | "exporting {n} frames..." % frames.len()).into(),
     );
@@ -3126,38 +3164,31 @@ fn wire_subfolder(app: &App) {
     app.on_export_subfolder_problem(|typed| Sheet::subfolder_shown(&typed).1.into());
 }
 
-/// What the sheet's Folder row says for a Subfolder field reading
-/// `typed`, the frame on screen and room for `room` characters: the
-/// subfolder beside each original when one is typed, else the folder
-/// Export writes to ([`sheet_folder`]), cut at the front so its leaf
-/// shows. Empty for a subfolder the export refuses (the line under the
-/// field says why) and with no frame.
-pub(crate) fn folder_line(st: &State, typed: &str, room: usize) -> String {
-    let (sub, problem) = Sheet::subfolder_shown(typed);
-    if !problem.is_empty() {
-        return String::new();
-    }
-    if !sub.is_empty() {
-        let beside = tr!(" beside each original");
-        let left = room.saturating_sub(beside.chars().count()).max(4);
-        return format!("{}{beside}", Sheet::elide_front(&sub, left));
-    }
-    let Some(raw) = st.current.and_then(|c| st.path_at(c)) else {
-        return String::new();
+/// The folder the sheet's Output folder row shows for `place`, with room
+/// for `room` characters: the one Export writes to ([`output_folder`]),
+/// cut at the front so its leaf shows. Empty when each frame goes beside
+/// its own original, which the row says in words.
+pub(crate) fn folder_line(st: &State, place: &str, room: usize) -> String {
+    let sheet = Sheet {
+        place: place.into(),
+        ..Sheet::default()
     };
-    Sheet::elide_front(&sheet_folder(st, raw).display().to_string(), room.max(4))
+    output_folder(st, &sheet)
+        .map(|f| Sheet::elide_front(&f.display().to_string(), room.max(4)))
+        .unwrap_or_default()
 }
 
 /// The sheet's line under Name: the file the set's first frame is
-/// written as under `pattern`, in the subfolder `typed` or the folder
-/// the Folder row shows, in the format `format` names and under the
-/// Metadata `metadata` names. The name asked for, before the policy looks
+/// written as under `pattern`, where `place` and the subfolder `typed`
+/// put it, in the format `format` names and under the Metadata
+/// `metadata` names. The name asked for, before the policy looks
 /// at what is there, but for a camera's file in the frame's own folder,
 /// which moves it on whatever the policy. Empty with no frame.
 pub(crate) fn name_example(
     st: &State,
     pattern: &str,
     typed: &str,
+    place: &str,
     format: &str,
     metadata: &str,
 ) -> String {
@@ -3185,15 +3216,16 @@ pub(crate) fn name_example(
         format: format.into(),
         metadata: metadata.into(),
         subfolder: typed.into(),
+        place: place.into(),
         ..Sheet::default()
     };
     let sub = sheet.subfolder().ok().flatten();
-    let folder = sub.is_none().then(|| sheet_folder(st, source));
-    let base = match (&folder, &sub) {
-        (Some(f), _) => f.clone(),
-        (None, Some(s)) => source.parent().unwrap_or(Path::new("")).join(s),
-        (None, None) => source.parent().unwrap_or(Path::new("")).to_path_buf(),
+    let folder = output_folder(st, &sheet);
+    let mut base = match &folder {
+        Some(f) => f.clone(),
+        None => source.parent().unwrap_or(Path::new("")).to_path_buf(),
     };
+    base.extend(&sub);
     let version = frame_version(st, c);
     queue::named_as(
         &[(source.clone(), version.as_ref().map(|v| v.name.clone()))],
@@ -3352,9 +3384,8 @@ thread_local! {
 }
 
 /// The Folder row's Choose button: the chooser, on the folder the row
-/// shows. A folder chosen is where exports go from now on, and a typed
-/// subfolder is cleared, since it would otherwise still win. An export
-/// whose folder is still being looked at is overtaken: its answer is
+/// shows. A folder chosen is where exports go from now on, into a
+/// typed subfolder there, until the row's Reset. An export whose folder is still being looked at is overtaken: its answer is
 /// dropped, and Export is pressed again for the new folder.
 fn choose_export_folder(state: &Rc<Shared>, app: &App) {
     let start = {
@@ -3389,10 +3420,8 @@ fn choose_export_folder(state: &Rc<Shared>, app: &App) {
         let mut line = match chosen {
             Ok(Some(folder)) => {
                 remember_export_last_folder(&mut st, app, &folder);
-                if !app.get_export_subfolder().trim().is_empty() {
-                    app.set_export_subfolder("".into());
-                    show_edited(app, &st.work.export_presets);
-                }
+                app.set_export_place(sheet::IN_FOLDER.into());
+                show_edited(app, &st.work.export_presets);
                 tr!("exports go to {folder}", folder = folder.display())
             }
             Ok(None) => tr!("the export folder is as it was"),
@@ -3473,6 +3502,9 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                 Some(crate::jobs::Kind::Import) => app.invoke_import_stop(),
                 Some(crate::jobs::Kind::Match) => app.invoke_match_cancel(),
                 Some(crate::jobs::Kind::Archive) => app.invoke_archive_cancel(),
+                Some(crate::jobs::Kind::Merge) => {
+                    crate::panel::merge::stop(&mut state.borrow_mut(), &app, id);
+                }
                 Some(crate::jobs::Kind::Film) => {
                     crate::panel::film_data::stop(&mut state.borrow_mut(), &app);
                 }
@@ -3497,24 +3529,25 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
     wire_subfolder(app);
     {
         let state = state.clone();
-        app.on_export_folder_line(move |typed, _name, _index, _turn, room| {
+        app.on_export_folder_line(move |place, _turn, room| {
             // Read while the state is lent out (a layout asked for from
-            // inside a borrow), it says nothing rather than panic.
+            // inside a borrow), it names no place rather than panic, or
+            // say the files go beside each original when they do not.
             let Ok(st) = state.try_borrow() else {
-                return slint::SharedString::default();
+                return "\u{2026}".into();
             };
-            folder_line(&st, &typed, room.max(0) as usize).into()
+            folder_line(&st, &place, room.max(0) as usize).into()
         });
     }
     {
         let state = state.clone();
         app.on_export_name_example(
-            move |pattern, typed, format, metadata, _name, _index, _count, _turn| {
+            move |pattern, typed, place, format, metadata, _name, _index, _count, _turn| {
                 // As the Folder row: nothing while the state is lent out.
                 let Ok(st) = state.try_borrow() else {
                     return slint::SharedString::default();
                 };
-                name_example(&st, &pattern, &typed, &format, &metadata).into()
+                name_example(&st, &pattern, &typed, &place, &format, &metadata).into()
             },
         );
         app.on_export_name_refused(|pattern| export_name::refused(&pattern));
@@ -3737,7 +3770,7 @@ pub(crate) enum With {
     Dialog,
     /// Use an explicit `MenuSheet` from the top bar's Export menu without
     /// reading or modifying the Export dialog's fields. `folder` is the chosen
-    /// destination, or `None` when the sheet specifies a subfolder.
+    /// destination, or `None` when the sheet goes beside each original.
     Menu {
         menu: Box<MenuSheet>,
         folder: Option<PathBuf>,
@@ -3795,10 +3828,10 @@ pub(crate) fn export_frames_with(
             return;
         }
     }
-    let Some((raw, _, frames, _)) = pressed_frames(state, app, pressed, frames) else {
+    let Some((_, _, frames, _)) = pressed_frames(state, app, pressed, frames) else {
         return;
     };
-    export_gathered(state, app, raw, frames, with);
+    export_gathered(state, app, frames, with);
 }
 
 /// The frames of a set, each as `set_frames` gives it: the file, the
@@ -3897,11 +3930,10 @@ pub(crate) fn pressed_frames_as(
 }
 
 /// The export of what [`pressed_frames`] took, as a set whatever its
-/// size, with no dialog: with a subfolder on the sheet, into it beside
-/// each frame; else into the folder the sheet's Folder row shows for
-/// `raw`, or the one the menu's chooser gave, each frame under its
-/// own name there.
-fn export_gathered(state: &Rc<Shared>, app: &App, raw: PathBuf, frames: SetFrames, with: With) {
+/// size, with no dialog: beside each original, or into the folder the
+/// sheet's Output folder row shows or the menu's chooser gave, and into
+/// the sheet's subfolder there, each frame under its own name.
+fn export_gathered(state: &Rc<Shared>, app: &App, frames: SetFrames, with: With) {
     let (menu, chosen) = match with {
         With::Dialog => (None, None),
         With::Menu { menu, folder } => (Some(menu), folder),
@@ -3928,20 +3960,22 @@ fn export_gathered(state: &Rc<Shared>, app: &App, raw: PathBuf, frames: SetFrame
     }
     // The editor names every file, so the sheet's policy holds for
     // each, the frame on screen as much as a set.
-    if let Some(sub) = sub {
+    let picked = chosen.is_some();
+    let to = chosen.or_else(|| output_folder(&state.borrow(), sheet));
+    let Some(folder) = to else {
         let mut st = state.borrow_mut();
         let stems = set_stems(&st, &frames, &name);
         let set = Pending {
             frames,
             folder: None,
-            sub: Some(sub),
+            sub,
             settings,
             preset,
             stems,
         };
         start_or_ask(&mut st, app, set, on_exists);
         return;
-    }
+    };
     // Into the folder the Folder row shows, with no dialog, once it
     // is known to take files: one that is gone or will not take them
     // is said, and the chooser asked instead, so the files never go
@@ -3950,8 +3984,6 @@ fn export_gathered(state: &Rc<Shared>, app: &App, raw: PathBuf, frames: SetFrame
     // A folder the menu's chooser gave is the last folder once it is
     // known to take files, never before, so a refused one leaves Ctrl+E
     // and the next chooser where they were.
-    let picked = chosen.is_some();
-    let folder = chosen.unwrap_or_else(|| sheet_folder(&state.borrow(), &raw));
     // The frames' edits held while the export waits, so a switch
     // flipped back keeps the state its record will need
     // (`Line::record_rested`): by a token the waiting closures own, so
@@ -3985,7 +4017,7 @@ fn export_gathered(state: &Rc<Shared>, app: &App, raw: PathBuf, frames: SetFrame
         let set = Pending {
             frames,
             folder: Some(folder),
-            sub: None,
+            sub,
             settings,
             preset,
             stems,

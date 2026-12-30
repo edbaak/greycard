@@ -1392,6 +1392,32 @@ fn a_flow_brush_is_the_same_on_cpu_and_gpu() {
     assert!(mean <= 0.5 / 255.0, "mean {mean}");
 }
 
+#[test]
+fn a_flow_brush_and_fill_frame_coexist_on_cpu_and_gpu() {
+    use greycard_edit::brush::{Op, Raster, Stroke};
+    let image = field();
+    let aspect = image.height as f32 / image.width as f32;
+    let mut stroke = Stroke::new(Op::Subtract, 0.08, 0.4, 0.8);
+    stroke.dab_flow = Some(0.5);
+    stroke.points = vec![[0.5, aspect / 2.0]];
+    let strokes = vec![stroke];
+    let brush = RasterRef(Arc::new(Raster::of(&strokes, aspect)));
+    let mut local = local_of(vec![
+        (Shape::FillFrame {}, Mode::Add),
+        (Shape::Brush { strokes }, Mode::Add),
+    ]);
+    local.rasters = vec![None, Some(brush)];
+    assert_eq!(local.weight_sampled(0.0, 0.0, None), 1.0);
+    assert!(local.weight_sampled(0.5, aspect / 2.0, None) < 1.0);
+    let Some((device, queue)) = device("the Flow brush and fill frame GPU check") else {
+        return;
+    };
+    let (worst, mean) = gpu_against_cpu(&device, &queue, &image, &[local], 0.0, true);
+    eprintln!("Flow and fill frame, GPU against CPU: max {worst:.4}, mean {mean:.5}");
+    assert!(worst <= 3.0 / 255.0, "max {worst}");
+    assert!(mean <= 0.5 / 255.0, "mean {mean}");
+}
+
 /// The shader's linear gradient eases out of both ends as `Shape::at`
 /// does (issue 182), across the frame, down it, and at a slant: a
 /// straight ramp is ten levels and more out of the eased one over
@@ -9642,7 +9668,7 @@ fn a_frame_past_the_edge_is_drawn_as_the_export_writes_it() {
     let frame = g.frame(sw, sh, None);
     let mut view = View::blank();
     view.center = (sw / 2.0, sh / 2.0);
-    view.matrix = g.matrix();
+    view.matrix = g.matrix(sw, sh);
     view.persp = g.perspective(sw, sh);
     view.plane = g.plane_size(sw, sh);
     view.cubic = g.resamples();
@@ -9663,6 +9689,164 @@ fn a_frame_past_the_edge_is_drawn_as_the_export_writes_it() {
         lit += usize::from(file > 100);
     }
     assert!(black > 20 && lit > 500, "{black} black, {lit} lit");
+}
+
+/// A desqueezed frame is in the window what the export writes, pixel for
+/// pixel at 1:1, lying and on end, odd sides among them, alone, cropped,
+/// and under an angle, a tilt, and a quarter turn, with a gradient, a
+/// radial, and a brushed mask on it: the shader reads the CPU's map.
+#[test]
+fn a_desqueezed_frame_is_drawn_as_the_export_writes_it() {
+    use greycard_edit::geometry::Geometry;
+    use greycard_render::export::{self, Format, Pixels, Settings};
+    let Some((device, queue)) = device("the window against the export, desqueezed") else {
+        return;
+    };
+    for (w, h) in [(61usize, 40usize), (40, 61)] {
+        let mut data = Vec::with_capacity(w * h * 3);
+        for y in 0..h {
+            for x in 0..w {
+                let (x, y) = (x as f32, y as f32);
+                data.extend_from_slice(&[
+                    0.2 + 0.12 * (x * 0.35).sin(),
+                    0.2 + 0.12 * (y * 0.3).cos(),
+                    0.2 + 0.1 * ((x + y) * 0.2).sin(),
+                ]);
+            }
+        }
+        let image = WorkingImage {
+            width: w,
+            height: h,
+            data,
+        };
+        for geometry in [
+            Geometry {
+                desqueeze: 1.33,
+                ..Geometry::default()
+            },
+            Geometry {
+                desqueeze: 2.0,
+                ..Geometry::default()
+            },
+            Geometry {
+                desqueeze: 1.5,
+                ..Geometry::default()
+            },
+            Geometry {
+                desqueeze: 1.5,
+                turns: 3,
+                crop: Some(greycard_edit::geometry::Crop::of([0.13, 0.217, 0.87, 0.7])),
+                ..Geometry::default()
+            },
+            Geometry {
+                desqueeze: 1.5,
+                turns: 1,
+                flip: true,
+                angle: 5.0,
+                vertical: 8.0,
+                horizontal: -4.0,
+                ..Geometry::default()
+            },
+        ] {
+            let mut edit = greycard_edit::Edit {
+                geometry,
+                ..greycard_edit::Edit::default()
+            };
+            let aspect = h as f32 / w as f32;
+            let mut stroke =
+                greycard_edit::brush::Stroke::new(greycard_edit::brush::Op::Add, 0.1, 0.5, 1.0);
+            stroke.points = vec![[0.3, 0.7 * aspect], [0.8, 0.5 * aspect]];
+            for (i, shape) in [
+                Shape::Linear {
+                    from: [0.1, 0.0],
+                    to: [0.6, 0.3 * aspect],
+                    curvature: 0.0,
+                },
+                Shape::Radial {
+                    center: [0.6, 0.4 * aspect],
+                    radius: [0.3, 0.15],
+                    angle: 25.0,
+                    feather: 0.7,
+                },
+                Shape::Brush {
+                    strokes: vec![stroke],
+                },
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let mut look = Look::default();
+                look.light.exposure = [0.5, -0.8, 0.7][i];
+                edit.adjustments.push(greycard_edit::Adjustment {
+                    id: i as u64 + 1,
+                    mask: Mask {
+                        components: vec![Component {
+                            shape,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                    look,
+                    ..Default::default()
+                });
+            }
+            let g = &edit.geometry;
+            let framed = greycard_render::geometry::apply(&image, g).unwrap();
+            let written = export::render(
+                &framed,
+                &edit,
+                &greycard_edit::NoStores,
+                (w as u32, h as u32),
+                &Settings {
+                    format: Format::Png,
+                    ..Settings::default()
+                },
+                &Default::default(),
+                1.0,
+                None,
+                greycard_render::finish::Source::SCENE,
+                None,
+                None,
+            );
+            let Pixels::Eight(bytes) = &written.pixels else {
+                panic!("eight bits asked for");
+            };
+            let mut renderer = Renderer::new(&device, &queue);
+            renderer.upload(&Halves::from_image(&image, None));
+            let (sw, sh) = (w as f32, h as f32);
+            let frame = g.frame(sw, sh, None);
+            assert_eq!(
+                (written.width as f32, written.height as f32),
+                frame.size,
+                "{g:?}"
+            );
+            let mut view = View::blank();
+            view.locals = edit
+                .adjustments
+                .iter()
+                .map(|a| {
+                    let rasters = greycard_render::finish::rasterize(&a.mask, aspect, |_| None);
+                    Local::of(a, aspect, rasters, None)
+                })
+                .collect();
+            view.center = (frame.size.0 / 2.0, frame.size.1 / 2.0);
+            view.matrix = g.matrix(sw, sh);
+            view.persp = g.perspective(sw, sh);
+            view.plane = g.plane_size(sw, sh);
+            view.cubic = g.resamples();
+            view.frame_origin = frame.origin;
+            view.frame_size = frame.size;
+            let drawn = analysis_shot(&mut renderer, written.width, written.height, &view);
+            let mut far = 0;
+            for (i, p) in drawn.pixels().enumerate() {
+                for c in 0..3 {
+                    far = far.max(p[c].abs_diff(bytes[i * 3 + c]));
+                }
+            }
+            // A rounding and the dither.
+            assert!(far <= 3, "{far} off at most, {w}x{h} {g:?}");
+        }
+    }
 }
 
 /// The scopes of a frame let past the picture's edge count the picture
@@ -9693,7 +9877,7 @@ fn the_scopes_of_a_frame_past_the_edge_count_the_picture_only() {
     let frame = g.frame(sw, sh, None);
     let mut view = View::blank();
     view.center = (sw / 2.0, sh / 2.0);
-    view.matrix = g.matrix();
+    view.matrix = g.matrix(sw, sh);
     view.persp = g.perspective(sw, sh);
     view.plane = g.plane_size(sw, sh);
     view.cubic = g.resamples();
@@ -9750,7 +9934,7 @@ fn peaking_does_not_take_the_edge_of_the_picture_for_focus() {
     let frame = g.frame(sw, sh, None);
     let mut view = View::blank();
     view.center = (sw / 2.0, sh / 2.0);
-    view.matrix = g.matrix();
+    view.matrix = g.matrix(sw, sh);
     view.persp = g.perspective(sw, sh);
     view.plane = g.plane_size(sw, sh);
     view.cubic = g.resamples();

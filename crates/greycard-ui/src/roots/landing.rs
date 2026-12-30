@@ -1,15 +1,15 @@
 //! A read landed on the window's thread.
 
-use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
 
+use super::align::{Was, align};
 use super::{
-    Brought, Found, Purpose, View, empty_view, loading_done, merge, read_order, refresh_view, show,
+    Bringing, Brought, Found, Purpose, View, empty_view, let_go, loading_done, merge, read_order,
+    refresh_view, show,
 };
 use crate::panel::browser::{open_loaded, rebuild_browser};
-use crate::rows::Held;
 use crate::worker::Worker;
 use crate::{App, Shared, rows, tr};
 
@@ -26,8 +26,10 @@ pub(super) fn land(state: &Rc<Shared>, app: &App, worker: &Rc<Worker>, found: Fo
         said,
         fresh,
         held,
+        under,
         from_disk,
         rows,
+        cameras,
         select,
         offline,
         readable,
@@ -68,25 +70,13 @@ pub(super) fn land(state: &Rc<Shared>, app: &App, worker: &Rc<Worker>, found: Fo
     // tiles are made again for its mark all the same.
     let paired = {
         let mut st = state.borrow_mut();
-        if st.views.view_generation == generation
-            && let Some(listed) = &files
-        {
-            // A JPEG that is a frame of this list itself (a collection
-            // holding it, put there while the JPEGs were listed apart)
-            // is no raw's companion here: no mark for it, no picture
-            // from it, and a move or a delete of the raw leaves it.
-            let listed: HashSet<&PathBuf> = listed.iter().collect();
-            let next: HashMap<PathBuf, Vec<PathBuf>> = companions
-                .into_iter()
-                .map(|(raw, with)| {
-                    let with: Vec<PathBuf> =
-                        with.into_iter().filter(|c| !listed.contains(c)).collect();
-                    (raw, with)
-                })
-                .filter(|(_, with)| !with.is_empty())
-                .collect();
-            let changed = st.views.companions != next;
-            st.views.companions = next;
+        if st.views.view_generation == generation && files.is_some() {
+            let changed = st.views.companions != companions;
+            let count = companions.len();
+            let_go(
+                std::mem::replace(&mut st.views.companions, companions),
+                count,
+            );
             changed
         } else {
             false
@@ -182,6 +172,26 @@ pub(super) fn land(state: &Rc<Shared>, app: &App, worker: &Rc<Worker>, found: Fo
             if state.borrow().views.view_generation != generation {
                 return;
             }
+            // The folder the launch restored, with nothing under it in the
+            // index (one made again, or a folder not indexed yet), or no
+            // index to read: the last photo's folder, from the disk.
+            let last = {
+                let mut st = state.borrow_mut();
+                let restored = st.launch.restored.take();
+                let last = st.launch.last_folder.take();
+                last.filter(|_| {
+                    restored.as_ref() == Some(&view) && files.as_ref().is_none_or(|f| f.is_empty())
+                })
+            };
+            if let Some(dir) = last {
+                tracing::info!(
+                    "library: nothing under the folder restored; opening the last folder {}",
+                    dir.display()
+                );
+                state.borrow_mut().views.library.awaiting = false;
+                crate::panel::browser::open_folder(state, app, worker, &dir);
+                return;
+            }
             // No list to be had (a folder with nothing in it, or not a
             // folder; the index unreadable): said, and the list left as
             // it was.
@@ -225,7 +235,14 @@ pub(super) fn land(state: &Rc<Shared>, app: &App, worker: &Rc<Worker>, found: Fo
                 st.views.view = view;
                 loading_done(&mut st.views.library, app);
             }
-            open_loaded(state, app, worker, files, held, rows.is_some(), select);
+            let known = rows.is_some();
+            let_go(rows, files.len());
+            let_go(fresh, files.len());
+            let held = match held {
+                Bringing::List(held) => held,
+                Bringing::New(_) => unreachable!("an open's read brings its list"),
+            };
+            open_loaded(state, app, worker, files, held, known, select);
             crate::panel::queue_view::landed(state, app, generation);
             let mut st = state.borrow_mut();
             st.views.library.awaiting = false;
@@ -264,22 +281,24 @@ pub(super) fn land(state: &Rc<Shared>, app: &App, worker: &Rc<Worker>, found: Fo
             let ours = state.borrow().views.view_generation == generation;
             let mut rebuilt = false;
             if let (true, Some(files)) = (ours, files) {
-                let read: HashMap<PathBuf, Held> = fresh.into_iter().zip(held).collect();
+                let read = match held {
+                    Bringing::New(read) => read,
+                    Bringing::List(_) => unreachable!("a merge's read brings what is new"),
+                };
                 // A file new to the list since the read was asked for
                 // has no sidecar here: read again, rather than merged
                 // with a blank one a save would write over its own.
-                let whole = {
-                    let st = state.borrow();
-                    let have: HashSet<&PathBuf> = st.files.iter().collect();
-                    files
-                        .iter()
-                        .all(|f| have.contains(f) || read.contains_key(f))
-                };
+                let was = align(&files, &state.borrow().files);
+                let whole = (files.iter().zip(&was))
+                    .all(|(f, was)| *was != Was::New || read.contains_key(f));
                 if whole {
                     let brought = Brought {
                         read,
                         seen: on_screen,
                         rows,
+                        was: Some(was),
+                        under: Some(under),
+                        cameras: Some(cameras),
                     };
                     let (next, changed) =
                         merge(&mut state.borrow_mut(), app, worker, files, brought);

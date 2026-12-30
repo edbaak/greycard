@@ -183,7 +183,7 @@ export component PanelButton inherits Rectangle {
     if root.has-menu: Image {
         x: root.width - root.chevron-w + Theme.space-2;
         source: @image-url("../icons/chevron-down.svg");
-        colorize: !root.enabled ? Theme.text-muted : root.primary ? #101010 : Theme.text-secondary;
+        colorize: !root.enabled ? Theme.text-muted : root.primary && root.destructive ? Theme.on-warn : root.primary ? Theme.on-accent : Theme.text-secondary;
         width: Theme.icon;
         height: Theme.icon;
     }

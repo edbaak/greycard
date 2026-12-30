@@ -8,8 +8,9 @@
 //!
 //! Over the whole frame at the develop's own size, so a viewport at any
 //! zoom and an export at any size see the one print: the spatial passes
-//! are sized in microns on a 35 mm frame ([`FORMAT_MM`]), so a binned
-//! picture (the edit's pictures) is the same print at a coarser pitch.
+//! are sized in microns on a frame of the edit's format ([`format_mm`]),
+//! so a binned picture (the edit's pictures) is the same print at a
+//! coarser pitch.
 //! On a device where the walk has one ([`apply_on_device`]), the CPU's
 //! ([`apply`]) its fallback and its reference.
 //!
@@ -27,6 +28,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use greycard_core::image::WorkingImage;
+use greycard_edit::FilmFormat;
 pub use greycard_film::Pack;
 use greycard_film::exposure::{self, GreyMatch};
 use greycard_film::frame::pixel_um;
@@ -35,13 +37,29 @@ use greycard_film::{
     COUPLERS, EXTRA_PROFILES, Film, Image, LensFilter, Model, ModelCache, Params, Path,
     SPEKTRAFILM, SpatialParams, Store,
 };
-use greycard_render::finish::FilmPrint;
+use greycard_render::finish::{FilmPrint, PrintedOn};
 
 /// Mid grey, linear.
 const MID_GREY: f64 = 0.18;
-/// The format the passes' microns are laid on: a 35 mm frame's long
-/// edge, millimeters.
+/// A 35 mm frame's long edge as the passes' microns are laid on it,
+/// millimeters: upstream's round number for 36, kept so every edit from
+/// before the formats prints as it did.
 pub const FORMAT_MM: f64 = 35.0;
+
+/// The long edge the passes' microns are laid on for each format,
+/// millimeters: the frame a camera or a holder leaves exposed, about,
+/// not the film's own edge. The picture's long edge is laid on it
+/// whatever the picture's shape.
+pub fn format_mm(format: FilmFormat) -> f64 {
+    match format {
+        FilmFormat::Mm35 => FORMAT_MM,
+        FilmFormat::SixSix => 56.0,
+        FilmFormat::SixSeven => 70.0,
+        FilmFormat::SixNine => 84.0,
+        FilmFormat::FourFive => 120.0,
+        FilmFormat::EightTen => 245.0,
+    }
+}
 /// The grain's and the glare's seed: one for every edit, so a frame's
 /// grain is the same at every develop of it.
 pub const SEED: u64 = 0x6772_6579_6361_7264;
@@ -126,7 +144,7 @@ static READING: Mutex<()> = Mutex::new(());
 /// The first takes a moment, and a call while another thread reads it
 /// waits for that read: the window asks [`pack_if_loaded`].
 pub fn pack() -> Option<Arc<Pack>> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     if let Some(read) = overridden() {
         return read.flatten();
     }
@@ -197,7 +215,7 @@ fn read_pack() -> Option<Arc<Pack>> {
 
 /// The pack once [`pack`] has read it; none before, never waiting.
 pub fn pack_if_loaded() -> Option<Arc<Pack>> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     if let Some(read) = overridden() {
         return read.flatten();
     }
@@ -214,7 +232,7 @@ pub fn pack_if_loaded() -> Option<Arc<Pack>> {
 /// Whether [`pack`] has read the store yet, there being a pack or not;
 /// never waiting.
 pub fn pack_read() -> bool {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     if let Some(read) = overridden() {
         return read.is_some();
     }
@@ -225,7 +243,7 @@ pub fn pack_read() -> bool {
     PACK.read().unwrap_or_else(|e| e.into_inner()).is_some()
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 thread_local! {
     /// The pack's read as a test on this thread has it, over the
     /// process's ([`with_read`]).
@@ -233,15 +251,15 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 fn overridden() -> Option<Option<Option<Arc<Pack>>>> {
     READ_BY_TEST.with(|r| r.borrow().clone())
 }
 
 /// `f` with the pack's read, on this thread, as `read`: none for a read
 /// that has not answered, `Some(None)` for one that found no pack.
-#[cfg(test)]
-pub(crate) fn with_read<R>(read: Option<Option<Arc<Pack>>>, f: impl FnOnce() -> R) -> R {
+#[cfg(any(test, feature = "testing"))]
+pub fn with_read<R>(read: Option<Option<Arc<Pack>>>, f: impl FnOnce() -> R) -> R {
     let was = READ_BY_TEST.with(|r| r.replace(Some(read)));
     let out = f();
     READ_BY_TEST.with(|r| *r.borrow_mut() = was);
@@ -520,6 +538,15 @@ pub fn lens_filter(f: greycard_edit::LensFilter) -> LensFilter {
     }
 }
 
+/// The edit's own name for it, back from [`lens_filter`].
+fn edit_filter(f: LensFilter) -> greycard_edit::LensFilter {
+    greycard_edit::LensFilter::ALL
+        .iter()
+        .copied()
+        .find(|e| lens_filter(*e) == f)
+        .unwrap_or_default()
+}
+
 /// The models' parts of one pack, kept between builds.
 struct Models {
     pack_id: String,
@@ -663,6 +690,9 @@ pub struct FilmStage {
     pub scan: bool,
     /// The filter in front of the lens.
     pub filter: LensFilter,
+    /// The film's size, which the passes' microns are laid on
+    /// ([`format_mm`]).
+    pub format: FilmFormat,
     /// The film's halation and grain as shares of its own, 0 to 2:
     /// at 0 the pass is not run.
     pub halation: f32,
@@ -676,6 +706,26 @@ pub struct FilmStage {
     /// passes are the whole frame's, seen as small ([`film_for`]). One
     /// for the frame's own.
     pub reduced_by: u32,
+}
+
+impl FilmStage {
+    /// What tells its print from another film's at the same exposure.
+    pub fn stock(&self) -> PrintedOn {
+        PrintedOn {
+            negative: self.negative.clone(),
+            paper: (!self.scan).then(|| self.paper.clone()),
+            filter: edit_filter(self.filter),
+            print_stops: self.print_stops,
+        }
+    }
+}
+
+/// What a develop of a raw under `film` prints it on: `Some(None)` where
+/// no film is printed here. None while that cannot be said without
+/// waiting ([`without_waiting`]): the pack's read or the pair's grey
+/// match still out.
+pub fn stock_here(film: &greycard_edit::Film) -> Option<Option<PrintedOn>> {
+    without_waiting(|| stage(film, 0.0).and_then(Result::ok).map(|s| s.stock()))
 }
 
 /// The stage for `film` with the scene at `scene_stops`, or why there
@@ -743,6 +793,7 @@ pub fn stage_with(
         },
         scan,
         filter: lens_filter(film.filter),
+        format: film.format,
         halation: film.halation_held(),
         grain: film.grain_held(),
         size: None,
@@ -750,12 +801,14 @@ pub fn stage_with(
     })
 }
 
-/// How a stage's film is made into a picture, for the log.
+/// How a stage's film is made into a picture, and its format, for the
+/// log.
 fn printed_on(stage: &FilmStage) -> String {
+    let format = stage.format.name();
     if stage.scan {
-        "scanned".into()
+        format!("{format}, scanned")
     } else {
-        format!("on {}", stage.paper)
+        format!("{format}, on {}", stage.paper)
     }
 }
 
@@ -782,7 +835,7 @@ fn film_for(pack: &Arc<Pack>, stage: &FilmStage, w: usize, h: usize) -> Result<F
     let profile = pack
         .profile(&stage.negative)
         .ok_or_else(|| format!("no stock {}", stage.negative))?;
-    let mut sp = SpatialParams::for_film(profile, pixel_um(FORMAT_MM, w, h), SEED)
+    let mut sp = SpatialParams::for_film(profile, pixel_um(format_mm(stage.format), w, h), SEED)
         .reduced_by(stage.reduced_by);
     // At its own amount each is its default to the bit.
     let at = |amount: f32| (amount > 0.0).then_some(f64::from(amount));
@@ -850,10 +903,10 @@ pub enum Applied {
 /// one pass, asking `give_way` before it starts and every
 /// [`ASK_EVERY`] while it runs: a yes stops the render within a row of
 /// each thread's, and nothing of it is kept. Not in bands: the passes
-/// reach a fifth of the long edge at any size (the couplers' 200 µm
-/// tail on a 35 mm frame), so a band would read most of the frame
-/// again. A stage with a [`FilmStage::size`] prints the frame taken
-/// down to it, at that size's pitch, and laid back up on the frame's.
+/// reach a fifth of the long edge at any size on 35 mm (the couplers'
+/// 200 µm tail), so a band would read most of the frame again. A stage
+/// with a [`FilmStage::size`] prints the frame taken down to it, at
+/// that size's pitch, and laid back up on the frame's.
 /// The seam a GPU version plugs in at: same stage, same picture.
 pub fn apply(
     image: WorkingImage,

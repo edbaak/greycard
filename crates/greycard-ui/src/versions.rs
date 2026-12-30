@@ -29,6 +29,7 @@ use greycard_edit::{Line, Sidecar};
 #[cfg(not(test))]
 use slint::ComponentHandle;
 
+use crate::sidecar_list::Sidecars;
 pub(crate) use crate::version_key::Key;
 use crate::worker::Worker;
 use crate::{App, State};
@@ -43,7 +44,7 @@ pub(crate) struct Cell {
 
 /// The cells `sidecars` make, in display order: each file's own, then
 /// its versions in the sidecar's order.
-pub(crate) fn cells_of(sidecars: &[Sidecar]) -> Vec<Cell> {
+pub(crate) fn cells_of(sidecars: &Sidecars) -> Vec<Cell> {
     let mut cells = Vec::with_capacity(sidecars.len());
     for (file, s) in sidecars.iter().enumerate() {
         cells.push(Cell {
@@ -67,7 +68,7 @@ pub(crate) fn cells_of(sidecars: &[Sidecar]) -> Vec<Cell> {
 /// since), and its cells need not stand together or start with its own.
 pub(crate) fn frames_kept(
     files: &[PathBuf],
-    sidecars: &[Sidecar],
+    sidecars: &Sidecars,
     frames: &[Key],
     once: bool,
 ) -> Vec<(Cell, usize)> {
@@ -451,7 +452,16 @@ pub(crate) fn refit_compare(st: &mut State, app: &App, compared: Option<(Compare
     }
 }
 
-/// [`settle`] at the next turn of the event loop, from a place that
+/// [`settle`] for a change nobody at the window made: the strip and the
+/// grid stay where they stood.
+fn settle_still(st: &mut State, app: &App, worker: &Worker) {
+    let stood = crate::panel::browser::views_stood(st, app);
+    if settle(st, app, worker) {
+        crate::panel::browser::hold_views(st, app, stood, None);
+    }
+}
+
+/// [`settle_still`] at the next turn of the event loop, from a place that
 /// holds cell numbers it goes on using (a read landing under a request,
 /// a row from the index): the list is not renumbered under it.
 pub(crate) fn settle_later(app: &App) {
@@ -477,7 +487,7 @@ thread_local! {
 pub(crate) fn settle_pending(st: &mut State, app: &App, worker: &Worker) -> usize {
     let asked = SETTLES_ASKED.with(|n| n.replace(0));
     if asked > 0 {
-        settle(st, app, worker);
+        settle_still(st, app, worker);
     }
     asked
 }
@@ -494,7 +504,7 @@ fn settle_at_next_turn(app: &App) {
             return;
         };
         let mut st = state.borrow_mut();
-        settle(&mut st, &app, &worker);
+        settle_still(&mut st, &app, &worker);
     });
 }
 
@@ -521,8 +531,50 @@ pub(crate) fn relist(
     let listed = crate::stacks::listed(st);
     let cells = st.wanted_cells_with(&listed);
     st.views.stacks_listed = listed;
-    let at: HashMap<Cell, usize> = st
-        .cells
+    let from = cells_were(&st.cells, &cells, st.files.len(), to_new_file);
+    carry(st, app, _worker, cells, &from)
+}
+
+/// Where each of the cells `next` was among `old`, whose files are now
+/// where `to_new_file` says, of `files`.
+fn cells_were(
+    old: &[Cell],
+    next: &[Cell],
+    files: usize,
+    to_new_file: &dyn Fn(usize) -> Option<usize>,
+) -> Vec<Option<usize>> {
+    if !crate::stacks::in_order(old) {
+        return cells_were_by_table(old, next, to_new_file);
+    }
+    // Each file's cells together: found from its first, with no table
+    // of every cell.
+    let mut first: Vec<Option<usize>> = vec![None; files];
+    for (i, c) in old.iter().enumerate() {
+        if (i == 0 || old[i - 1].file != c.file)
+            && let Some(first) = to_new_file(c.file).and_then(|f| first.get_mut(f))
+        {
+            *first = Some(i);
+        }
+    }
+    next.iter()
+        .map(|c| {
+            let start = first.get(c.file).copied().flatten()?;
+            let of = old[start].file;
+            let at = (old[start..].iter())
+                .take_while(|o| o.file == of)
+                .position(|o| o.version == c.version)?;
+            Some(start + at)
+        })
+        .collect()
+}
+
+/// [`cells_were`] for cells in any order.
+fn cells_were_by_table(
+    old: &[Cell],
+    next: &[Cell],
+    to_new_file: &dyn Fn(usize) -> Option<usize>,
+) -> Vec<Option<usize>> {
+    let at: HashMap<Cell, usize> = old
         .iter()
         .enumerate()
         .filter_map(|(i, c)| {
@@ -535,8 +587,7 @@ pub(crate) fn relist(
             ))
         })
         .collect();
-    let from: Vec<Option<usize>> = cells.iter().map(|c| at.get(c).copied()).collect();
-    carry(st, app, _worker, cells, &from)
+    next.iter().map(|c| at.get(c).copied()).collect()
 }
 
 /// The cells `cells` put in place of the list's, each new cell taking
@@ -685,15 +736,116 @@ mod tests {
         s
     }
 
+    /// Where each cell was, by its file's first and by a table of them
+    /// all: with files gone, come, and moved, versions made, deleted, and
+    /// in another order, and a list whose files are not all its cells'.
+    #[test]
+    fn cells_found_from_their_files_are_as_by_a_table() {
+        let cells = |of: &[(usize, &[&str])]| -> Vec<Cell> {
+            of.iter()
+                .flat_map(|(file, versions)| {
+                    std::iter::once(None)
+                        .chain(versions.iter().map(|v| Some(Arc::from(*v))))
+                        .map(|version| Cell {
+                            file: *file,
+                            version,
+                        })
+                })
+                .collect()
+        };
+        let old = cells(&[(0, &["a", "b"]), (1, &[]), (3, &["c"]), (4, &["d", "e"])]);
+        let next = cells(&[
+            (0, &["b", "a"]),
+            (1, &["x"]),
+            (2, &["c"]),
+            (3, &["e"]),
+            (9, &[]),
+        ]);
+        let ways: [&[Option<usize>]; 4] = [
+            &[Some(0), Some(1), Some(2), Some(3), Some(4)],
+            &[Some(1), None, Some(0), Some(2), Some(3)],
+            &[None; 5],
+            &[Some(3), Some(2), None, Some(1), Some(0)],
+        ];
+        for way in ways {
+            let to_new = |f: usize| way.get(f).copied().flatten();
+            assert_eq!(
+                cells_were(&old, &next, 5, &to_new),
+                cells_were_by_table(&old, &next, &to_new),
+                "{way:?}"
+            );
+        }
+    }
+
+    /// Any cells, files moved any way, versions come and gone, some cells
+    /// left out (a closed stack), and lists not in order (an open one).
+    #[test]
+    fn any_cells_are_found_as_by_a_table() {
+        // splitmix64, so a failure names its round.
+        let mut seed = 7u64;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) % n as u64) as usize
+        };
+        for round in 0..20_000 {
+            let n = 1 + next(20);
+            let mut cells = |files: &[usize], loose: bool| -> Vec<Cell> {
+                let mut out = Vec::new();
+                for &file in files {
+                    if next(8) > 0 {
+                        out.push(Cell {
+                            file,
+                            version: None,
+                        });
+                    }
+                    for v in 0..4 {
+                        if next(4) == 0 {
+                            let version = Some(Arc::from(format!("{v}")));
+                            out.push(Cell { file, version });
+                        }
+                    }
+                }
+                if loose && out.len() > 1 {
+                    let (a, b) = (next(out.len()), next(out.len()));
+                    out.swap(a, b);
+                }
+                out
+            };
+            let files: Vec<usize> = (0..n).collect();
+            let old = cells(&files, round % 3 == 0);
+            let news = cells(&files, round % 5 == 0);
+            let mut way: Vec<Option<usize>> = files.iter().map(|&f| Some(f)).collect();
+            for _ in 0..next(5) {
+                let (a, b) = (next(n), next(n));
+                way.swap(a, b);
+            }
+            for w in &mut way {
+                if next(6) == 0 {
+                    *w = None;
+                }
+            }
+            let to_new = |f: usize| way.get(f).copied().flatten();
+            assert_eq!(
+                cells_were(&old, &news, n, &to_new),
+                cells_were_by_table(&old, &news, &to_new),
+                "round {round}"
+            );
+        }
+    }
+
     /// A file's cells stand together, its own first, then its versions
     /// in the sidecar's order; a file without versions is one cell.
     #[test]
     fn cells_follow_the_sidecars() {
-        let sidecars = vec![
+        let sidecars: Sidecars = vec![
             Sidecar::default(),
             with_versions(&["Warm", "Cool"]),
             Sidecar::default(),
-        ];
+        ]
+        .into();
         let cells = cells_of(&sidecars);
         let files: Vec<usize> = cells.iter().map(|c| c.file).collect();
         assert_eq!(files, [0, 1, 1, 1, 2]);

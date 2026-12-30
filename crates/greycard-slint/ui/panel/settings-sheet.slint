@@ -92,7 +92,8 @@ export component SettingsSheet inherits Rectangle {
     in property <int> ui-scale-started;
     in property <bool> ui-scale-by-hand;
     callback ui-scale-changed();
-    /// The palette: "Charcoal", "Grey", "Light", or "Lambda" (`Theme`).
+    /// The palette: "Charcoal", "Grey", "Light", "Lambda", "Studio", or
+    /// "Studio Light" (`Theme`).
     in-out property <string> theme;
     callback theme-changed();
     /// The scroll bars: "Fade" or "Stay", and "Thin", "Medium", or
@@ -691,14 +692,18 @@ export component SettingsSheet inherits Rectangle {
                                 HorizontalLayout {
                                     spacing: Theme.space-2;
                                     theme-words := Text { accessible-role: none; text: @tr("Theme"); width: root.interface-label-w; color: Theme.text; font-size: Theme.font-sm; vertical-alignment: center; }
-                                    theme-row := Segmented {
-                                        height: Theme.input-height;
+                                    theme-box := IconChoice {
+                                        width: 160px;
                                         name: theme-words.text;
-                                        options: ["Charcoal", "Grey", "Light", "Lambda"];
-                                        labels: [@tr("Charcoal"), @tr("Grey"), @tr("theme" => "Light"), "Lambda"];
-                                        current <=> root.theme;
-                                        selected => { root.theme-changed(); }
+                                        options: ["Charcoal", "Grey", "Light", "Lambda", "Studio", "Studio Light"];
+                                        labels: [@tr("Charcoal"), @tr("Grey"), @tr("theme" => "Light"), "Lambda", "Studio", "Studio Light"];
+                                        current: root.theme;
+                                        selected(name) => {
+                                            root.theme = name;
+                                            root.theme-changed();
+                                        }
                                     }
+                                    Rectangle { horizontal-stretch: 1; }
                                 }
                                 HorizontalLayout {
                                     spacing: Theme.space-2;

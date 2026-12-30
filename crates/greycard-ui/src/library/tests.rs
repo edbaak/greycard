@@ -121,7 +121,7 @@ fn odd_state(app: &App, dir: &Path) -> State {
     writer.index_folder(dir, &mut |_| {}).unwrap();
     drop(writer);
     let mut st = State::empty(files, app);
-    st.sidecars = vec![Sidecar::default(); 3];
+    st.sidecars = vec![Sidecar::default(); 3].into();
     st.views.index_reader = Some(Library::open_read_only(&db).unwrap());
     refresh_ids(&mut st);
     assert!(
@@ -185,7 +185,7 @@ fn a_focal_stop_off_the_whole_millimeter_passes_its_own_terms() {
 fn state(app: &App, dir: &Path) -> State {
     let (files, sidecars, reader) = folder(dir);
     let mut st = State::empty(files, app);
-    st.sidecars = sidecars;
+    st.sidecars = sidecars.into();
     st.views.index_reader = Some(reader);
     refresh_ids(&mut st);
     st
@@ -262,6 +262,55 @@ fn a_facet_chip_filters_by_the_index_and_a_frame_without_a_row_stays() {
     crate::testing::remove_dir_retry(&dir);
 }
 
+/// A filter saved when a camera's JPEG and its raw were two chips still
+/// finds the camera: its one chip is on, by the name shown, and a press
+/// takes every spelling off.
+#[test]
+fn a_chip_picked_under_an_older_spelling_is_on_and_comes_off() {
+    let dir = scratch("respelled");
+    let app = crate::testing::window(5);
+    let mut st = state(&app, &dir);
+    let chips = |st: &mut State| -> Vec<(String, String, i32, bool)> {
+        counts(st, Facet::Camera);
+        narrowed_rows(st)
+            .into_iter()
+            .find(|r| r.code == filter::facet_slot(Facet::Camera) as i32)
+            .unwrap()
+            .chips
+            .iter()
+            .map(|c| (c.text.to_string(), c.key.to_string(), c.count, c.on))
+            .collect()
+    };
+    for old in ["Canon EOS R6m2", "Canon EOS R6 Mark II"] {
+        let at = filter::facet_slot(Facet::Camera);
+        st.views.filter.facets[at].push(old.into());
+    }
+    // The two R6s, and the fifth, which has no row.
+    assert_eq!(shown(&st), [0, 1, 4]);
+    let on: Vec<_> = chips(&mut st).into_iter().filter(|c| c.3).collect();
+    let [(text, key, 2, true)] = &on[..] else {
+        panic!("one chip on, of two frames: {on:?}");
+    };
+    assert_eq!(text, "Canon EOS R6 Mark II");
+    st.views.filter.toggle_facet(Facet::Camera, key);
+    assert!(st.views.filter.chosen(Facet::Camera).is_empty());
+    assert!(chips(&mut st).iter().all(|c| !c.3));
+
+    // `--filter` in the file's own spelling picks the chip.
+    st.launch.facets_wanted = vec![filter::Wanted {
+        facet: Facet::Camera,
+        value: "R6m2".into(),
+        exact: false,
+    }];
+    assert!(choose_wanted(&mut st));
+    assert_eq!(
+        st.views.filter.chosen(Facet::Camera),
+        ["Canon EOS R6 Mark II"]
+    );
+    drop(st);
+    crate::testing::remove_dir_retry(&dir);
+}
+
 /// A facet's count is how many frames hold each value among the
 /// frames the other groups leave, its own set aside: the meta
 /// rows' rule, and what one chip pressed alone would list.
@@ -270,26 +319,20 @@ fn a_facet_counts_what_the_other_tests_leave_and_its_own_is_set_aside() {
     let dir = scratch("counts");
     let app = crate::testing::window(5);
     let mut st = state(&app, &dir);
-    let sony = st
-        .views
-        .index_reader
-        .as_ref()
-        .unwrap()
-        .by_path(&st.files[3])
-        .unwrap()
-        .unwrap()
-        .exif
-        .camera;
     assert_eq!(
         counts(&mut st, Facet::Camera),
-        pairs(&[("Canon EOS R6m2", 2), ("Canon EOS R5", 1), (&sony, 1)])
+        pairs(&[
+            ("Canon EOS R6 Mark II", 2),
+            ("Canon EOS R5", 1),
+            ("Sony ILCE-7M4", 1)
+        ])
     );
     assert_eq!(
         counts(&mut st, Facet::Lens),
         pairs(&[
-            ("RF50mm F1.8 STM", 2),
+            ("RF 50mm F1.8 STM", 2),
             ("FE 24-70mm F2.8 GM II", 1),
-            ("RF35mm F1.4 L VCM", 1)
+            ("RF 35mm F1.4L VCM", 1)
         ])
     );
     // ISO and the focal length are ranges, and are not counted.
@@ -304,7 +347,7 @@ fn a_facet_counts_what_the_other_tests_leave_and_its_own_is_set_aside() {
     st.views.filter.stars = filter::Stars::AtLeast(3);
     assert_eq!(
         counts(&mut st, Facet::Camera),
-        pairs(&[("Canon EOS R5", 1), ("Canon EOS R6m2", 1)])
+        pairs(&[("Canon EOS R5", 1), ("Canon EOS R6 Mark II", 1)])
     );
     st.views.filter.stars = filter::Stars::default();
 
@@ -312,14 +355,18 @@ fn a_facet_counts_what_the_other_tests_leave_and_its_own_is_set_aside() {
     // group is set aside; the others narrow to the R6s.
     st.views
         .filter
-        .toggle_facet(Facet::Camera, "Canon EOS R6m2");
+        .toggle_facet(Facet::Camera, "Canon EOS R6 Mark II");
     assert_eq!(
         counts(&mut st, Facet::Camera),
-        pairs(&[("Canon EOS R6m2", 2), ("Canon EOS R5", 1), (&sony, 1)])
+        pairs(&[
+            ("Canon EOS R6 Mark II", 2),
+            ("Canon EOS R5", 1),
+            ("Sony ILCE-7M4", 1)
+        ])
     );
     assert_eq!(
         counts(&mut st, Facet::Lens),
-        pairs(&[("RF50mm F1.8 STM", 2)])
+        pairs(&[("RF 50mm F1.8 STM", 2)])
     );
     assert_eq!(counts(&mut st, Facet::Keyword), pairs(&[("harbor", 1)]));
 
@@ -458,7 +505,7 @@ fn the_kind_row_is_counted_from_the_paths_and_holds_a_frame_with_no_row() {
         .unwrap();
     let app = crate::testing::window(4);
     let mut st = State::empty(files, &app);
-    st.sidecars = vec![Sidecar::default(); 4];
+    st.sidecars = vec![Sidecar::default(); 4].into();
     st.views.index_reader = Some(Library::open_read_only(&db).unwrap());
     refresh_ids(&mut st);
     assert_eq!(st.views.index_ids[3], None, "the JPEG has no row");
@@ -526,7 +573,7 @@ fn the_kind_row_is_counted_from_the_paths_and_holds_a_frame_with_no_row() {
     drop(Library::open(&db).unwrap());
     let app = crate::testing::window(2);
     let mut st = State::empty(files, &app);
-    st.sidecars = vec![Sidecar::default(); 2];
+    st.sidecars = vec![Sidecar::default(); 2].into();
     st.views.index_reader = Some(Library::open_read_only(&db).unwrap());
     refresh_ids(&mut st);
     // The note is counted while a Metadata column is open.
@@ -551,7 +598,7 @@ fn a_chip_pressed_on_the_bar_narrows_the_browser() {
     let (state, _worker) = state_for(&app, files);
     {
         let mut st = state.borrow_mut();
-        st.sidecars = sidecars;
+        st.sidecars = sidecars.into();
         st.views.index_reader = Some(reader);
         refresh_ids(&mut st);
         crate::panel::browser::rebuild_browser(&mut st, &app);
@@ -5383,7 +5430,7 @@ fn columns_state(
     let (state, worker) = crate::testing::state_for(app, files);
     {
         let mut st = state.borrow_mut();
-        st.sidecars = sidecars;
+        st.sidecars = sidecars.into();
         st.views.index_reader = Some(reader);
         st.views.filter_columns = columns.to_vec();
         refresh_ids(&mut st);
@@ -6030,7 +6077,7 @@ fn narrowed_counts_over_a_hundred_thousand_frames_cost_the_refresh() {
     }
     let app = crate::testing::window(0);
     let mut st = State::empty(files, &app);
-    st.sidecars = vec![Sidecar::default(); N];
+    st.sidecars = vec![Sidecar::default(); N].into();
     st.views.index_reader = Some(Library::open_read_only(&db).unwrap());
     st.views.index_ids = (1..=N as i64).map(Some).collect();
     let best = |f: &mut dyn FnMut() -> f64| {
@@ -6100,7 +6147,7 @@ fn threaded_state(
     let (state, worker) = crate::testing::state_for(app, files);
     {
         let mut st = state.borrow_mut();
-        st.sidecars = sidecars;
+        st.sidecars = sidecars.into();
         st.views.index_reader = Some(reader);
         st.views.index_path = Some(dir.join("index").join("library.sqlite"));
         st.views.filter_columns = columns.to_vec();
@@ -6180,7 +6227,7 @@ fn the_camera_column_is_counted_off_the_windows_thread() {
     assert_eq!(land_narrowed_sent(&state, &app), 1);
     assert_eq!(
         sorted(values_at(&app, 0)),
-        ["Canon EOS R5", "Canon EOS R6m2", "SONY ILCE-7M4"],
+        ["Canon EOS R5", "Canon EOS R6 Mark II", "Sony ILCE-7M4"],
         "the folder's, landed"
     );
     assert_eq!(note(), "");
@@ -6189,14 +6236,14 @@ fn the_camera_column_is_counted_off_the_windows_thread() {
     show_filter_now(&state, &app);
     assert_eq!(
         sorted(values_at(&app, 0)),
-        ["Canon EOS R5", "Canon EOS R6m2", "SONY ILCE-7M4"],
+        ["Canon EOS R5", "Canon EOS R6 Mark II", "Sony ILCE-7M4"],
         "the counts held, until the new ones land"
     );
     assert_eq!(narrowed_sent(), 1);
     assert_eq!(land_narrowed_sent(&state, &app), 1);
     assert_eq!(
         sorted(values_at(&app, 0)),
-        ["Canon EOS R5", "Canon EOS R6m2"],
+        ["Canon EOS R5", "Canon EOS R6 Mark II"],
         "narrowed by the stars"
     );
     assert_eq!(narrowed_sent(), 0, "nothing more to ask");

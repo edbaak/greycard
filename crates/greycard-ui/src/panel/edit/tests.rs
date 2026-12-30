@@ -1246,6 +1246,11 @@ fn the_defringe_dropper_takes_the_pass_off_the_picture() {
     );
     assert!(edit.lens.defringe, "the edit itself is untouched");
 
+    // Nor is a film's print its input: Film is off with it.
+    let mut printed = edit.clone();
+    printed.film.enabled = true;
+    assert!(!edit_to_develop(&app, &printed).film.enabled);
+
     // Another dropper changes nothing about the develop.
     app.set_picking("White".into());
     assert!(edit_to_develop(&app, &edit).lens.defringe);
@@ -3624,7 +3629,7 @@ fn what_a_film_prints_by_is_developed_reduced() {
         assert_ne!(was, st.develop.edit, "moved");
         held_by(&mut st, &was)
     };
-    let print: [fn(&mut Edit); 5] = [
+    let print: [fn(&mut Edit); 6] = [
         |e| e.light.exposure += 0.2,
         |e| {
             e.effects.bloom.enabled = true;
@@ -3633,6 +3638,7 @@ fn what_a_film_prints_by_is_developed_reduced() {
         |e| e.film.exposure += 0.2,
         |e| e.film.grain_amount += 0.2,
         |e| e.film.halation_amount += 0.2,
+        |e| e.film.format = greycard_edit::FilmFormat::FourFive,
     ];
     for (i, moved) in print.into_iter().enumerate() {
         assert_eq!(by(true, moved), Some(2), "{i}");

@@ -94,6 +94,10 @@ pub(crate) struct Views {
     /// Whether the index's tests passed each file when the browser's
     /// list was last made (`filter::Frame::index`).
     pub(crate) index_passed: Vec<bool>,
+    /// Each file's names as its tiles say them, by file: made off the
+    /// window's thread for a list read, and here where one is missing or
+    /// another file's (`browser::see_titles`).
+    pub(crate) titles: Vec<crate::panel::browser::Title>,
     /// The folder pass the window last asked for, so a pass over a
     /// folder since left says nothing.
     pub(crate) index_generation: u64,

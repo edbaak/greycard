@@ -526,7 +526,7 @@ fn scalar_value(
             .place()
             .map(|t| meta.text(t))
             .filter(|t| !t.is_empty())
-            .map(str::to_string),
+            .map(|t| t.into_owned()),
         Prop::Flag => match meta.flag {
             Flag::None => None,
             Flag::Pick => Some("pick".into()),
@@ -1257,7 +1257,7 @@ impl Packet {
             if self.has(prop)
                 && let Some(field) = prop.place()
             {
-                out.put_text(field, self.meta.text(field));
+                out.put_text(field, &self.meta.text(field));
             }
         }
         self.credit_over(&mut out.credit);
@@ -2814,14 +2814,80 @@ pub fn path_of(frame: &Path) -> Option<PathBuf> {
     newest(paths_of(frame))
 }
 
-/// What is beside a frame to read: its own XMP ([`path_of`]), and a
-/// culling tool's `IMG.xmp` it shares with its JPEGs when there is one
-/// ([`culled_for`]), read and parsed. One listing of the folder at
-/// most, and only when the short name is there.
+/// What is beside a frame to read: its own XMP ([`path_of`]), read,
+/// and a culling tool's `IMG.xmp` it shares with its JPEGs when there
+/// is one ([`culled_for`]), read and parsed. One listing of the folder
+/// at most, and only when the short name is there.
+///
+/// Whoever wants a word from the frame's XMP asks it here, so a look
+/// at the frame reads each file once and parses it once, whoever asks
+/// after.
 #[derive(Debug, Clone, Default)]
 pub struct Beside {
-    pub own: Option<PathBuf>,
+    pub own: Option<Own>,
     pub shared: Option<Shared>,
+}
+
+/// A frame's own XMP, as read: its bytes, and its packet once somebody
+/// asks for it. A file whose mark says it was taken already is never
+/// parsed ([`adopt_beside`]).
+#[derive(Debug, Clone)]
+pub struct Own {
+    pub path: PathBuf,
+    /// The bytes [`bytes_of`] gave, or why it gave none.
+    bytes: std::result::Result<Vec<u8>, String>,
+    /// What [`read`] made of the bytes, or why it made nothing.
+    packet: std::sync::OnceLock<std::result::Result<Packet, String>>,
+}
+
+impl Own {
+    /// The XMP at `path`, read.
+    pub fn at(path: PathBuf) -> Self {
+        let bytes = bytes_of(&path).map_err(|e| e.to_string());
+        Own {
+            path,
+            bytes,
+            packet: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// A file of `bytes`, read from nowhere.
+    #[cfg(test)]
+    fn of(bytes: &[u8]) -> Self {
+        Own {
+            path: PathBuf::new(),
+            bytes: Ok(bytes.to_vec()),
+            packet: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// The file's bytes, none for one that would not read.
+    pub fn bytes(&self) -> Option<&[u8]> {
+        self.bytes.as_deref().ok()
+    }
+
+    /// The file's packet, parsed the first time it is asked for, or why
+    /// there is none.
+    fn packet(&self) -> std::result::Result<&Packet, &str> {
+        let bytes = self.bytes.as_deref().map_err(String::as_str)?;
+        self.packet
+            .get_or_init(|| read(&text_of(bytes)).map_err(|e| e.to_string()))
+            .as_ref()
+            .map_err(String::as_str)
+    }
+
+    /// The position EXIF's GPS tags give in the file: another tool's
+    /// word on where the frame was taken, shown while none is set here
+    /// ([`Packet::gps`]). None when the file will not read, or says
+    /// nowhere.
+    pub fn gps(&self) -> Option<Position> {
+        let packet = self.packet().ok()?;
+        // A position withheld here holds back whatever GPS the file has.
+        if packet.meta.position == Some(Place::Withheld) {
+            return None;
+        }
+        packet.gps()
+    }
 }
 
 /// A culling tool's `IMG.xmp` shared by a raw and its JPEGs, as read.
@@ -2857,7 +2923,7 @@ pub fn beside(frame: &Path) -> Beside {
         Short::Unasked | Short::Theirs => (None, None),
     };
     Beside {
-        own: newest(there(long_path(frame), short)),
+        own: newest(there(long_path(frame), short)).map(Own::at),
         shared,
     }
 }
@@ -3167,7 +3233,7 @@ fn adopt_beside_said(
     shape: impl FnMut(u8) -> Option<f32>,
     say: bool,
 ) -> Adoption {
-    let mut took = adopt_own(found.own.as_deref(), sidecar, camera, shape, say);
+    let mut took = adopt_own(found.own.as_ref(), sidecar, camera, shape, say);
     if let Some(shared) = &found.shared {
         took.rated |= shared.packet.has(Prop::Rating);
         let now = shared.culled();
@@ -3233,25 +3299,30 @@ fn taken_over(meta: &Meta, said: &Packet, now: &Culled, was: Option<&Culled>) ->
 /// back: it read each as U+FFFD, and a word still exactly as it read it
 /// is read again. One changed here since stands. True when any moved.
 /// The file is parsed only while a word of the frame's holds a U+FFFD.
-fn letters_caught_up(bytes: &[u8], sidecar: &mut greycard_edit::Sidecar) -> bool {
-    let lost = |s: &str| s.contains(char::REPLACEMENT_CHARACTER);
-    let meta = &mut sidecar.meta;
-    if !Text::ALL.iter().any(|f| lost(meta.text(*f))) && !meta.keywords.iter().any(|k| lost(k)) {
-        return false;
-    }
-    let (Ok(was), Ok(now)) = (read(&String::from_utf8_lossy(bytes)), read(&text_of(bytes))) else {
+fn letters_caught_up(own: &Own, sidecar: &mut greycard_edit::Sidecar) -> bool {
+    let Some(bytes) = own.bytes() else {
         return false;
     };
-    let (was, now) = (was.meta, now.meta);
+    let lost = |s: &str| s.contains(char::REPLACEMENT_CHARACTER);
+    // No build that lost letters read the credit.
+    let words = || Text::ALL.into_iter().filter(|f| !f.is_credit());
+    let meta = &mut sidecar.meta;
+    if !words().any(|f| lost(&meta.text(f))) && !meta.keywords.iter().any(|k| lost(k)) {
+        return false;
+    }
+    let (Ok(was), Ok(now)) = (read(&String::from_utf8_lossy(bytes)), own.packet()) else {
+        return false;
+    };
+    let (was, now) = (was.meta, &now.meta);
     let mut moved = false;
-    for field in Text::ALL {
+    for field in words() {
         if meta.text(field) == was.text(field) && was.text(field) != now.text(field) {
-            meta.put_text(field, now.text(field));
+            meta.put_text(field, &now.text(field));
             moved = true;
         }
     }
     if meta.keywords == was.keywords && was.keywords != now.keywords {
-        meta.keywords = now.keywords;
+        meta.keywords.clone_from(&now.keywords);
         moved = true;
     }
     moved
@@ -3265,7 +3336,10 @@ fn letters_caught_up(bytes: &[u8], sidecar: &mut greycard_edit::Sidecar) -> bool
 /// out a property of ours the meta does not say, would take it out of
 /// the file. Asked once a mark ([`Adopted::place`]), and parsed only
 /// when the bytes name one of the four by its qualified name.
-fn place_caught_up(bytes: &[u8], sidecar: &mut greycard_edit::Sidecar) -> bool {
+fn place_caught_up(own: &Own, sidecar: &mut greycard_edit::Sidecar) -> bool {
+    let Some(bytes) = own.bytes() else {
+        return false;
+    };
     let open: Vec<Prop> = Prop::PLACE
         .into_iter()
         .filter_map(|p| Some((p, p.place()?)))
@@ -3289,7 +3363,7 @@ fn place_caught_up(bytes: &[u8], sidecar: &mut greycard_edit::Sidecar) -> bool {
     if !open.iter().any(named) {
         return false;
     }
-    let Ok(packet) = read(&text_of(bytes)) else {
+    let Ok(packet) = own.packet() else {
         return false;
     };
     let mut moved = false;
@@ -3298,7 +3372,7 @@ fn place_caught_up(bytes: &[u8], sidecar: &mut greycard_edit::Sidecar) -> bool {
             && let Some(field) = prop.place()
             && !packet.meta.text(field).is_empty()
         {
-            sidecar.meta.put_text(field, packet.meta.text(field));
+            sidecar.meta.put_text(field, &packet.meta.text(field));
             moved = true;
         }
     }
@@ -3316,13 +3390,16 @@ fn place_caught_up(bytes: &[u8], sidecar: &mut greycard_edit::Sidecar) -> bool {
 /// ([`Adopted::paths`]), and parsed only when the bytes name a path
 /// property or a keyword the frame holds has a slash, the two things
 /// this build reads otherwise.
-fn paths_caught_up(bytes: &[u8], sidecar: &mut greycard_edit::Sidecar) -> bool {
+fn paths_caught_up(own: &Own, sidecar: &mut greycard_edit::Sidecar) -> bool {
+    let Some(bytes) = own.bytes() else {
+        return false;
+    };
     let named = |name: &[u8]| bytes.windows(name.len()).any(|w| w == name);
     let slashed = sidecar.meta.keywords.iter().any(|k| k.contains('/'));
     if !slashed && !named(b"hierarchicalSubject") && !named(b"TagsList") {
         return false;
     }
-    let Ok(packet) = read(&text_of(bytes)) else {
+    let Ok(packet) = own.packet() else {
         return false;
     };
     let was = packet.said.flat_only().unwrap_or_default();
@@ -3336,20 +3413,21 @@ fn paths_caught_up(bytes: &[u8], sidecar: &mut greycard_edit::Sidecar) -> bool {
 /// The credit a packet an earlier build took carries, put on a frame
 /// whose own was never set; true when it moved: as
 /// [`place_caught_up`]'s location, and for the same. Asked once a mark
-/// ([`Adopted::credit`]), and parsed only when the bytes name one of its
+/// ([`Adopted::credit`]), and parsed only when the text names one of its
 /// properties.
-fn credit_caught_up(bytes: &[u8], sidecar: &mut greycard_edit::Sidecar) -> bool {
+fn credit_caught_up(own: &Own, sidecar: &mut greycard_edit::Sidecar) -> bool {
     if !sidecar.meta.credit.is_empty() || !sidecar.meta_at.credit.is_unset() {
         return false;
     }
-    let named = |p: &Prop| {
-        let name = format!(":{}", p.name());
-        bytes.windows(name.len()).any(|w| w == name.as_bytes())
+    let Some(bytes) = own.bytes() else {
+        return false;
     };
+    let text = text_of(bytes);
+    let named = |p: &Prop| text.contains(&format!(":{}", p.name()));
     if !Prop::CREDIT.iter().any(named) {
         return false;
     }
-    let Ok(packet) = read(&String::from_utf8_lossy(bytes)) else {
+    let Ok(packet) = own.packet() else {
         return false;
     };
     packet.credit_over(&mut sidecar.meta.credit);
@@ -3357,7 +3435,7 @@ fn credit_caught_up(bytes: &[u8], sidecar: &mut greycard_edit::Sidecar) -> bool 
 }
 
 fn adopt_own(
-    path: Option<&Path>,
+    own: Option<&Own>,
     sidecar: &mut greycard_edit::Sidecar,
     camera: impl FnOnce() -> Option<Orientation>,
     mut shape: impl FnMut(u8) -> Option<f32>,
@@ -3372,13 +3450,14 @@ fn adopt_own(
     {
         took.turned = Some(by);
     }
-    let Some(path) = path else {
+    let Some(own) = own else {
         // Nothing there to have a mark about.
         sidecar.xmp = None;
         return took;
     };
+    let path = own.path.as_path();
     took.beside = true;
-    let bytes = match bytes_of(path) {
+    let bytes = match &own.bytes {
         Ok(b) => b,
         Err(e) => {
             crate::on_disk::said(
@@ -3390,7 +3469,7 @@ fn adopt_own(
             return took;
         }
     };
-    let mut mark = Adopted::of(path, &bytes);
+    let mut mark = Adopted::of(path, bytes);
     if let Some(had) = sidecar.xmp.as_ref().filter(|m| m.same_file(&mark)) {
         // Taken before by a build that read no location, no keyword
         // paths, or no credit: what it missed, once, and the mark is
@@ -3398,26 +3477,26 @@ fn adopt_own(
         let (place, paths, credit) = (had.place, had.paths, had.credit);
         let unturned = had.unturned;
         if !place {
-            took.meta |= place_caught_up(&bytes, sidecar);
+            took.meta |= place_caught_up(own, sidecar);
         }
         if !paths {
-            took.meta |= paths_caught_up(&bytes, sidecar);
+            took.meta |= paths_caught_up(own, sidecar);
         }
         if !credit {
-            took.meta |= credit_caught_up(&bytes, sidecar);
+            took.meta |= credit_caught_up(own, sidecar);
         }
         if !place || !paths || !credit {
             mark.unturned = unturned;
             sidecar.xmp = Some(mark);
         }
-        took.meta |= letters_caught_up(&bytes, sidecar);
+        took.meta |= letters_caught_up(own, sidecar);
         // A turn it says that could not be told before, unless the frame
         // was turned here since.
         if let Some(was) = unturned
             && let Some(camera) = camera()
         {
             if sidecar.xmp_turn() == was % 4
-                && let Ok(packet) = read(&text_of(&bytes))
+                && let Ok(packet) = own.packet()
                 && let Some(turn) = packet.turn_over(camera)
             {
                 turn_taken(path, sidecar, turn, &mut shape, say, &mut took);
@@ -3428,7 +3507,7 @@ fn adopt_own(
         }
         return took;
     }
-    let packet = match read(&text_of(&bytes)) {
+    let packet = match own.packet() {
         Ok(p) => p,
         Err(e) => {
             crate::on_disk::said(
@@ -3582,13 +3661,7 @@ pub fn inside_over_ours(
 /// shown and exported while none is set here ([`Packet::gps`]). None
 /// when there is no XMP, or it will not read, or it says nowhere.
 pub fn gps_beside(frame: &Path) -> Option<Position> {
-    let bytes = bytes_of(&path_of(frame)?).ok()?;
-    let packet = read(&text_of(&bytes)).ok()?;
-    // A position withheld here holds back whatever GPS the file has.
-    if packet.meta.position == Some(Place::Withheld) {
-        return None;
-    }
-    packet.gps()
+    Own::at(path_of(frame)?).gps()
 }
 
 /// Put `meta` into the XMP beside `frame`, making one if there is
@@ -4587,6 +4660,32 @@ mod tests {
         assert_eq!(gps_beside(&raw), None, "one that will not read");
     }
 
+    /// One look at a frame reads its XMP once, whoever asks it what:
+    /// the adoption its meta, and a caller after it its position. A
+    /// file taken already under its mark is not parsed for the asking.
+    #[test]
+    fn a_look_at_a_frame_reads_its_xmp_once() {
+        let dir = greycard_core::testing::Scratch::new("xmp-once");
+        let raw = dir.join("IMG_0001.CR3");
+        std::fs::write(&raw, b"raw").unwrap();
+        std::fs::write(short_path(&raw), DIGIKAM_GEOTAGGED).unwrap();
+        let mut sidecar = greycard_edit::Sidecar::default();
+        greycard_core::kept::watch_reads_under(&dir, std::time::Duration::ZERO);
+        let found = beside(&raw);
+        let took = adopt_beside(&found, &mut sidecar, || None, |_| None);
+        let gps = found.own.as_ref().and_then(Own::gps);
+        let reads = greycard_core::kept::reads_of(&short_path(&raw));
+        greycard_core::kept::unwatch_reads_under(&dir);
+        assert_eq!(reads, 1);
+        assert!(took.beside);
+        assert_eq!(gps, read(DIGIKAM_GEOTAGGED).unwrap().gps());
+        assert!(gps.is_some());
+
+        let again = beside(&raw);
+        assert!(!adopt_beside(&again, &mut sidecar, || None, |_| None).moved());
+        assert!(again.own.unwrap().packet.get().is_none(), "not parsed");
+    }
+
     #[test]
     fn a_gps_coordinate_is_read_in_every_spelling_and_nonsense_is_none() {
         let at = |lat: &str, lon: &str| {
@@ -5254,7 +5353,7 @@ mod tests {
         std::fs::write(short_path(&orf), fresh(&full(), None)).unwrap();
         assert_eq!(paths_of(&orf), [short_path(&orf)]);
         assert!(paths_of(&ori).is_empty());
-        assert_eq!(beside(&ori).own, None);
+        assert!(beside(&ori).own.is_none());
         std::fs::write(long_path(&ori), fresh(&Meta::default(), None)).unwrap();
         assert_eq!(paths_of(&ori), [long_path(&ori)]);
         // The ORF gone: the short name is nobody's.
@@ -6196,13 +6295,13 @@ mod tests {
     fn only_the_four_names_ask_for_a_parse() {
         let xml = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:Iptc4xmpCore="http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/" xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/"><Iptc4xmpCore:CreatorContactInfo Iptc4xmpCore:CiAdrCity="Bergen"/><Iptc4xmpExt:LocationCreated>Oslo</Iptc4xmpExt:LocationCreated></rdf:Description></rdf:RDF></x:xmpmeta>"#;
         let mut sidecar = greycard_edit::Sidecar::default();
-        assert!(!place_caught_up(xml.as_bytes(), &mut sidecar));
+        assert!(!place_caught_up(&Own::of(xml.as_bytes()), &mut sidecar));
         assert!(sidecar.meta.is_empty());
         let named = xml.replace(
             r#"<rdf:Description rdf:about="""#,
             r#"<rdf:Description rdf:about="" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:City="Bergen""#,
         );
-        assert!(place_caught_up(named.as_bytes(), &mut sidecar));
+        assert!(place_caught_up(&Own::of(named.as_bytes()), &mut sidecar));
         assert_eq!(sidecar.meta.city, "Bergen");
     }
 
@@ -8513,6 +8612,36 @@ mod tests {
         assert_eq!(s.meta.keywords, ["Åre"]);
         assert_eq!(s.meta.caption, "Mine \u{fffd}");
         assert!(!adopt(&raw, &mut s, || None).moved(), "once");
+    }
+
+    /// The credit of an XMP in another encoding that a build with no
+    /// credit took comes in with its letters.
+    #[test]
+    fn a_credit_under_an_old_mark_keeps_its_letters() {
+        let mut meta = Meta::default();
+        meta.credit.set_creator(vec!["Åsa Nykänen".into()]);
+        meta.credit.copyright = "© Åsa Nykänen".into();
+        meta.credit.usage_terms = "Får ej användas".into();
+        for (i, bytes) in in_other_encodings(&fresh(&meta, None))
+            .into_iter()
+            .enumerate()
+        {
+            let dir = greycard_core::testing::Scratch::new(&format!("xmp-encoding-credit-{i}"));
+            let raw = dir.join("IMG.CR3");
+            std::fs::write(&raw, b"not a raw").unwrap();
+            let path = long_path(&raw);
+            std::fs::write(&path, &bytes).unwrap();
+            let mut s = greycard_edit::Sidecar {
+                xmp: Some(Adopted {
+                    credit: false,
+                    ..Adopted::of(&path, &bytes)
+                }),
+                ..Default::default()
+            };
+            assert!(adopt(&raw, &mut s, || None).moved(), "{i}");
+            assert_eq!(s.meta.credit, meta.credit, "{i}");
+            assert!(!adopt(&raw, &mut s, || None).moved(), "{i}: once");
+        }
     }
 
     /// A raw and its JPEG with one `IMG.xmp` between them, a culling

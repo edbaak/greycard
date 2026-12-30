@@ -11,6 +11,7 @@ pub mod bad_pixels;
 pub mod ca;
 pub mod ca_xtrans;
 pub mod clipcodes;
+pub(crate) mod cpu;
 pub mod defringe;
 pub mod dehaze;
 pub mod denoise;
@@ -1209,52 +1210,62 @@ pub fn finish(
     denoise: Option<denoise::DenoiseStats>,
     settings: &DevelopSettings,
 ) -> Result<Developed> {
-    let mut image = WorkingImage::from_data(prepared.width, prepared.height, rgb)?;
-    // The matrix waits for the first stage that reads the working
-    // space; when none does, it goes in with the turn, one pass for
-    // both ([`orient_matrixed`]).
-    let mut matrix = Some(prepared.white_balance.matrix_f32());
-    let mut into_working = |image: &mut WorkingImage| {
-        if let Some(cols) = matrix.take() {
-            apply_matrix(&mut image.data, cols);
-        }
-    };
+    let image = WorkingImage::from_data(prepared.width, prepared.height, rgb)?;
+    let cols = prepared.white_balance.matrix_f32();
     // The profile's map, straight after the matrix it is defined
     // against, and before anything that moves a pixel: this is the
     // last of the camera's own color. A map that does nothing is not
     // run at all.
-    if let Some(profile) = &settings.profile
-        && let Some(map) = profile.map_at_cct(prepared.white_balance.temp_tint.cct)?
-        && !map.is_identity()
-    {
-        let stage = profile::MapStage::new(map)?;
-        into_working(&mut image);
-        stage.apply(&mut image);
-    }
+    let map = match &settings.profile {
+        Some(profile) => profile
+            .map_at_cct(prepared.white_balance.temp_tint.cct)?
+            .filter(|map| !map.is_identity())
+            .map(profile::MapStage::new)
+            .transpose()?,
+        None => None,
+    };
     // The file's gain table map, where DNG puts it: after the profile's
-    // map and before its look table, and before the turn, while the
-    // picture is still the image the map is over.
-    if let (Some(stops), Some(at)) = (settings.gain_table, &prepared.gain_table) {
-        into_working(&mut image);
-        gain_table::apply(&mut image, at, stops);
-    }
+    // map and before its look table, and at the pixel's place before
+    // the turn, in the image the map is over.
+    let gains = match (settings.gain_table, &prepared.gain_table) {
+        (Some(stops), Some(at)) => {
+            gain_table::GainStage::new((image.width, image.height), at, stops)
+        }
+        _ => None,
+    };
     // Then its look table, where DNG puts it: after the map and before
     // the tone curve, which is the consumer's. DNG reads it after the
     // exposure, the file's BaselineExposure plus the profile's offset;
     // the consumer's baseline stands for the first.
-    if settings.profile_look
-        && let Some(profile) = &settings.profile
-        && let Some(look) = &profile.look
-        && !look.is_identity()
-    {
-        let stops = settings.look_baseline + profile.baseline_exposure_offset.unwrap_or(0.0);
-        let stage = profile::MapStage::look((**look).clone(), stops)?;
-        into_working(&mut image);
-        stage.apply(&mut image);
-    }
-    let image = match matrix {
-        Some(cols) => orient_matrixed(image, prepared.orientation, cols),
-        None => orient(image, prepared.orientation),
+    let look = match &settings.profile {
+        Some(profile) if settings.profile_look => match &profile.look {
+            Some(look) if !look.is_identity() => {
+                let offset = profile.baseline_exposure_offset.unwrap_or(0.0);
+                let stops = settings.look_baseline + offset;
+                Some(profile::MapStage::look((**look).clone(), stops)?)
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    // Each of them reads its own pixel alone, so all that are on go in
+    // one pass, with the turn. A row goes through one stage and then
+    // the next while it is in the cache.
+    let image = if map.is_none() && gains.is_none() && look.is_none() {
+        orient_matrixed(image, prepared.orientation, cols)
+    } else {
+        let matrix = |px| matrix_pixel(cols, px);
+        orient_through(image, prepared.orientation, matrix, |run, px| {
+            if let Some(map) = &map {
+                map.run(px);
+            }
+            if let Some(gains) = &gains {
+                gains.run(run, px);
+            }
+            if let Some(look) = &look {
+                look.run(px);
+            }
+        })
     };
     let clip_level = prepared.ceiling * CLIP_FRACTION;
     Ok(Developed {
@@ -1513,6 +1524,9 @@ fn balanced_samples(
     let crop = frame.effective_crop();
     let (mut samples, width, height) = crop_samples(&normalized, frame.width, frame.channels, crop);
     drop(normalized);
+    // Before anything reads a neighbor: one NaN among the samples is
+    // spread by every pass that does.
+    repair_nans(frame, &mut samples, (width, height), crop);
     laps.lap("crop");
     // A DNG's first two opcode lists go on the linear samples before
     // anything reads them, as the specification runs them: the noise
@@ -1644,6 +1658,69 @@ fn take_repairs(samples: &mut [f32], cut: &[f32]) {
                 *s = c;
             }
         });
+}
+
+/// Make every NaN of the cropped, normalized samples again from its
+/// same-color neighbors ([`bad_pixels::repair`]), and leave none: one
+/// with no good neighbor in reach is black. Every other sample is left
+/// to the bit. An infinity is one of those: the clamp has made it the
+/// white or the black, and a stored positive one may be a clipped area,
+/// as where a half float's white overflowed, which the highlights
+/// rebuild as they do any other. Integer samples with finite blacks
+/// make no NaN, and are not looked through.
+fn repair_nans(frame: &RawFrame, samples: &mut [f32], (width, height): (usize, usize), crop: Rect) {
+    let levels = &frame.levels;
+    let finite = |v: &[f32]| v.iter().all(|v| v.is_finite());
+    let finite_blacks = finite(&levels.black.values)
+        && levels
+            .black_deltas
+            .as_ref()
+            .is_none_or(|d| finite(&d.columns) && finite(&d.rows));
+    if matches!(frame.samples, Samples::U16(_)) && finite_blacks {
+        return;
+    }
+    let cpp = frame.channels;
+    let found: usize = samples
+        .par_chunks(width * cpp)
+        .map(|row| row.iter().filter(|v| v.is_nan()).count())
+        .sum();
+    if found == 0 {
+        return;
+    }
+    let mut made = 0;
+    // With no good sample there is nothing to repair from.
+    if found < samples.len() {
+        if cpp == 1 {
+            let pattern = match &frame.layout {
+                SensorLayout::Cfa(pattern) => Some(pattern.shifted(crop.x, crop.y)),
+                _ => None,
+            };
+            let bad: Vec<bool> = samples.par_iter().map(|v| v.is_nan()).collect();
+            made = bad_pixels::repair(samples, width, height, pattern.as_ref(), &bad);
+        } else {
+            // A linear frame is a plane a channel, each read alone.
+            for c in 0..cpp {
+                let mut plane: Vec<f32> = samples.iter().skip(c).step_by(cpp).copied().collect();
+                let bad: Vec<bool> = plane.iter().map(|v| v.is_nan()).collect();
+                if !bad.contains(&true) {
+                    continue;
+                }
+                made += bad_pixels::repair(&mut plane, width, height, None, &bad);
+                for (s, v) in samples.iter_mut().skip(c).step_by(cpp).zip(plane) {
+                    *s = v;
+                }
+            }
+        }
+    }
+    samples.par_iter_mut().for_each(|s| {
+        if s.is_nan() {
+            *s = 0.0;
+        }
+    });
+    log::warn!(
+        "{found} of {} samples are NaN: {made} made again from their neighbors, the rest left black",
+        samples.len()
+    );
 }
 
 /// The frame's DNG opcodes of its first two lists on its cropped,
@@ -2046,7 +2123,10 @@ fn matrix_pixel(cols: [[f32; 3]; 3], [r, g, b]: [f32; 3]) -> [f32; 3] {
 
 /// Rotate or flip an image into display orientation.
 pub fn orient(image: WorkingImage, orientation: Orientation) -> WorkingImage {
-    orient_through(image, orientation, |px| px)
+    if orientation == Orientation::Normal {
+        return image;
+    }
+    orient_through(image, orientation, |px| px, |_, _| ())
 }
 
 /// [`apply_matrix`] then [`orient`], in one pass when there is a turn:
@@ -2060,20 +2140,59 @@ fn orient_matrixed(
         apply_matrix(&mut image.data, cols);
         return image;
     }
-    orient_through(image, orientation, |px| matrix_pixel(cols, px))
+    orient_through(image, orientation, |px| matrix_pixel(cols, px), |_, _| ())
 }
 
-/// [`orient`] with each pixel taken through `f` on its way; `f` is not
-/// run when there is no turn.
+/// Where a run of pixels sits in a picture: its first pixel's column
+/// and row, and the step from each pixel to the next.
+#[derive(Clone, Copy)]
+pub(crate) struct Run {
+    x: usize,
+    y: usize,
+    step: (isize, isize),
+}
+
+impl Run {
+    /// Row `y` from its left end.
+    pub(crate) fn along_row(y: usize) -> Self {
+        let step = (1, 0);
+        Self { x: 0, y, step }
+    }
+
+    /// The column and row of the run's pixel `i`, which is in the
+    /// picture.
+    #[inline(always)]
+    pub(crate) fn at(self, i: usize) -> (usize, usize) {
+        let along = |from: usize, step: isize| from.wrapping_add_signed(step * i as isize);
+        (along(self.x, self.step.0), along(self.y, self.step.1))
+    }
+}
+
+/// [`orient`] with each pixel taken through `first` as it is copied, and
+/// then `rest` run on the row it lands in; in place when there is no
+/// turn. `rest` is also given where the row's pixels were before the
+/// turn.
 fn orient_through(
-    image: WorkingImage,
+    mut image: WorkingImage,
     orientation: Orientation,
-    f: impl Fn([f32; 3]) -> [f32; 3] + Sync,
+    first: impl Fn([f32; 3]) -> [f32; 3] + Sync,
+    rest: impl Fn(Run, &mut [[f32; 3]]) + Sync,
 ) -> WorkingImage {
+    let (w, h) = (image.width, image.height);
     if orientation == Orientation::Normal {
+        image
+            .data
+            .par_chunks_mut(w.max(1) * 3)
+            .enumerate()
+            .for_each(|(y, row)| {
+                let row = row.as_chunks_mut::<3>().0;
+                for px in row.iter_mut() {
+                    *px = first(*px);
+                }
+                rest(Run::along_row(y), row);
+            });
         return image;
     }
-    let (w, h) = (image.width, image.height);
     let swaps = matches!(
         orientation,
         Orientation::Transpose
@@ -2100,11 +2219,16 @@ fn orient_through(
         .par_chunks_mut(ow * 3)
         .enumerate()
         .for_each(|(oy, row)| {
-            for (ox, px) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let row = row.as_chunks_mut::<3>().0;
+            for (ox, px) in row.iter_mut().enumerate() {
                 let (sx, sy) = source(ox, oy);
                 let at = (sy * w + sx) * 3;
-                *px = f([image.data[at], image.data[at + 1], image.data[at + 2]]);
+                *px = first([image.data[at], image.data[at + 1], image.data[at + 2]]);
             }
+            let (x, y) = source(0, oy);
+            let next = if ow > 1 { source(1, oy) } else { (x, y) };
+            let step = (next.0 as isize - x as isize, next.1 as isize - y as isize);
+            rest(Run { x, y, step }, row);
         });
     out
 }
@@ -3051,6 +3175,102 @@ pub(crate) mod tests {
         }
     }
 
+    /// The move into the working space in one pass is the matrix, the
+    /// profile's map, the gain table map, the look table, and the turn,
+    /// each over the whole picture in that order, to the bit: with every
+    /// choice of the three that may be off, for every tag. The picture is
+    /// not square, so its two sides cannot stand for each other.
+    #[test]
+    fn the_move_in_one_pass_is_its_stages_in_order() {
+        use crate::dcp::HueSatMap;
+        let shifted = |h, s, v| {
+            let mut map = HueSatMap::identity(h, s, v);
+            for (i, e) in map.data.iter_mut().enumerate() {
+                *e = [(i % 7) as f32 - 3.0, 1.0 + (i % 5) as f32 * 0.02, 1.1];
+            }
+            map
+        };
+        let profile = |map: bool, look: bool| {
+            let map = map.then(|| shifted(6, 4, 1));
+            let mut dcp = crate::dcp::tests::test_dcp(map.clone(), map);
+            dcp.look = look.then(|| shifted(6, 4, 3));
+            std::sync::Arc::new(dcp.profile().unwrap())
+        };
+        let mut frame = flat_frame();
+        frame.crop = Some(Rect {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 2,
+        });
+        frame.dng.gain_table = Some(std::sync::Arc::new(crate::gain_table::GainTableMap {
+            points_v: 2,
+            points_h: 2,
+            points_n: 2,
+            spacing_v: 1.0,
+            spacing_h: 1.0,
+            origin_v: 0.0,
+            origin_h: 0.0,
+            weights: [0.2, 0.3, 0.1, 0.1, 0.3],
+            gamma: 1.0,
+            gains: vec![1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 5.0, 5.5],
+        }));
+        for on in 0..8 {
+            let (map, gains, look) = (on & 1 != 0, on & 2 != 0, on & 4 != 0);
+            let settings = DevelopSettings {
+                profile: Some(profile(map, look)),
+                profile_look: true,
+                look_baseline: 0.3,
+                gain_table: gains.then_some(0.4),
+                ..Default::default()
+            };
+            for tag in (1..=8u16).map(|c| Orientation::from_exif(c).unwrap()) {
+                let mut prepared = prepare(&frame, &settings, false).unwrap();
+                prepared.orientation = tag;
+                let (w, h) = (prepared.width, prepared.height);
+                assert_ne!(w, h);
+                let rgb: Vec<f32> = (0..w * h * 3)
+                    .map(|i| (i as f32 * 0.37).sin() * 0.7 + 0.5)
+                    .collect();
+
+                let mut apart = WorkingImage::from_data(w, h, rgb.clone()).unwrap();
+                apply_matrix(&mut apart.data, prepared.white_balance.matrix_f32());
+                let the = settings.profile.as_ref().unwrap();
+                let cct = prepared.white_balance.temp_tint.cct;
+                let before = apart.data.clone();
+                if map {
+                    let map = the.map_at_cct(cct).unwrap().unwrap();
+                    profile::MapStage::new(map).unwrap().apply(&mut apart);
+                }
+                if gains {
+                    let at = prepared.gain_table.as_ref().unwrap();
+                    gain_table::apply(&mut apart, at, 0.4);
+                }
+                if look {
+                    let table = (**the.look.as_ref().unwrap()).clone();
+                    let stops = 0.3 + the.baseline_exposure_offset.unwrap_or(0.0);
+                    let stage = profile::MapStage::look(table, stops).unwrap();
+                    stage.apply(&mut apart);
+                }
+                assert_eq!(
+                    apart.data != before,
+                    on != 0,
+                    "stages {on:03b} do something"
+                );
+                let apart = orient(apart, tag);
+
+                let together = finish(prepared, rgb, None, None, &settings).unwrap().image;
+                assert_eq!(
+                    (together.width, together.height),
+                    (apart.width, apart.height),
+                    "{on:03b} {tag:?}"
+                );
+                let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                assert_eq!(bits(&together.data), bits(&apart.data), "{on:03b} {tag:?}");
+            }
+        }
+    }
+
     #[test]
     fn orientation_rotates_clockwise_for_rotate90() {
         // 2 wide, 1 tall: [A B]
@@ -3616,6 +3836,261 @@ pub(crate) mod tests {
                 height: 60,
             }),
             ..flat_frame()
+        }
+    }
+
+    /// A float frame of a soft picture, on the mosaic, the linear planes,
+    /// or the monochrome plane `layout` says, cropped off the pattern's
+    /// phase: black 100, white 1100.
+    fn float_frame(layout: SensorLayout) -> RawFrame {
+        let (w, h) = (96usize, 84usize);
+        let channels = if layout == SensorLayout::Linear { 3 } else { 1 };
+        let samples = (0..w * h * channels)
+            .map(|i| {
+                let (x, y) = ((i / channels) % w, i / channels / w);
+                let color = match &layout {
+                    SensorLayout::Cfa(pattern) => pattern.color_at(y, x).rgb_index().unwrap(),
+                    SensorLayout::Linear => i % 3,
+                    SensorLayout::Monochrome => 1,
+                };
+                let light = 0.5 + 0.1 * (x as f32 / 17.0).sin() + 0.1 * (y as f32 / 13.0).cos();
+                // A little grain, so the noise has something to measure.
+                let grain = ((i * 7919 % 101) as f32 - 50.0) / 50.0;
+                100.0 + 1000.0 * light * [0.45, 0.9, 0.3][color] + grain
+            })
+            .collect();
+        RawFrame {
+            width: w,
+            height: h,
+            channels,
+            layout,
+            samples: Samples::F32(samples),
+            levels: Levels {
+                black: LevelPattern::uniform(100.0, channels),
+                white: LevelPattern::uniform(1100.0, channels),
+                black_deltas: None,
+                saturation: None,
+            },
+            crop: Some(Rect {
+                x: 5,
+                y: 7,
+                width: 84,
+                height: 72,
+            }),
+            ..flat_frame()
+        }
+    }
+
+    fn float_layouts() -> [SensorLayout; 4] {
+        [
+            SensorLayout::Cfa(CfaPattern::rggb()),
+            SensorLayout::Cfa(CfaPattern::xtrans()),
+            SensorLayout::Linear,
+            SensorLayout::Monochrome,
+        ]
+    }
+
+    /// `frame` with `value` stored at each of `at`, a frame's (x, y), in
+    /// every channel.
+    fn with_stored(frame: &RawFrame, at: &[(usize, usize)], value: f32) -> RawFrame {
+        let mut frame = frame.clone();
+        let (w, cpp) = (frame.width, frame.channels);
+        let Samples::F32(v) = &mut frame.samples else {
+            unreachable!()
+        };
+        for &(x, y) in at {
+            v[(y * w + x) * cpp..][..cpp].fill(value);
+        }
+        frame
+    }
+
+    /// One photosite, one at the crop's corner, two side by side, and a
+    /// 3x3 block.
+    fn defects() -> Vec<(usize, usize)> {
+        let mut at = vec![(30, 30), (5, 7), (60, 20), (61, 20)];
+        at.extend((0..9).map(|i| (50 + i % 3, 55 + i / 3)));
+        at
+    }
+
+    /// A NaN in a float raw is made again from its same-color neighbors
+    /// before anything spreads it, on a mosaic, on a linear frame's
+    /// planes, and on a monochrome one, with the hot pixel repair on or
+    /// off: every other sample is the clean frame's to the bit, and the
+    /// picture is the clean one's.
+    #[test]
+    fn a_float_raws_nan_photosites_are_repaired() {
+        for layout in float_layouts() {
+            let clean = float_frame(layout.clone());
+            let bare = DevelopSettings {
+                hot_pixels: None,
+                chromatic_aberration: None,
+                ..DevelopSettings::default()
+            };
+            let want = prepare(&clean, &bare, false).unwrap();
+            let picture = develop(&clean, &DevelopSettings::default()).unwrap().image;
+            let frame = with_stored(&clean, &defects(), f32::NAN);
+            let got = prepare(&frame, &bare, false).unwrap();
+            let cpp = got.samples.len() / (got.width * got.height);
+            for (i, (g, w)) in got.samples.iter().zip(&want.samples).enumerate() {
+                let at = (5 + i / cpp % got.width, 7 + i / cpp / got.width);
+                if defects().contains(&at) {
+                    assert!((g - w).abs() < 0.08, "{layout:?}: {g} for {w} at {at:?}");
+                } else {
+                    assert_eq!(g.to_bits(), w.to_bits(), "{layout:?} at {at:?}");
+                }
+            }
+            let got = develop(&frame, &DevelopSettings::default()).unwrap().image;
+            let worst = got
+                .data
+                .iter()
+                .zip(&picture.data)
+                .map(|(a, b)| {
+                    if a.is_finite() {
+                        (a - b).abs()
+                    } else {
+                        f32::MAX
+                    }
+                })
+                .fold(0f32, f32::max);
+            assert!(worst < 0.08, "{layout:?}: {worst} off the clean picture");
+        }
+    }
+
+    /// A photosite is made of its own color wherever the crop starts on
+    /// the pattern, at the edges, in the corners, and in a whole bad row
+    /// or column: with each color flat, the repair is that color to the
+    /// bit.
+    #[test]
+    fn a_nan_takes_its_own_color_at_every_phase() {
+        let (w, h) = (40usize, 38usize);
+        for (pattern, phases) in [(CfaPattern::rggb(), 2), (CfaPattern::xtrans(), 6)] {
+            for phase in 0..phases * phases {
+                let crop = Rect {
+                    x: phase % phases,
+                    y: phase / phases,
+                    width: 31,
+                    height: 29,
+                };
+                let light = |x: usize, y: usize| {
+                    [300.0, 700.0, 500.0][pattern.color_at(y, x).rgb_index().unwrap()]
+                };
+                let mut frame = RawFrame {
+                    width: w,
+                    height: h,
+                    layout: SensorLayout::Cfa(pattern.clone()),
+                    samples: Samples::F32((0..w * h).map(|i| light(i % w, i / w)).collect()),
+                    crop: Some(crop),
+                    ..float_frame(SensorLayout::Cfa(pattern.clone()))
+                };
+                let bare = DevelopSettings {
+                    hot_pixels: None,
+                    chromatic_aberration: None,
+                    highlights: HighlightMode::Clip,
+                    ..DevelopSettings::default()
+                };
+                let want = prepare(&frame, &bare, false).unwrap().samples;
+                let (right, bottom) = (crop.x + crop.width - 1, crop.y + crop.height - 1);
+                let mut at = vec![(right, bottom), (right, crop.y), (crop.x, bottom)];
+                at.extend((0..w).flat_map(|x| [(x, crop.y), (x, 15)]));
+                at.extend((0..h).map(|y| (12, y)));
+                let Samples::F32(v) = &mut frame.samples else {
+                    unreachable!()
+                };
+                for (x, y) in at {
+                    v[y * w + x] = f32::NAN;
+                }
+                let got = prepare(&frame, &bare, false).unwrap().samples;
+                assert!(got == want, "{pattern} from {crop:?}");
+            }
+        }
+    }
+
+    /// A sample far past the white is the white, an infinity too, and
+    /// one far below the black the black: a blown area stored so is
+    /// rebuilt as any clipped one is, its edge not made of the darker
+    /// light around it.
+    #[test]
+    fn an_infinity_is_a_clipped_sample() {
+        for layout in float_layouts() {
+            let clean = float_frame(layout);
+            let blown: Vec<_> = (0..400).map(|i| (30 + i % 20, 30 + i / 20)).collect();
+            for at in [vec![(30, 30)], defects(), blown] {
+                let develop = |v| {
+                    let frame = with_stored(&clean, &at, v);
+                    develop(&frame, &DevelopSettings::default())
+                        .unwrap()
+                        .image
+                        .data
+                };
+                let white = develop(1100.0);
+                assert!(white.iter().all(|v| v.is_finite()));
+                assert!(develop(f32::MAX) == white && develop(f32::INFINITY) == white);
+                assert!(develop(f32::NEG_INFINITY) == develop(100.0));
+            }
+        }
+    }
+
+    /// A file with nothing to repair from opens: all NaN black, and with
+    /// a whole color of a mosaic NaN, the picture is finite. A black
+    /// level that is no finite number is a black frame.
+    #[test]
+    fn a_broken_float_raw_opens() {
+        for layout in float_layouts() {
+            let clean = float_frame(layout.clone());
+            let all: Vec<_> = (0..84).flat_map(|y| (0..96).map(move |x| (x, y))).collect();
+            for (value, black) in [
+                (f32::NAN, true),
+                (f32::NEG_INFINITY, true),
+                (f32::INFINITY, false),
+            ] {
+                let frame = with_stored(&clean, &all, value);
+                let data = develop(&frame, &DevelopSettings::default())
+                    .unwrap()
+                    .image
+                    .data;
+                assert!(data.iter().all(|v| v.is_finite()), "{value} {layout:?}");
+                assert!(
+                    !black || data.iter().all(|v| *v == 0.0),
+                    "{value} {layout:?}"
+                );
+            }
+            if let SensorLayout::Cfa(pattern) = &layout {
+                let red: Vec<_> = all
+                    .iter()
+                    .copied()
+                    .filter(|&(x, y)| pattern.color_at(y, x) == CfaColor::Red)
+                    .collect();
+                let frame = with_stored(&clean, &red, f32::NAN);
+                let data = develop(&frame, &DevelopSettings::default())
+                    .unwrap()
+                    .image
+                    .data;
+                assert!(data.iter().all(|v| v.is_finite()));
+            }
+            for black in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let mut frame = clean.clone();
+                frame.samples = Samples::U16(vec![600; frame.samples.len()]);
+                let whole = Rect {
+                    x: 0,
+                    y: 0,
+                    width: frame.width,
+                    height: frame.height,
+                };
+                let mut deltas = frame.clone();
+                deltas.levels.black_deltas = Some(BlackDeltas {
+                    area: whole,
+                    columns: vec![black; whole.width],
+                    rows: vec![0.0; whole.height],
+                });
+                frame.levels.black = LevelPattern::uniform(black, frame.channels);
+                for frame in [frame, deltas] {
+                    let data = develop(&frame, &DevelopSettings::default())
+                        .unwrap()
+                        .image
+                        .data;
+                    assert!(data.iter().all(|v| *v == 0.0), "{black} {layout:?}");
+                }
+            }
         }
     }
 

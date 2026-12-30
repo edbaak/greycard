@@ -154,8 +154,14 @@ mod tests {
     fn the_params_are_laid_out_as_the_shader_reads_them() {
         use super::Params;
         use std::mem::offset_of;
-        assert_eq!(offset_of!(Params, size), 0);
-        assert_eq!(offset_of!(Params, factor), 8);
-        assert_eq!(std::mem::size_of::<Params>(), 16);
+        crate::wgsl_layout::assert_laid_out(
+            include_str!("shrink.wgsl"),
+            "Params",
+            std::mem::size_of::<Params>(),
+            &[
+                ("size", offset_of!(Params, size)),
+                ("factor", offset_of!(Params, factor)),
+            ],
+        );
     }
 }

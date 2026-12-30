@@ -96,6 +96,7 @@ fn of_set(settings: &Settings, build: &str) -> String {
         format,
         quality,
         long_edge,
+        enlarge,
         space,
         // What is written, not what the switch says: off writes no
         // profile only in sRGB (`Settings::embeds_profile`).
@@ -110,6 +111,11 @@ fn of_set(settings: &Settings, build: &str) -> String {
     h.text("format", format.name());
     h.num("quality", u64::from(*quality));
     h.num("long edge", long_edge.map_or(0, u64::from));
+    // Only where it acts: a set exported before there was an Enlarge
+    // keeps its fingerprints.
+    if settings.enlarges() {
+        h.text("enlarge", enlarge.name());
+    }
     match space {
         Output::Space(space) => h.text("space", space.name()),
         Output::File(file) => {
@@ -486,7 +492,7 @@ mod tests {
             margin: 0.02,
             opacity: 0.5,
         };
-        let settings: [(&str, Settings); 11] = [
+        let settings: [(&str, Settings); 12] = [
             (
                 "format",
                 Settings {
@@ -505,6 +511,13 @@ mod tests {
                 "long edge",
                 Settings {
                     long_edge: Some(2048),
+                    ..d.clone()
+                },
+            ),
+            (
+                "enlarge",
+                Settings {
+                    enlarge: greycard_render::export::Enlarge::X150,
                     ..d.clone()
                 },
             ),

@@ -65,8 +65,9 @@ use crate::{
     grain::Grain,
     harmony::{Harmony, Rule},
     levels::{
-        BRUSH_FLOW_LEVEL, CURVATURE_LEVEL, FILL_EDGE_LEVEL, FILL_FRAME_LEVEL, HARMONY_LEVEL,
-        NEGATIVE_LEVEL, PERSPECTIVE_STRENGTH_LEVEL, QUICK_BRUSH_LEVEL,
+        BRUSH_FLOW_LEVEL, CURVATURE_LEVEL, DESQUEEZE_LEVEL, FILL_EDGE_LEVEL, FILL_FRAME_LEVEL,
+        FILM_FORMAT_LEVEL, HARMONY_LEVEL, NEGATIVE_LEVEL, PERSPECTIVE_STRENGTH_LEVEL,
+        QUICK_BRUSH_LEVEL,
     },
     look::LutChoice,
 };
@@ -162,9 +163,16 @@ pub(crate) const LATER: &[(&str, u32, &str)] = &[
     ("enum LensFilter::Red", 32, "variant"),
     ("enum LensFilter::Green", 32, "variant"),
     ("enum LensFilter::Blue", 32, "variant"),
+    ("enum FilmFormat::Mm35", FILM_FORMAT_LEVEL, "variant"),
+    ("enum FilmFormat::SixSix", FILM_FORMAT_LEVEL, "variant"),
+    ("enum FilmFormat::SixSeven", FILM_FORMAT_LEVEL, "variant"),
+    ("enum FilmFormat::SixNine", FILM_FORMAT_LEVEL, "variant"),
+    ("enum FilmFormat::FourFive", FILM_FORMAT_LEVEL, "variant"),
+    ("enum FilmFormat::EightTen", FILM_FORMAT_LEVEL, "variant"),
     ("enum Demosaic::Markesteijn3Bilinear", 33, "variant"),
     ("enum Demosaic::MimizanBilinear", 33, "variant"),
     ("geometry.strength", PERSPECTIVE_STRENGTH_LEVEL, "100.0"),
+    ("geometry.desqueeze", DESQUEEZE_LEVEL, "1.0"),
     ("geometry.fill_edge", FILL_EDGE_LEVEL, "false"),
     ("adjustments[].masking_brush", QUICK_BRUSH_LEVEL, "null"),
     ("grading.harmony", HARMONY_LEVEL, "null"),
@@ -847,6 +855,7 @@ fn geometry_tree(g: &crate::Geometry) -> Value {
         stretch,
         shear,
         strength,
+        desqueeze,
         crop => opt_of(crop_tree),
         aspect => aspect_tree,
         portrait,
@@ -930,8 +939,21 @@ fn film_tree(f: &crate::Film) -> Value {
             halation_amount,
             grain_amount,
             filter => en_of(lens_filter_enum),
+            format => en_of(film_format_enum),
         }
     )
+}
+
+fn film_format_enum() -> Enum<crate::FilmFormat> {
+    use crate::FilmFormat;
+    variants!("FilmFormat", FilmFormat {
+        FilmFormat::Mm35 => "Mm35",
+        FilmFormat::SixSix => "SixSix",
+        FilmFormat::SixSeven => "SixSeven",
+        FilmFormat::SixNine => "SixNine",
+        FilmFormat::FourFive => "FourFive",
+        FilmFormat::EightTen => "EightTen",
+    })
 }
 
 fn lens_filter_enum() -> Enum<crate::LensFilter> {
@@ -1298,6 +1320,7 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
         halation_amount: 0.5,
         grain_amount: 1.5,
         filter: crate::LensFilter::Red,
+        format: crate::FilmFormat::SixSeven,
     };
     e.lens.chosen = LensChoice::Database("A lens".into());
     e.look_lut.enabled = false;
@@ -1311,6 +1334,7 @@ pub(crate) fn edits() -> Vec<(&'static str, Edit)> {
     e.geometry.stretch = 12.0;
     e.geometry.shear = -3.0;
     e.geometry.strength = 70.0;
+    e.geometry.desqueeze = 1.8;
     e.geometry.past_edge = true;
     e.geometry.fill_edge = true;
     e.negative = Negative {
@@ -2046,6 +2070,17 @@ fn preset_variant_in_guide(ty: &str, name: &str) -> Option<(&'static str, &'stat
                 ("Blue", "`blue`"),
             ],
         ),
+        "FilmFormat" => (
+            "### Lens, camera, look, and finish",
+            &[
+                ("Mm35", "`35mm`"),
+                ("SixSix", "`6x6`"),
+                ("SixSeven", "`6x7`"),
+                ("SixNine", "`6x9`"),
+                ("FourFive", "`4x5`"),
+                ("EightTen", "`8x10`"),
+            ],
+        ),
         "lens_blur::Shape" => (
             "### Lens, camera, look, and finish",
             &[("Round", "`round`")],
@@ -2302,6 +2337,7 @@ fn an_edit_without_a_lift_keeps_its_floor_and_writes_none() {
         e.geometry.stretch = 0.0;
         e.geometry.shear = 0.0;
         e.geometry.strength = crate::geometry::FULL_STRENGTH;
+        e.geometry.desqueeze = 1.0;
         e.own_render = None;
         e.own_tone_curve = false;
         e.grading.harmony = None;

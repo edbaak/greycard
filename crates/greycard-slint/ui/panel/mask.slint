@@ -43,7 +43,9 @@ component Finding inherits Rectangle {
         stroke: Theme.accent;
         stroke-width: 1.5px;
         stroke-line-cap: round;
-        commands: "M " + root.start-x + " " + root.start-y + " A 8 8 0 0 1 " + root.end-x + " " + root.end-y;
+        // Elements, as the jobs' ring: no number goes through a string.
+        MoveTo { x: root.start-x; y: root.start-y; }
+        ArcTo { x: root.end-x; y: root.end-y; radius-x: 8; radius-y: 8; large-arc: false; sweep: true; }
     }
 }
 

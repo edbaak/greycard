@@ -402,11 +402,14 @@ pub(crate) const TABLE: &[Group] = &[
                 marked::tr!("1 to 5, 0"),
                 marked::tr!("Set a rating, or clear it"),
             ),
+            act("pick", &["P"], marked::tr!("Pick")),
+            act("reject", &["X"], marked::tr!("Reject")),
+            act("unflag", &["U"], marked::tr!("Unflag")),
             // With Shift too: a hand that holds it for the stars of
-            // another application still flags.
-            shown(
-                &["P", "X", "U", "Shift+P", "Shift+X", "Shift+U"],
-                "P, X, U",
+            // another application still flags. These follow the three
+            // above (`SHIFT_FORMS`).
+            line(
+                &["Shift+P", "Shift+X", "Shift+U"],
                 marked::tr!("Pick, reject, unflag"),
             ),
             shown(
@@ -761,10 +764,14 @@ static ACTIONS: LazyLock<Vec<Action>> = LazyLock::new(|| {
 const LOUPE_ONLY: &[&str] = &["previous-frame", "next-frame"];
 
 /// The fixed chords that follow an action as its Shift form: the
-/// step's Shift adds to the selection, on whatever key steps.
+/// step's Shift adds to the selection, on whatever key steps, and a
+/// flag's still flags.
 const SHIFT_FORMS: &[(&str, &str)] = &[
     ("Shift+Left", "previous-frame"),
     ("Shift+Right", "next-frame"),
+    ("Shift+P", "pick"),
+    ("Shift+X", "reject"),
+    ("Shift+U", "unflag"),
 ];
 
 /// The chord with Shift on it, `None` for none bound, a chord that
@@ -980,19 +987,21 @@ impl Keymap {
             return n.to_string();
         }
         let map = self.in_view(view.loupe);
-        // The Shift form on `name`, and whether its step was moved.
+        // The Shift form on `name`, a moved action's before another's.
         let form = SHIFT_FORMS
             .iter()
-            .find(|(_, id)| shift_form(map.chord_of_id(id)).as_deref() == Some(name))
-            .map(|(form, id)| (form.to_string(), map.moved.contains_key(id)));
+            .filter(|(_, id)| shift_form(map.chord_of_id(id)).as_deref() == Some(name))
+            .min_by_key(|(_, id)| !map.moved.contains_key(id));
         // Outside the Loupe the step is the selection's, on its
         // defaults: its Shift form comes before an action there.
         if !view.loupe
-            && let Some((form, _)) = form
+            && let Some((form, id)) = form
+            && LOUPE_ONLY.contains(id)
         {
-            return form;
+            return form.to_string();
         }
-        // A chord the user put an action on, or a moved step's Shift
+        let form = form.map(|(form, id)| (form.to_string(), map.moved.contains_key(id)));
+        // A chord the user put an action on, or a moved one's Shift
         // form, before one an action holds by default; the table's
         // order between two of a kind.
         let holder = |moved: bool| {
@@ -1050,7 +1059,7 @@ impl Keymap {
                 }
             }
             for b in TABLE.iter().flat_map(|g| g.lines) {
-                // The Shift forms' line is the step's, below.
+                // The Shift forms' lines are their actions', below.
                 let forms = b
                     .chords
                     .iter()
@@ -1073,7 +1082,7 @@ impl Keymap {
                     others.push(b.does);
                 }
             }
-            // A step's Shift form on the chord.
+            // An action's Shift form on the chord.
             for (form, id) in SHIFT_FORMS {
                 if *id != a.id && shift_form(self.chord_of_id(id)).as_deref() == Some(chord) {
                     others.extend(
@@ -1093,7 +1102,7 @@ impl Keymap {
             let mut others = Vec::new();
             for c in self.chords(a) {
                 on(a, c, &mut others);
-                // A step's own Shift form takes its chord too.
+                // An action's own Shift form takes its chord too.
                 if SHIFT_FORMS.iter().any(|(_, id)| *id == a.id)
                     && let Some(f) = shift_form(c)
                 {

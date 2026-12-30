@@ -20,6 +20,79 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
+thread_local! {
+    /// The profile directory a test reads in place of the one its
+    /// process has, as [`LOOK_STORE`] is for the looks.
+    pub(crate) static PROFILE_STORE: RefCell<Option<std::path::PathBuf>> =
+        const { RefCell::new(None) };
+}
+
+/// A look folder of the test's own under the build folder, with the
+/// window's looks off its thread, and both put back as it goes.
+pub(crate) struct LooksHere(pub(crate) Scratch);
+
+impl LooksHere {
+    pub(crate) fn new(what: &str) -> LooksHere {
+        let at = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/scratch")
+            .join(format!("looks-{what}-{}", std::process::id()));
+        std::fs::create_dir_all(at.join("looks")).unwrap();
+        let here = LooksHere(Scratch::at(at));
+        LOOK_STORE.with(|s| *s.borrow_mut() = Some(here.dir()));
+        crate::panel::assets::OFF_THREAD.set(true);
+        here
+    }
+
+    pub(crate) fn dir(&self) -> std::path::PathBuf {
+        self.0.join("looks")
+    }
+
+    pub(crate) fn put(&self, name: &str) {
+        let path = self.dir().join(format!("{name}.cube"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            path,
+            "LUT_3D_SIZE 2\n".to_string() + &"0.5 0.5 0.5\n".repeat(8),
+        )
+        .unwrap();
+    }
+
+    /// Until a walk begun after `asked` is done; its answer is then
+    /// taken in as the event loop would. `asked` is from after the test
+    /// changed the folder and before it asked for the walk: one out
+    /// since before may have caught the change half made, and what it
+    /// found is another listing too, so a new one is no sign.
+    pub(crate) fn come(&self, state: &Rc<Shared>, app: &App, asked: std::time::Instant) {
+        self.walked(asked);
+        crate::panel::assets::looks_came(&mut state.borrow_mut(), app);
+    }
+
+    /// A walk from before, done and held behind the window's back: what
+    /// one that was out while the test changed the folder may leave, its
+    /// answer not taken in.
+    pub(crate) fn walk_out(&self) {
+        let dir = self.dir();
+        std::thread::spawn(move || greycard_edit_io::looks::refresh_in(&dir))
+            .join()
+            .unwrap();
+    }
+
+    /// Until a walk begun after `asked` is done.
+    pub(crate) fn walked(&self, asked: std::time::Instant) {
+        while !greycard_edit_io::looks::walked_since(&self.dir(), asked) {
+            assert!(asked.elapsed().as_secs() < 60, "no walk came");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+
+impl Drop for LooksHere {
+    fn drop(&mut self) {
+        crate::panel::assets::OFF_THREAD.set(false);
+        LOOK_STORE.with(|s| *s.borrow_mut() = None);
+    }
+}
+
 /// The windows a test's thread has shown, hidden as the thread ends.
 /// A shown window is held by the backend, and with it every callback
 /// and the state and worker they hold, so none would drop: each
@@ -112,6 +185,118 @@ pub(crate) fn drawing_backend() {
         )))
         .expect("no platform yet on this thread");
     });
+}
+
+/// A screen the window is drawn on as winit draws it: at a refresh, when
+/// something shown has changed or what was drawn last is animated. For a
+/// test that counts the drawings; its clock is its own. First on its
+/// thread, ahead of [`window`], which then opens on it.
+pub(crate) struct Screen {
+    window: Rc<Drawn>,
+    now: Rc<std::cell::Cell<std::time::Duration>>,
+    picture: Vec<u8>,
+}
+
+/// The window of a [`Screen`]: it keeps that it was asked to draw, and
+/// draws with the testing backend's software renderer.
+struct Drawn {
+    window: slint::Window,
+    /// The testing backend's own window, for its renderer.
+    with: Rc<dyn slint::platform::WindowAdapter>,
+    asked: std::cell::Cell<bool>,
+}
+
+impl slint::platform::WindowAdapter for Drawn {
+    fn window(&self) -> &slint::Window {
+        &self.window
+    }
+    fn size(&self) -> slint::PhysicalSize {
+        Screen::SIZE
+    }
+    fn renderer(&self) -> &dyn slint::platform::Renderer {
+        self.with.renderer()
+    }
+    fn request_redraw(&self) {
+        self.asked.set(true);
+    }
+}
+
+impl Screen {
+    const SIZE: slint::PhysicalSize = slint::PhysicalSize {
+        width: 1280,
+        height: 800,
+    };
+
+    pub(crate) fn new() -> Screen {
+        struct Backend(Rc<Drawn>, Rc<std::cell::Cell<std::time::Duration>>);
+        impl slint::platform::Platform for Backend {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<Rc<dyn slint::platform::WindowAdapter>, slint::PlatformError> {
+                Ok(self.0.clone())
+            }
+            fn duration_since_start(&self) -> std::time::Duration {
+                self.1.get()
+            }
+        }
+        BACKEND.with(|set| {
+            assert!(
+                !set.replace(true),
+                "a backend is already set on this thread"
+            );
+        });
+        let with = slint::platform::Platform::create_window_adapter(
+            &i_slint_backend_testing::TestingBackend::new(
+                i_slint_backend_testing::TestingBackendOptions {
+                    mock_time: true,
+                    threading: false,
+                    renderer_name: Some("software".into()),
+                },
+            ),
+        )
+        .expect("the software renderer");
+        let window = Rc::new_cyclic(|w: &std::rc::Weak<Drawn>| Drawn {
+            window: slint::Window::new(w.clone()),
+            with,
+            asked: Default::default(),
+        });
+        let now = Rc::new(std::cell::Cell::default());
+        slint::platform::set_platform(Box::new(Backend(window.clone(), now.clone())))
+            .expect("no platform yet on this thread");
+        window.window.dispatch_event(WindowEvent::Resized {
+            size: Self::SIZE.to_logical(1.0),
+        });
+        Screen {
+            window,
+            now,
+            picture: Vec::new(),
+        }
+    }
+
+    /// The screen on by `ms`, refreshed a hundred times a second: how
+    /// many of the refreshes drew the window.
+    pub(crate) fn drawn_over(&mut self, ms: u64) -> usize {
+        let mut drawn = 0;
+        for _ in 0..ms / 10 {
+            self.now
+                .set(self.now.get() + std::time::Duration::from_millis(10));
+            slint::platform::update_timers_and_animations();
+            if self.window.asked.replace(false) {
+                drawn += 1;
+                let shot = self.window.window.take_snapshot().expect("drawn");
+                self.picture = shot.as_bytes().to_vec();
+            }
+            if self.window.window.has_active_animations() {
+                self.window.window.request_redraw();
+            }
+        }
+        drawn
+    }
+
+    /// The window as last drawn.
+    pub(crate) fn picture(&self) -> &[u8] {
+        &self.picture
+    }
 }
 
 /// Enter Cull, or leave it to Develop when already active. From the grid,
@@ -956,6 +1141,41 @@ pub(crate) fn bounds_of(element: &i_slint_backend_testing::ElementHandle) -> Bou
     (element.absolute_position(), element.size())
 }
 
+/// The lines of each `Path` whose middle is inside `within`, in the
+/// window's order: where each of its curves starts, in its own pixels,
+/// and last where it ends. Empty for a path Slint can make nothing of,
+/// such as a command string it cannot read.
+pub(crate) fn paths_in(app: &App, within: Bounds) -> Vec<Vec<(f32, f32)>> {
+    use i_slint_core::item_tree::ItemRc;
+    use slint::private_unstable_api::re_exports::{Path, WindowInner};
+    fn walk(item: ItemRc, within: &Bounds, out: &mut Vec<Vec<(f32, f32)>>) {
+        if let Some(path) = item.downcast::<Path>() {
+            let at = item.map_to_window(item.geometry().center());
+            let (from, size) = within;
+            if (from.x..from.x + size.width).contains(&at.x)
+                && (from.y..from.y + size.height).contains(&at.y)
+            {
+                let line = path.as_pin_ref().fitted_path_events(&item);
+                out.push(line.map_or_else(Vec::new, |(_, events)| {
+                    events
+                        .iter()
+                        .map(|e| (e.from().x, e.from().y))
+                        .collect::<Vec<_>>()
+                }));
+            }
+        }
+        let mut child = item.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            walk(c, within, out);
+        }
+    }
+    let mut out = Vec::new();
+    let root = WindowInner::from_pub(app.window()).component();
+    walk(ItemRc::new_root(root), &within, &mut out);
+    out
+}
+
 /// The name drawn under each frame's cell named `name`, in the strip
 /// and on the grid: the cell says it to a screen reader, its words
 /// do not, so they are found inside the cell.
@@ -1403,4 +1623,42 @@ pub(crate) fn toast_kind(app: &App) -> Option<crate::ToastKind> {
     let items = app.global::<crate::ToastState>().get_items();
     let last = items.row_count().checked_sub(1)?;
     items.row_data(last).map(|t| t.kind)
+}
+
+/// The open frame as a raw edited through a DCP whose matrix is not the
+/// file's own, its develop up at As shot. The white a develop through
+/// the file's own profile lands with. The DCP is the one already read,
+/// with no file of it on disk.
+pub(crate) fn edited_through_a_dcp(app: &App, state: &Rc<Shared>) -> crate::worker::WhiteBase {
+    use crate::worker::WhiteBase;
+    use greycard_core::color::{WhitePoint, profile_from_frame, resolve_white_balance};
+    let frame = crate::panel::viewport::tests::daylight_frame();
+    let own = profile_from_frame(&frame).unwrap();
+    let mut other = frame.clone();
+    other.calibrations[0].color_matrix = vec![0.8, -0.1, -0.1, -0.4, 1.3, 0.1, 0.0, -0.2, 0.9];
+    let dcp = profile_from_frame(&other).unwrap();
+    let white = |profile| {
+        let shot = resolve_white_balance(&frame, profile, WhitePoint::AsShot).unwrap();
+        WhiteBase::from(&shot, 1.0)
+    };
+    let (owns, dcps) = (white(&own), white(&dcp));
+    app.set_as_shot(true);
+    let mut st = state.borrow_mut();
+    let mut edit = st.develop.edit.clone();
+    edit.camera.profile = greycard_edit::camera::ProfileChoice::Named("Body Vivid".into());
+    crate::panel::edit::show_edit(&st, &edit, app, None);
+    st.develop.white_profile = Some(("Body Vivid".into(), dcp));
+    st.develop.edit = edit;
+    st.develop.base_white = Some(dcps);
+    st.develop.frame = Some((std::sync::Arc::new(frame), Box::new(own)));
+    owns
+}
+
+/// Whether `m` leaves a picture as it is.
+pub(crate) fn is_identity(m: &greycard_core::color::Matrix3) -> bool {
+    m.iter().enumerate().all(|(r, row)| {
+        row.iter()
+            .enumerate()
+            .all(|(c, v)| (v - if r == c { 1.0 } else { 0.0 }).abs() < 1e-5)
+    })
 }

@@ -177,14 +177,33 @@ impl FilmPrint {
     }
 }
 
+/// What a scene was printed on, as far as it tells one print of a scene
+/// from another at the same Exposure: the ids of the film and of its
+/// paper (none for a slide, scanned), the filter in front of the lens,
+/// and the print's exposure in stops.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PrintedOn {
+    pub negative: String,
+    pub paper: Option<String>,
+    pub filter: greycard_edit::LensFilter,
+    pub print_stops: f32,
+}
+
 /// The scene a film printed, as Auto reads it ([`Guide::before_film`]):
 /// the print is no measure of the picture the Exposure acts on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BeforeFilm {
-    /// Of a grid of its pixels, before any exposure.
+    /// A grid of its pixels, before any exposure, row after row, in the
+    /// working space at the white it was developed at.
+    grid: Vec<[f32; 3]>,
+    /// How many points a row of the grid has.
+    across: usize,
+    /// Of the grid.
     histogram: greycard_edit::auto::Histogram,
     /// What it was: a raw's scene, or a picture already rendered.
     source: Source,
+    /// What it was printed on.
+    stock: PrintedOn,
 }
 
 impl BeforeFilm {
@@ -192,7 +211,7 @@ impl BeforeFilm {
     /// Auto reads a picture with no film by.
     const ACROSS: usize = 512;
 
-    pub fn of(image: &WorkingImage, source: Source) -> Self {
+    pub fn of(image: &WorkingImage, source: Source, stock: PrintedOn) -> Self {
         let step = (image.width / Self::ACROSS).max(1);
         let on = |n: usize| (step / 2..n).step_by(step);
         let pixels: Vec<[f32; 3]> = on(image.height)
@@ -200,8 +219,22 @@ impl BeforeFilm {
             .collect();
         BeforeFilm {
             histogram: greycard_edit::auto::Histogram::of_pixels(&pixels),
+            grid: pixels,
+            across: on(image.width).count(),
             source,
+            stock,
         }
+    }
+
+    /// The grid and how many points a row of it has, as the viewport
+    /// gives a picture with no film: what Auto white balance reads.
+    pub fn grid(&self) -> (&[[f32; 3]], usize) {
+        (&self.grid, self.across)
+    }
+
+    /// What the scene was printed on.
+    pub fn stock(&self) -> &PrintedOn {
+        &self.stock
     }
 
     /// The light Auto sets under `edit` over `print`, the film's of this
@@ -774,8 +807,8 @@ impl Local {
 ///
 /// What that pixel has been through: the develop up to the Detail
 /// section — the white balance, the camera profile, the denoise, the
-/// lens corrections, the retouch — and the geometry, and in an export
-/// made smaller the resize, but not the output sharpen after it
+/// lens corrections, the retouch — and the geometry, and in a
+/// resized export the resize, but not the output sharpen after it
 /// (`export::render` hands the finish the picture from before it).
 /// With the Detail section on, not that section (texture, clarity,
 /// structure, dehaze) nor the capture sharpen after it: the picture
@@ -3102,7 +3135,7 @@ pub fn finish_with<T: Copy + Default + Send>(
 }
 
 /// [`finish_with`] of an image `reach` of its pixels to a pixel of the
-/// full-size develop, as an export made smaller is: the mean a color
+/// full-size develop, as a resized export is: the mean a color
 /// window and the mixer read a hue from spans the same part of the
 /// scene as in the viewport ([`local_ab_at`]). The output sharpen is
 /// not scaled by it: its radius is in this image's own pixels.
@@ -3491,6 +3524,28 @@ mod tests {
     use super::*;
     use greycard_edit::{Curves, Tone};
 
+    /// The scene before a film is kept on the viewport's own grid: every
+    /// pixel of a small picture, and of a wide one a point in the middle
+    /// of each step, row after row.
+    #[test]
+    fn the_scene_before_a_film_is_kept_on_the_viewports_grid() {
+        let picture = |w: usize, h: usize| {
+            let mut image = WorkingImage::new(w, h);
+            for (i, px) in image.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                *px = [(i % w) as f32, (i / w) as f32, 1.0];
+            }
+            image
+        };
+        let small = BeforeFilm::of(&picture(5, 3), Source::SCENE, PrintedOn::default());
+        let (grid, across) = small.grid();
+        assert_eq!((grid.len(), across), (15, 5));
+        assert_eq!(grid[7], [2.0, 1.0, 1.0]);
+        let wide = BeforeFilm::of(&picture(2050, 10), Source::SCENE, PrintedOn::default());
+        let (grid, across) = wide.grid();
+        assert_eq!((grid.len(), across), (2 * 512, 512));
+        assert_eq!((grid[0], grid[513]), ([2.0, 2.0, 1.0], [6.0, 6.0, 1.0]));
+    }
+
     /// The output sharpen held in bands of rows is the whole frame's,
     /// to the bit, across every seam: bands of seven rows over a frame
     /// of 45, a mask's look and the grain on it, against one band of
@@ -3788,6 +3843,96 @@ mod tests {
         assert_eq!(auto::WHITES_PIVOT, WHITES_PIVOT);
         assert_eq!(auto::WHITES_FLOOR, WHITES_RANGE.0);
         assert_eq!(auto::PRINT_PIVOT_TOP, PRINT_PIVOT_TOP);
+    }
+
+    /// A paper's print of a grey `g` stops over mid grey, in stops over
+    /// it: its white 0.85, its black 0.004.
+    fn paper(g: f32) -> f32 {
+        let x = (1.3 * g).exp2();
+        ((0.004 + 0.846 * x / (x + 3.806)) / MID_GREY).log2()
+    }
+
+    /// A grey ramp across, in stops over mid grey from `lo` to `hi`.
+    fn stops_ramp(lo: f32, hi: f32) -> WorkingImage {
+        let (w, h) = (2000, 40);
+        let mut image = WorkingImage::new(w, h);
+        for (i, p) in image.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let t = ((i % w) as f32 + 0.5) / w as f32;
+            p.fill(MID_GREY * (lo + (hi - lo) * t).exp2());
+        }
+        image
+    }
+
+    /// Auto's Whites over a print, through the finish's own white point:
+    /// it takes the print's top toward white, and leaves it room, a tenth
+    /// of a stop to a half, for the colors a table of greys does not show.
+    #[test]
+    fn autos_whites_lands_a_prints_top_under_white() {
+        let edit = Edit::default();
+        let baseline = Source::SCENE.baseline(&edit.light);
+        for (lo, hi) in [(-5.0, 1.0), (-7.0, 0.0), (-4.0, 2.0)] {
+            let before = BeforeFilm::of(&stops_ramp(lo, hi), Source::SCENE, PrintedOn::default());
+            let print = FilmPrint::of(baseline, FilmPrint::GREYS.map(paper));
+            let set = before.auto_light(print, &edit).expect("a raw's");
+            assert!(set.whites > 0.1, "{lo} to {hi}: {set:?}");
+            let source = Source::Film(FilmPrint::of(
+                baseline + set.exposure,
+                FilmPrint::GREYS.map(paper),
+            ));
+            let at = |q: f32| lo + (hi - lo) * q;
+            let pivot = source.whites_pivot([at(0.5), at(0.99)], 1.0);
+            let white = White::of(source, &edit.light).stops;
+            let printed = MID_GREY * paper(at(0.995) + baseline + set.exposure).exp2();
+            let shown = white_point([printed; 3], set.whites, pivot, white)[1];
+            let under = -shown.log2();
+            assert!((0.1..0.5).contains(&under), "{lo} to {hi}: {under} {set:?}");
+            assert!(shown > printed * 1.05, "{lo} to {hi}: {set:?}");
+        }
+    }
+
+    /// A merge's cut. With no film, what its kept range asks past
+    /// Highlights' limit comes off the exposure. Under a film the
+    /// shoulder holds that range, so the cut is what the shadows allow
+    /// and no deeper. A merge with nothing to cut is exposed alike.
+    #[test]
+    fn a_merges_cut_is_no_deeper_under_a_film() {
+        use greycard_edit::auto;
+        let edit = Edit::default();
+        let stops = 2.5;
+        let source = Source::Scene(Baseline::DEFAULT.with_headroom(stops));
+        let baseline = source.baseline(&edit.light);
+        let both = |scene: &WorkingImage| {
+            let before = BeforeFilm::of(scene, source, PrintedOn::default());
+            let guide = guide_plane(scene);
+            let headroom = source.auto_headroom(&guide);
+            assert!(headroom.is_some());
+            let off = auto::auto_light_kept(&before.histogram, baseline, headroom);
+            let on = |exposure: f32| {
+                let print = FilmPrint::of(baseline + exposure, FilmPrint::GREYS.map(paper));
+                before.auto_light(print, &edit).expect("a raw's")
+            };
+            let first = on(0.0);
+            assert_eq!(on(first.exposure), first, "a second press");
+            (off, first)
+        };
+        // A dark subject under a sky well over white, as stored: the
+        // headroom under where the develop shows it.
+        let mut scene = stops_ramp(3.0 - stops, 5.0 - stops);
+        let w = scene.width;
+        for (i, p) in scene.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            if i % w < w * 3 / 10 {
+                p.fill(MID_GREY * (-2.0 - stops).exp2());
+            }
+        }
+        let (off, on) = both(&scene);
+        assert!(off.exposure < 0.0, "a cut: {off:?}");
+        assert!(on.exposure >= off.exposure, "{on:?} {off:?}");
+        // The cut the shadows refused is Highlights', by less than off
+        // the scene, whose lights the shoulder has brought down.
+        assert!(off.highlights < on.highlights, "{on:?} {off:?}");
+        assert!(on.highlights < 0.0, "{on:?}");
+        let (off, on) = both(&stops_ramp(-5.0 - stops, 0.5 - stops));
+        assert_eq!(on.exposure, off.exposure);
     }
 
     /// Auto's reading of a merge's pull is the finish's at contrast

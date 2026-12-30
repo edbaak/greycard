@@ -159,10 +159,15 @@ fn an_export_is_of_the_frame_it_was_pressed_on() {
     crate::rows::land_pending(&state, &app, &worker);
     let st = state.borrow();
     assert_eq!(st.current, Some(2), "the export opened nothing");
-    // A set of one, into the folder the sheet shows for it.
+    // A set of one, beside its original as the sheet says, and y's: the
+    // one frame with a turn in its edit.
     let set = st.work.exporting.clone().expect("the set");
     assert_eq!(set.total, 1);
-    assert_eq!(set.folder.as_deref(), files[1].parent());
+    assert_eq!((&set.folder, &set.sub), (&None, &None));
+    let turns: Vec<_> = (st.work.export_held.iter())
+        .map(|(_, _, e)| e.geometry.turns)
+        .collect();
+    assert_eq!(turns, [1]);
     set.cancel();
     drop(st);
     state.borrow_mut().views.index_reader = None;
@@ -195,6 +200,7 @@ fn an_export_landing_in_culling_takes_each_frames_own_edit() {
         assert!(!st.from_row[1].read);
     }
     state.borrow_mut().work.export_last_folder = Some(dir.join("out"));
+    app.set_export_place(crate::sheet::IN_FOLDER.into());
     app.invoke_export_queue_add();
     assert!(state.borrow().work.export_queue.is_empty(), "waiting");
     // Into culling, on to y; then the read lands.
@@ -1530,7 +1536,7 @@ fn a_preset_lands_on_the_frames_it_was_pressed_on() {
     assert_eq!(state.borrow().current, Some(51));
     assert_eq!(crate::rows::land_pending(&state, &app, &worker), 1);
     let st = state.borrow();
-    for (f, s) in st.sidecars[..50].iter().enumerate() {
+    for (f, s) in st.sidecars.iter().take(50).enumerate() {
         assert_eq!(s.history.len(), 1, "frame {f} took the preset");
         assert_eq!(s.current().light.exposure, 1.5, "frame {f}");
     }

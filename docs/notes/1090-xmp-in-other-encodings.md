@@ -27,6 +27,9 @@ in its `.gcd`, and a mark that says the XMP was read. While a word still
 holds U+FFFD and is exactly what the old read gave, it is read again. One
 typed over since stands.
 
+The creator and rights, which a build before they were kept passed over
+in a file it had taken, come in through the same text.
+
 ## Writing
 
 Unchanged: greycard writes UTF-8 only, and leaves an XMP in any other

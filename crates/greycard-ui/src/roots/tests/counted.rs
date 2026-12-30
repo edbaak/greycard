@@ -259,6 +259,9 @@ fn a_landed_pass_over_four_hundred_thousand_rows() {
                 open_view(&state, &app, &worker, View::Roots(None));
             });
             SENT.with(|s| s.borrow_mut().clear());
+            let viewed = ms(&mut || {
+                listed::land_counts_sent(&state, &app);
+            });
             let mut land = 0.0;
             while let Some(read) = COUNTS_SENT.with(|s| s.borrow_mut().pop()) {
                 let landed = read.run();
@@ -274,7 +277,7 @@ fn a_landed_pass_over_four_hundred_thousand_rows() {
             eprintln!(
                 "apart {apart}, turn {turn}, on the window's thread: the recount {count:.1} ms, \
                  the whole word {told:.1} ms, all the roots opened {open:.1} ms, the counts \
-                 landed {land:.1} ms"
+                 landed {land:.1} ms; off it, the view counted {viewed:.1} ms"
             );
         }
     }
@@ -282,4 +285,57 @@ fn a_landed_pass_over_four_hundred_thousand_rows() {
     state.borrow_mut().views.index_reader = None;
     drop(state);
     crate::testing::remove_dir_retry(&dir);
+}
+
+/// Opening a view of the roots counts nothing on the window's thread:
+/// the status line keeps what it said until the count lands, then says
+/// how many frames are being read, for every root, one, and a folder
+/// alone. A count is not said over a word said since, nor once its
+/// view's read has landed or another view was opened.
+#[test]
+fn a_views_frames_are_counted_off_the_windows_thread() {
+    let w = Counted::new("view-counted");
+    let open = |view: View| {
+        w.app.set_status("before".into());
+        open_view(&w.state, &w.app, &w._worker, view);
+        assert_eq!(w.app.get_status(), "before", "nothing counted here");
+    };
+    let count = || listed::land_counts_sent(&w.state, &w.app);
+    let folder = View::Branch {
+        root: w.a.clone(),
+        folder: w.a.clone(),
+        deep: false,
+    };
+    for (view, says) in [
+        (View::Roots(None), "reading 3 frames..."),
+        (View::Roots(Some(w.a.clone())), "reading 2 frames..."),
+        (View::Roots(Some(w.b.clone())), "reading 1 frame..."),
+        (folder, "reading 2 frames..."),
+    ] {
+        open(view);
+        assert_eq!(count(), 1);
+        assert_eq!(w.app.get_status(), says);
+        let line = w.state.borrow().views.reading_line.clone();
+        assert_eq!(line.as_deref(), Some(says));
+    }
+    // A word said meanwhile stays.
+    open(View::Roots(None));
+    w.app.set_status("since".into());
+    count();
+    assert_eq!(w.app.get_status(), "since");
+    // Two opened in a row: the second's count alone is said.
+    open(View::Roots(None));
+    open(View::Roots(Some(w.b.clone())));
+    assert_eq!(count(), 2);
+    assert_eq!(w.app.get_status(), "reading 1 frame...");
+    // The read in before its count.
+    open(View::Roots(None));
+    let held = LISTED_SENT.with(|s| std::mem::take(&mut *s.borrow_mut()));
+    land_all(&w.state, &w.app, &w._worker);
+    assert_eq!(w.state.borrow().files.len(), 3);
+    w.app.set_status("before".into());
+    LISTED_SENT.with(|s| *s.borrow_mut() = held);
+    assert_eq!(count(), 1);
+    assert_eq!(w.app.get_status(), "before");
+    w.end();
 }

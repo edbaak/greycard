@@ -82,6 +82,52 @@ fn a_failed_export_is_red_and_stays() {
     assert!(jobs.get(id).is_none());
 }
 
+/// The frames that failed are kept by job, a line each, until that job
+/// is dismissed; a job stopped after a failure ends failed, so that it
+/// stays with them.
+#[test]
+fn failures_are_kept_by_job_until_dismissed() {
+    let mut jobs = Jobs::default();
+    let why = |n: &str| (format!("{n}.CR3"), "disk full".to_string());
+    let (_, a) = export_of(3);
+    let (_, b) = export_of(3);
+    let first = jobs.start("a".into(), 3, a);
+    let second = jobs.start("b".into(), 3, b);
+    jobs.keep_failures(first, &[why("1"), why("2")]);
+    jobs.finish(first, false, "1 written, 2 failed".into());
+    jobs.keep_failures(second, &[why("3")]);
+    jobs.finish(second, true, "stopped, 1 failed".into());
+    jobs.let_go(std::time::Instant::now() + LINGER * 2);
+    let kept = |jobs: &Jobs, id| jobs.get(id).unwrap().row(false).failures;
+    assert_eq!(kept(&jobs, first), "1.CR3: disk full\n2.CR3: disk full");
+    assert_eq!(kept(&jobs, second), "3.CR3: disk full");
+    assert_eq!(jobs.get(second).unwrap().phase, Phase::Failed);
+    jobs.dismiss(first);
+    assert!(jobs.get(first).is_none());
+    assert_eq!(kept(&jobs, second), "3.CR3: disk full");
+}
+
+/// A row lists so many failures and no more, each on one line of a
+/// bounded length; its own line still counts them all.
+#[test]
+fn a_rows_failures_are_bounded() {
+    let mut jobs = Jobs::default();
+    let (_, of) = export_of(3);
+    let id = jobs.start("a".into(), 3, of);
+    let mut kept = |failed: &[(String, String)]| {
+        jobs.keep_failures(id, failed);
+        jobs.get(id).unwrap().row(false).failures.to_string()
+    };
+    let mut failed = vec![("a\nb.CR3".to_string(), "é\r\n".repeat(1000)); MOST_FAILURES];
+    let whole = kept(&failed);
+    assert_eq!(whole.lines().count(), MOST_FAILURES);
+    assert!(whole.starts_with("a b.CR3: é  é"), "{whole:.40}");
+    assert!(whole.lines().all(|l| l.chars().count() < 320));
+    assert!(whole.ends_with("é  …"), "the reason cut, not the list");
+    failed.resize(300_000, ("c.CR3".into(), "disk full".into()));
+    assert_eq!(kept(&failed), format!("{whole}\n…"));
+}
+
 /// Stopped is its own end, not a failure, and goes as a done job does;
 /// a job still running stays.
 #[test]
@@ -581,6 +627,35 @@ fn a_failed_jobs_reason_wraps_on_the_list() {
             });
         put(&[("merging", false), (long, true), (&path, true)]);
         capture("wrapped", scale);
+        // Forty frames that failed, more than the list is tall, one by a
+        // long name: its × is in sight, and the words stay clear of it.
+        let mut jobs = Jobs::default();
+        let (_, of) = export_of(40);
+        let id = jobs.start("Export 40 frames to Exports".into(), 40, of);
+        let why = "writing Exports/IMG.jpg: no space left on the device";
+        let mut failed: Vec<_> = (0..40)
+            .map(|i| (format!("IMG_{i:04}.CR3"), why.to_string()))
+            .collect();
+        // A name longer than the row, with nowhere to break.
+        failed[3].0 = format!("{}.CR3", "a_name_with_no_spaces_".repeat(11));
+        jobs.keep_failures(id, &failed);
+        jobs.finish(id, false, "exported 0 frames, 40 failed".into());
+        jobs.show(&app);
+        settle(&app);
+        let words = bounds_of(&all_by_id(&app, "JobLine::failures-text")[0]);
+        let cross = bounds_of(&all_by_id(&app, "JobLine::dismiss-button")[0]);
+        let (at, pane) = by_id(&app, "TopBar::jobs-scroll");
+        assert!(words.1.height > pane.height, "at {scale}: every line there");
+        assert!(words.0.x + words.1.width <= cross.0.x, "at {scale}: clear");
+        assert!(
+            cross.0.y >= at.y && cross.0.y + cross.1.height <= at.y + pane.height,
+            "at {scale}: the × {cross:?} in sight in {at:?} {pane:?}"
+        );
+        assert!(
+            cross.0.x + cross.1.width <= at.x + pane.width,
+            "at {scale}: the × {cross:?} inside {at:?} {pane:?}"
+        );
+        capture("failures", scale);
         // One job alone: its line's height and its row's.
         let lay = |line: &str, failed: bool| {
             put(&[(line, failed)]);
@@ -708,4 +783,211 @@ fn a_held_masks_row_ends_with_its_last_frame() {
     let row = app.get_jobs().row_data(0).expect("a row");
     assert!(!row.waiting, "ended, not waiting");
     assert_eq!(app.get_jobs_running(), 0);
+}
+
+/// A root's first pass cannot say how far it is, and runs for hours on a
+/// large library: its ring, its row on the open list, and the bar that
+/// stands for the ring with the top bar put away move by one clock, ten
+/// steps a second, not at every refresh of the screen. A pass that says
+/// how far it is, or one that is over, draws nothing between its words.
+#[test]
+fn an_index_pass_draws_the_window_ten_times_a_second() {
+    let mut screen = crate::testing::Screen::new();
+    let app = crate::testing::window(0);
+    let (state, _worker) = crate::testing::state_for(&app, Vec::new());
+    let root = PathBuf::from("/frames/2026");
+    screen.drawn_over(3000);
+    assert_eq!(screen.drawn_over(1000), 0, "nothing runs");
+    let moves = |screen: &mut crate::testing::Screen, what: &str| {
+        // The list's opening and the like drawn first.
+        screen.drawn_over(2000);
+        let before = screen.picture().to_vec();
+        let drawn = screen.drawn_over(1000);
+        assert!((9..=10).contains(&drawn), "{what}: drawn {drawn} times");
+        assert!(before != screen.picture(), "{what}: it moves");
+    };
+    index_root_begun(&mut state.borrow_mut(), &app, &root);
+    moves(&mut screen, "the ring");
+    app.set_top_hidden(true);
+    moves(&mut screen, "the bar in the ring's place");
+    app.set_top_hidden(false);
+    app.set_jobs_shown(true);
+    moves(&mut screen, "the ring and the open list");
+    index_root_progress(&mut state.borrow_mut(), &app, &root, 1, 10);
+    screen.drawn_over(1000);
+    assert_eq!(screen.drawn_over(1000), 0, "it says how far it is");
+    assert!(!app.get_jobs_turning(), "and its clock is stopped");
+    index_root_done(&mut state.borrow_mut(), &app, &root, None);
+    screen.drawn_over(1000);
+    assert_eq!(screen.drawn_over(1000), 0, "it is over");
+}
+
+/// What the window draws moving for the jobs, by its own bindings
+/// (`top-bar.slint`, `app.slint`, `jobs.slint`).
+fn moves_on_screen(app: &App) -> bool {
+    let ring = app.get_jobs_running() > 0 && app.get_jobs_share() < 0.0;
+    let bar = app
+        .get_jobs()
+        .iter()
+        .any(|r| r.progress < 0.0 && r.phase == "running" && !r.waiting);
+    ring || bar
+}
+
+/// Random sequences of what the producers do: the clock runs when, and
+/// only when, the ring turns or a row's bar slides.
+#[test]
+fn the_clock_runs_when_and_only_when_something_turns() {
+    let app = crate::testing::window(0);
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut rand = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let kinds = [
+        Kind::Import,
+        Kind::Index,
+        Kind::Lightroom,
+        Kind::Merge,
+        Kind::Match,
+        Kind::Archive,
+        Kind::Models,
+        Kind::Film,
+        Kind::Previews,
+        Kind::Masks,
+    ];
+    let (mut frozen, mut idle) = (0, 0);
+    let mut first = None;
+    for _ in 0..400 {
+        let mut jobs = Jobs::default();
+        let mut ids: Vec<i32> = Vec::new();
+        for _ in 0..60 {
+            let pick = |ids: &[i32], r: u64| ids.get(r as usize % ids.len().max(1)).copied();
+            let (op, r) = (rand(11), rand(1 << 30));
+            let id = pick(&ids, r);
+            let what = format!("{op}");
+            match (op, id) {
+                (0 | 1, _) | (_, None) => {
+                    let kind = kinds[rand(10) as usize];
+                    let total = [0, 0, 5][rand(3) as usize];
+                    let id = if kind == Kind::Index {
+                        let key = ["a", "b", "c", FOLDER_KEY][rand(4) as usize];
+                        jobs.start_keyed(kind, key, "x".into(), total)
+                    } else {
+                        jobs.start_work("x".into(), total, kind, rand(2) == 0)
+                    };
+                    if rand(5) == 0 {
+                        jobs.get_mut(id).unwrap().beside = true;
+                    }
+                    ids.push(id);
+                }
+                (2 | 3, Some(id)) => {
+                    let total = [0, 7, 100][rand(3) as usize];
+                    jobs.progress_of(id, rand(120) as usize, total, String::new());
+                }
+                (4, Some(id)) => jobs.progress(id, rand(9) as usize, String::new()),
+                (5, Some(id)) => jobs.stopping(id),
+                (6, Some(id)) => jobs.finish(id, rand(2) == 0, String::new()),
+                (7, Some(id)) => {
+                    jobs.mark_failed(id);
+                    jobs.finish(id, false, "no".into());
+                }
+                (8, Some(id)) => jobs.take_off(id),
+                (9, Some(id)) => jobs.hold(id, rand(2) == 0),
+                (_, Some(id)) => jobs.dismiss(id),
+            }
+            jobs.show(&app);
+            let (turns, moves) = (app.get_jobs_turning(), moves_on_screen(&app));
+            if turns != moves {
+                if moves {
+                    frozen += 1
+                } else {
+                    idle += 1
+                }
+                first.get_or_insert_with(|| {
+                    format!(
+                        "op {what}: turning {turns}: {:?}",
+                        jobs.list
+                            .iter()
+                            .map(|j| (j.id, j.phase, j.done, j.total, j.held))
+                            .collect::<Vec<_>>()
+                    )
+                });
+            }
+        }
+        // Everything ended, in any order.
+        while let Some(id) = ids.pop() {
+            jobs.finish(id, rand(2) == 0, String::new());
+        }
+        jobs.show(&app);
+        assert!(!app.get_jobs_turning(), "all over");
+        assert!(!moves_on_screen(&app));
+    }
+    assert_eq!((frozen, idle), (0, 0), "{first:?}");
+}
+
+/// With the ring out of sight nothing is drawn for it, and a card's
+/// import, whose bar on the picture slides for as long as the card
+/// takes, draws ten times a second as the jobs' do.
+#[test]
+fn a_hidden_ring_draws_nothing_and_an_import_ten_times_a_second() {
+    let mut screen = crate::testing::Screen::new();
+    let app = crate::testing::window(0);
+    let (state, _worker) = crate::testing::state_for(&app, Vec::new());
+    let root = PathBuf::from("/frames/2026");
+    index_root_begun(&mut state.borrow_mut(), &app, &root);
+    let mut drawn = || {
+        screen.drawn_over(3000);
+        screen.drawn_over(1000)
+    };
+    assert!((9..=10).contains(&drawn()), "the ring in the top bar");
+    app.set_lightbox(true);
+    assert_eq!(drawn(), 0, "the lightbox has no ring");
+    app.set_lightbox(false);
+    index_root_done(&mut state.borrow_mut(), &app, &root, None);
+    assert_eq!(drawn(), 0, "over");
+    app.set_import_running(true);
+    assert!((9..=10).contains(&drawn()), "a card's import");
+}
+
+/// The button's ring draws its arc in a language that writes a decimal
+/// comma as it does in English: part of the way, and going round for a
+/// job that cannot say how far it is.
+#[test]
+fn the_ring_draws_its_arc_in_a_language_with_a_decimal_comma() {
+    let app = crate::testing::window(0);
+    app.set_jobs_any(true);
+    app.set_jobs_running(1);
+    let arc = |share: f32| {
+        app.set_jobs_share(share);
+        crate::testing::settle(&app);
+        let ring = crate::testing::all_by_id(&app, "JobsButton::ring");
+        let paths = crate::testing::paths_in(&app, crate::testing::bounds_of(&ring[0]));
+        assert_eq!(paths.len(), 2, "the track and the arc");
+        paths[1].clone()
+    };
+    // Where the arc is `share` of the way round: the 20 px box, less
+    // the stroke.
+    let at = |share: f32| {
+        let (sin, cos) = (share * std::f32::consts::TAU).sin_cos();
+        (9.0 + 8.1 * sin, 9.0 - 8.1 * cos)
+    };
+    let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1) < 0.02;
+    for tag in ["", "de"] {
+        let _language = crate::testing::in_language(tag);
+        for share in [0.0, 0.03, 0.3, 0.5, 0.8, 0.99, 0.999, 1.0] {
+            let arc = arc(share);
+            let (Some(&from), Some(&to)) = (arc.first(), arc.last()) else {
+                panic!("{tag:?}, {share}: no arc");
+            };
+            assert!(near(from, at(0.0)), "{tag:?}, {share}: from {from:?}");
+            let end = at(share.max(0.001));
+            assert!(near(to, end), "{tag:?}, {share}: to {to:?}, not {end:?}");
+            // The way it goes: onto the left half only past half way.
+            let left = arc.iter().any(|p| p.0 < 8.0);
+            assert_eq!(left, share > 0.5, "{tag:?}, {share}: {arc:?}");
+        }
+        assert!(arc(-1.0).len() > 1, "{tag:?}: going round");
+    }
 }

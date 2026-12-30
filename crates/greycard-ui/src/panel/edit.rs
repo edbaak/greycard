@@ -45,6 +45,13 @@ pub(crate) fn edit_to_develop(app: &App, edit: &Edit) -> Edit {
     if app.get_picking() == "Defringe" {
         shown.lens.defringe = false;
     }
+    // The picture's white and the defringe are of the scene, and a
+    // film prints it: their droppers read it from before the film. A
+    // mask's white acts on the print, and its dropper reads that.
+    let masked = app.get_panel_tab() == "Masks";
+    if crate::panel::viewport::dropper_before_film(&app.get_picking(), masked) {
+        shown.film.enabled = false;
+    }
     // The negative's dropper reads the clear film off the scan, so
     // with the conversion on there is no clear film left to read:
     // while it is out the picture is developed with the conversion
@@ -323,7 +330,7 @@ pub(crate) fn refused_waiting(st: &mut State, app: &App) -> bool {
             crate::panel::browser::file_name(st.path_of(c))
         );
     }
-    let target = st.develop.target.filter(|&m| m < edit.adjustments.len());
+    let target = crate::panel::mask::target_after(st, &edit);
     st.develop.target = target;
     show_edit(st, &edit, app, target);
     st.develop.edit = edit;
@@ -556,6 +563,25 @@ pub(crate) fn landed_under_panel(st: &mut State, f: impl Fn(&mut Edit)) {
     if let Some(m) = st.develop.moving.as_mut() {
         f(&mut m.edit);
         m.owed.iter_mut().for_each(&f);
+    }
+}
+
+/// What the Quick Brushes of the panel's edit are set to, kept with
+/// their masks in the frame's current state and in the steps still owed:
+/// for a mask about to be deleted, which the next save no longer has to
+/// keep them with, so an Undo brings it back as it was last set. No step,
+/// and nothing written: the delete's save does that.
+pub(crate) fn keep_brush_settings(st: &mut State) {
+    let live = st.develop.edit.clone();
+    landed_under_panel(st, |e| {
+        e.take_brush_settings(&live);
+    });
+    if st.culling.cull.is_none()
+        && let Some(c) = st.current
+        && crate::rows::panel_is_frames(st, c)
+        && let Some(mut line) = st.line_mut(c)
+    {
+        line.keep_brush_settings(&live);
     }
 }
 
@@ -1032,6 +1058,17 @@ fn develop_at_rest(
 /// waiting on the rest.
 fn send_develop(st: &mut State, app: &App, worker: &Worker) {
     send_develop_as(st, app, worker, Sending::Whole);
+}
+
+/// [`send_develop`] for a frame whose edit did not change, only what
+/// [`edit_to_develop`] made of it: a dropper put down by a mode that a
+/// control's develop would end (Cull drawn developed).
+pub(crate) fn develop_again(st: &mut State, app: &App) {
+    WORKER.with(|w| {
+        if let Some(w) = &*w.borrow() {
+            send_develop(st, app, w);
+        }
+    });
 }
 
 /// How a develop is sent.

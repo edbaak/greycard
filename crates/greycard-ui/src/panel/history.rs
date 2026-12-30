@@ -570,13 +570,7 @@ fn take_current_settled_with(st: &mut State, app: &App, worker: &Worker, save: b
     let Some(edit) = st.line(c).map(|l| l.current().clone()) else {
         return;
     };
-    if st
-        .develop
-        .target
-        .is_some_and(|i| i >= edit.adjustments.len())
-    {
-        st.develop.target = None;
-    }
+    st.develop.target = crate::panel::mask::target_after(st, &edit);
     crate::panel::mask::tools_after(st, app, &edit);
     show_edit(st, &edit, app, st.develop.target);
     if let Some(brush) = st
@@ -727,7 +721,10 @@ fn mark_to_step(
         }?;
         return Some((None, order));
     };
-    let reach = st.culling.tags.reach(back, file)?;
+    let kept_at = (st.current)
+        .and_then(|c| crate::stacks::hint_of_file(st, st.file_of(c)))
+        .unwrap_or_default();
+    let reach = st.culling.tags.reach_kept(back, file, &kept_at)?;
     let (order, _) = st.culling.tags.at(back, reach.at)?;
     Some((Some(reach), order))
 }
@@ -760,7 +757,7 @@ fn step_last(st: &mut State, app: &App, worker: &Worker, back: bool) -> Option<u
         record_panel(st, app);
     }
     if let Some(at) = marks_first(st, app, back) {
-        return crate::panel::browser::step_tags_at(st, app, back, at);
+        return crate::panel::browser::step_tags_at(st, app, worker, back, at);
     }
     step_edit(st, app, worker, back);
     None
@@ -798,7 +795,7 @@ fn step_held(state: &Rc<Shared>, app: &App, worker: &Worker, back: bool) {
         if st.current.is_none() {
             return;
         }
-        let next = crate::panel::browser::step_tags(&mut st, app, back);
+        let next = crate::panel::browser::step_tags(&mut st, app, worker, back);
         drop(st);
         if let Some(row) = next {
             app.invoke_select(row as i32);
@@ -946,9 +943,13 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                     } else {
                         crate::rows::Request::Redo
                     },
-                    Box::new(move |state, app, _, _| {
-                        let next =
-                            crate::panel::browser::step_tags(&mut state.borrow_mut(), app, back);
+                    Box::new(move |state, app, worker, _| {
+                        let next = crate::panel::browser::step_tags(
+                            &mut state.borrow_mut(),
+                            app,
+                            worker,
+                            back,
+                        );
                         if let Some(row) = next {
                             app.invoke_select(row as i32);
                         }

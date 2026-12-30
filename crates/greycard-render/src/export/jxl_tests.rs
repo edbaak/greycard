@@ -248,12 +248,13 @@ fn the_file_says_its_color() {
             } else {
                 assert_eq!(icc, space.icc().unwrap(), "{what}");
             }
-            if space.is_grey() {
-                // We read no grey profile yet, a PNG's either.
-                continue;
-            }
             let shown = ToSrgb::of_profile(Some(&icc)).unwrap().rgb8(&back);
-            for (got, want) in shown.get_pixel(24, 20).0.iter().zip([0.55, 0.45, 0.35]) {
+            let want = if space.is_grey() {
+                [0.55; 3]
+            } else {
+                [0.55, 0.45, 0.35]
+            };
+            for (got, want) in shown.get_pixel(24, 20).0.iter().zip(want) {
                 let off = f32::from(*got) / 255.0 - want;
                 assert!(off.abs() < 0.012, "{what}: {off}");
             }

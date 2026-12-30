@@ -3185,17 +3185,20 @@ mod tests {
                 .map_or(0.0, |a| a.weight);
             (stats.black, stats.white, weight)
         };
-        let mut last = points(0.0);
+        // The steps are measured in parallel, then compared in order.
+        let steps: Vec<_> = (0..=60)
+            .into_par_iter()
+            .map(|step| points(step as f32 / w as f32))
+            .collect();
         let (mut most, mut weights) = (0f32, Vec::new());
-        for step in 1..=60 {
-            let now = points(step as f32 / w as f32);
+        for pair in steps.windows(2) {
+            let (last, now) = (pair[0], pair[1]);
             for c in 0..3 {
                 most = most
                     .max((now.0[c] - last.0[c]).abs())
                     .max((now.1[c] - last.1[c]).abs());
             }
             weights.push(now.2);
-            last = now;
         }
         // The crop runs the grey's share down the ramp, from most of
         // the axis's weight to none.
@@ -3465,13 +3468,17 @@ mod tests {
     }
 
     /// The largest move of the card, in stops, from one crop step to the
-    /// next over `steps`.
+    /// next over `steps`. Each step reads the whole photo's cells anew,
+    /// so the steps run in parallel.
     fn largest_card_step(
         image: &WorkingImage,
         card: [f32; 4],
         steps: std::ops::RangeInclusive<usize>,
     ) -> f32 {
-        let cards: Vec<[f32; 2]> = steps.map(|s| card_through_crop(image, card, s).0).collect();
+        let cards: Vec<[f32; 2]> = steps
+            .into_par_iter()
+            .map(|s| card_through_crop(image, card, s).0)
+            .collect();
         cards
             .windows(2)
             .map(|p| (p[1][0] - p[0][0]).abs().max((p[1][1] - p[0][1]).abs()))
@@ -3536,9 +3543,9 @@ mod tests {
         );
         let held = largest_card_step(&image, card, 19..=23);
         assert!(held < 0.05, "{held}");
-        for steps in [24, 26] {
+        [24, 26].into_par_iter().for_each(|steps| {
             let (_, weight) = card_through_crop(&image, card, steps);
             assert_eq!(weight, 0.0, "{steps}");
-        }
+        });
     }
 }

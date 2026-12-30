@@ -91,9 +91,11 @@ In the grid:
   to two frames across. greycard remembers the size. To type one, or to
   stop the wheel resizing, see [Settings](settings.md#cell-size).
 - A color label tints the whole cell, in the grid and in the
-  filmstrip. A filmstrip cell with no lines (see
-  [The filmstrip's layout](#the-filmstrips-layout)) shows it as a thin
-  colored line under the thumbnail.
+  filmstrip. A selected frame's cell is a stronger grey, the current
+  frame's stronger still, and its label colors the ring round its
+  picture. A filmstrip cell with no lines (see
+  [The filmstrip's layout](#the-filmstrips-layout)) shows the label as
+  a thin colored line under the thumbnail, selected or not.
 - Every row of the grid is the same height. A picture sits in the
   middle of its square, so the rows stay where they are while the
   pictures come in.
@@ -189,7 +191,8 @@ click on a frame in the selection sets the whole selection, and a
 click on another frame sets that frame alone without selecting it.
 
 A frame with a color label has its whole cell tinted toward that
-color. A rejected frame's picture is dimmed.
+color, or once selected, a ring of that color round its picture. A
+rejected frame's picture is dimmed.
 
 ### Status icons on thumbnails
 

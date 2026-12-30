@@ -474,6 +474,19 @@ fn viewed(im: &WorkingImage, full: (usize, usize), zoom: f32) -> Vec<f32> {
 /// still what a round makes where the held print is not the edit's.
 #[test]
 fn the_grain_is_as_strong_from_the_held_print_to_the_whole() {
+    held_grain_is_as_strong(greycard_edit::FilmFormat::Mm35);
+}
+
+/// On larger film too, whose crystals are smaller against a pixel.
+#[test]
+fn a_larger_format_s_grain_is_as_strong_from_the_held_print_to_the_whole() {
+    use greycard_edit::FilmFormat;
+    for format in [FilmFormat::SixSeven, FilmFormat::FourFive] {
+        held_grain_is_as_strong(format);
+    }
+}
+
+fn held_grain_is_as_strong(format: greycard_edit::FilmFormat) {
     const FULL: (usize, usize) = (1200, 800);
     let seen = Seen {
         rect: [0.0, 0.0, 1.0, 1.0],
@@ -489,6 +502,7 @@ fn the_grain_is_as_strong_from_the_held_print_to_the_whole() {
         let at = |v: f32| {
             let mut edit = printed(v);
             edit.film.grain = grain;
+            edit.film.format = format;
             edit
         };
         open.full(&at(0.2));
@@ -556,6 +570,7 @@ fn the_grain_is_as_strong_from_the_held_print_to_the_whole() {
     };
     let order: Vec<_> = after.iter().map(|(what, _)| *what).collect();
     assert_eq!(order, ["held", "whole"], "nothing between them");
+    println!("{}: {after:?}", format.name());
     assert!((0.88..1.12).contains(&after[0].1), "{after:?}");
     // A drag whose last move was never printed.
     let older = strengths(0.7).expect("as the first");

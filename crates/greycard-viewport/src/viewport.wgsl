@@ -3335,7 +3335,8 @@ fn tone_agx(scene: vec3<f32>) -> vec3<f32> {
     return agx_form(back);
 }
 
-// The output's gamut op (`greycard_render::gamut`), the same arithmetic:
+// The output's gamut op (`greycard_render::gamut`), the same arithmetic
+// but for the edge's search, a secant there and halvings here:
 // the rail under sRGB's top, the bound, and the roll at held Oklab hue,
 // each the identity under its threshold. An output is its matrix from
 // the working space, its inverse, and cone space (cubed) to it.

@@ -88,6 +88,10 @@ pub struct Settings {
     /// stands, with no sheet, and before it opens the sheet. Written
     /// as the first export starts.
     pub exported: bool,
+    /// Whether an export that ran to its end shows what it wrote in the
+    /// file manager by itself. The Export menu's switch, and not part of
+    /// the sheet or a preset: it is about this desktop, not the files.
+    pub export_reveal_done: bool,
     /// Recently used export preset names, most recent first. Displayed at the
     /// top of the Export menu's Presets section and pruned of deleted names on read.
     #[serde(deserialize_with = "strings_leniently")]
@@ -190,6 +194,10 @@ pub struct Settings {
     /// Whether the photo info card is expanded (persisted on click).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) info_expanded: bool,
+    /// Which fields METADATA shows, by its Fields menu's key: empty for
+    /// the default. Written as it is picked.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(crate) metadata_fields: String,
     /// How many tiles go across the lightbox, as it was left. Held to
     /// the lightbox's own range when read.
     pub lightbox_across: i32,
@@ -377,6 +385,14 @@ pub struct Settings {
     /// Off by default: a folder's own frames are the cheap way into a
     /// large archive. Written as the switch is flipped.
     pub folder_tree_subfolders: bool,
+    /// The folder open, a root's own when its whole view is; empty for a
+    /// list that is no one folder's (every root, a collection). A launch
+    /// with `folder_tree_subfolders` on opens it again with those under
+    /// it, where the last file may be in one of them. A file without it,
+    /// an earlier build's, is the last file's own folder. Written as a
+    /// list opens.
+    #[serde(deserialize_with = "string_leniently")]
+    pub open_folder: String,
     /// The folders made from a row's menu in FOLDERS that the index has
     /// no frame in yet: kept in their root's tree, which is the index's
     /// and would not show them, until a frame is found in them or they
@@ -549,7 +565,14 @@ pub fn category_named(name: &str) -> &'static str {
 
 /// The interface's palettes, by the names the Settings sheet shows;
 /// the first is the default.
-pub const THEMES: [&str; 4] = ["Charcoal", "Grey", "Light", "Lambda"];
+pub const THEMES: [&str; 6] = [
+    "Charcoal",
+    "Grey",
+    "Light",
+    "Lambda",
+    "Studio",
+    "Studio Light",
+];
 
 /// The theme `name` names, or the first for a name that is none.
 pub fn theme_named(name: &str) -> &'static str {
@@ -1180,6 +1203,7 @@ impl Default for Settings {
             export_last_folder: String::new(),
             export_profiles: Vec::new(),
             exported: false,
+            export_reveal_done: false,
             export_recent_presets: Vec::new(),
             edit_in: Vec::new(),
             scope: crate::scope::Scope::default().name().into(),
@@ -1208,6 +1232,7 @@ impl Default for Settings {
             grid_cell: crate::grid::CELL,
             grid_wheel: true,
             info_expanded: false,
+            metadata_fields: String::new(),
             lightbox_across: crate::lightbox::ACROSS,
             range_sample: crate::panel::viewport::SAMPLE_SIZES[0],
             hide_left: false,
@@ -1243,6 +1268,7 @@ impl Default for Settings {
             filter_tabs: Vec::new(),
             filter_tabs_loupe: Vec::new(),
             folder_tree_subfolders: false,
+            open_folder: String::new(),
             made_folders: Vec::new(),
             profiles_all_cameras: false,
             thumb_cache_mb: greycard_library::thumbs::DEFAULT_CAP / (1024 * 1024),
@@ -1990,11 +2016,13 @@ mod tests {
             quality: 60.0,
             size: "2048".into(),
             custom: "3000".into(),
+            enlarge: "1.5x".into(),
             space: "Display P3".into(),
             embed: false,
             sharpen: "High".into(),
             on_exists: "Skip".into(),
             subfolder: "export".into(),
+            place: crate::sheet::IN_FOLDER.into(),
             name: "{date}_{seq:101}".into(),
             metadata: "None".into(),
             mark: "Image".into(),
@@ -2062,6 +2090,7 @@ mod tests {
             grid_cell: 256.0,
             grid_wheel: false,
             info_expanded: true,
+            metadata_fields: "exif-iptc".into(),
             lightbox_across: 5,
             range_sample: 21,
             hide_left: true,
@@ -2096,6 +2125,7 @@ mod tests {
             export_last_folder: "/home/x/Pictures/out".into(),
             export_profiles: vec!["/home/x/profiles/paper.icc".into()],
             exported: true,
+            export_reveal_done: true,
             export_recent_presets: vec!["Web".into(), "Print".into()],
             edit_in: vec![
                 crate::edit_in::EditInApp::tiff("/Applications/Photoshop.app"),
@@ -2116,6 +2146,7 @@ mod tests {
             filter_tabs: vec!["attribute".into(), "metadata".into()],
             filter_tabs_loupe: vec!["text".into()],
             folder_tree_subfolders: true,
+            open_folder: "/home/x/Pictures".into(),
             made_folders: vec!["/home/x/Pictures/b/new".into()],
             profiles_all_cameras: true,
             thumb_cache_mb: 1024,
@@ -2238,6 +2269,7 @@ mod tests {
         assert!(read.preset_folds.is_empty());
         // And from before the folder tree, a folder's own frames.
         assert!(!read.folder_tree_subfolders);
+        assert_eq!(read.open_folder, "");
         assert!(read.made_folders.is_empty());
         // And from before every camera's profiles, this camera's.
         assert!(!read.profiles_all_cameras);
@@ -2419,6 +2451,10 @@ mod tests {
             assert_eq!(read.start_folder, "", "{text}");
             assert!(read.filter_bar, "{text}");
         }
+        // The folder open is read the same way.
+        let read: Settings =
+            serde_json::from_str(r#"{"ui_scale": 150, "open_folder": 3}"#).unwrap();
+        assert_eq!((read.ui_scale, read.open_folder.as_str()), (150, ""));
     }
 
     /// The Export menu's recent presets: a list's names kept, anything

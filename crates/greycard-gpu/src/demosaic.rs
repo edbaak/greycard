@@ -865,11 +865,18 @@ mod tests {
     fn the_params_are_laid_out_as_the_shader_reads_them() {
         use super::Params;
         use std::mem::offset_of;
-        assert_eq!(offset_of!(Params, size), 0);
-        assert_eq!(offset_of!(Params, mode), 8);
-        assert_eq!(offset_of!(Params, ceiling), 12);
-        assert_eq!(offset_of!(Params, colors), 16);
-        assert_eq!(offset_of!(Params, fc4), 32);
+        crate::wgsl_layout::assert_laid_out(
+            &super::source(),
+            "Params",
+            std::mem::size_of::<Params>(),
+            &[
+                ("size", offset_of!(Params, size)),
+                ("mode", offset_of!(Params, mode)),
+                ("ceiling", offset_of!(Params, ceiling)),
+                ("colors", offset_of!(Params, colors)),
+                ("fc4", offset_of!(Params, fc4)),
+            ],
+        );
     }
 
     /// The blur kernel length matches the unrolled 6-tap-per-side shader.

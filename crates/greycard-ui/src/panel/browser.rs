@@ -517,14 +517,51 @@ pub(crate) fn kinds_with(path: &Path, companions: &[PathBuf]) -> String {
     kinds.join(" + ")
 }
 
+/// A file's names as its tiles say them: kept a file, so a list made
+/// again hands each on and makes none.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Title {
+    name: slint::SharedString,
+    stem: slint::SharedString,
+    kind: slint::SharedString,
+}
+
+impl Title {
+    pub(crate) fn of(path: &Path) -> Self {
+        let (stem, kind) = stem_and_kind(path);
+        Title {
+            name: file_name(path).into(),
+            stem: stem.into(),
+            kind: kind.into(),
+        }
+    }
+
+    /// Whether this is what [`Title::of`] makes of `path`, as far as can
+    /// be told at once: a name that is not text is made each time.
+    fn is_of(&self, path: &Path) -> bool {
+        (path.file_name()).is_some_and(|n| n.as_encoded_bytes() == self.name.as_bytes())
+    }
+}
+
+/// Every file's names in `Views::titles`, those missing or another
+/// file's made.
+fn see_titles(st: &mut State) {
+    let titles = &mut st.views.titles;
+    titles.resize_with(st.files.len(), Title::default);
+    for (title, path) in titles.iter_mut().zip(&st.files) {
+        if !title.is_of(path) {
+            *title = Title::of(path);
+        }
+    }
+}
+
 /// A browser row for a file: its name, the badges its meta asks for,
 /// and no picture until the worker has made one.
-pub(crate) fn thumb_for(path: &Path, meta: &Meta, marks: (bool, bool)) -> Thumb {
-    let (stem, kind) = stem_and_kind(path);
+pub(crate) fn thumb_for(title: &Title, meta: &Meta, marks: (bool, bool)) -> Thumb {
     Thumb {
-        name: file_name(path).into(),
-        stem: stem.into(),
-        kind: kind.into(),
+        name: title.name.clone(),
+        stem: title.stem.clone(),
+        kind: title.kind.clone(),
         image: slint::Image::default(),
         big: slint::Image::default(),
         queue_done: false,
@@ -699,18 +736,28 @@ pub(crate) fn show_badges(st: &State, app: &App, c: usize) {
 /// yet or a picture file showing itself).
 pub(crate) fn picture_marks(st: &State, c: usize) -> (bool, bool, i32) {
     use crate::edited_pictures::Picture;
-    let Some(frame) = st.key_of(c) else {
+    let Some(path) = st.path_at(c) else {
         return (false, false, 0);
     };
-    let picture = st.views.pictures.get(&frame).copied().unwrap_or_default();
-    let saved = st.views.saved_since.contains(&frame);
+    // The frame named only when something is kept by a frame's name: a
+    // list made afresh asks this of every cell.
+    let (picture, saved) = if st.views.pictures.is_empty() && st.views.saved_since.is_empty() {
+        (Picture::default(), false)
+    } else {
+        st.key_of(c).map_or((Picture::default(), false), |frame| {
+            (
+                st.views.pictures.get(&frame).copied().unwrap_or_default(),
+                st.views.saved_since.contains(&frame),
+            )
+        })
+    };
     let behind = saved || picture == Picture::Behind;
     let unmade = !saved && picture == Picture::Unmade;
     let shows = if st.views.thumb_base.get(c).is_none_or(Option::is_none) {
         0
     } else if picture == Picture::Edit {
         2
-    } else if greycard_core::picture::is_picture_path(&frame.path) {
+    } else if greycard_core::picture::is_picture_path(path) {
         0
     } else {
         1
@@ -812,7 +859,7 @@ pub(crate) fn set_meta(
     let files = st.files_of(cells);
     let was_shown: Vec<bool> = cells.iter().map(|&c| row_of(st, c).is_some()).collect();
     let before = tags_before(st, &files);
-    let (settled, moved) = greycard_edit::meta_into(&mut st.sidecars, &files, change);
+    let (settled, moved) = greycard_edit::meta_into(st.sidecars.as_mut_slice(), &files, change);
     record_tags(st, before, &moved);
     let next = tags_shown(st, app, cells, &was_shown, &moved);
     match settled {
@@ -844,7 +891,7 @@ pub(crate) fn set_meta_each(
     let files = st.files_of(cells);
     let was_shown: Vec<bool> = cells.iter().map(|&c| row_of(st, c).is_some()).collect();
     let before = tags_before(st, &files);
-    let mut moved = greycard_edit::meta_each_into(&mut st.sidecars, &by_file);
+    let mut moved = greycard_edit::meta_each_into(st.sidecars.as_mut_slice(), &by_file);
     moved.sort_unstable();
     moved.dedup();
     record_tags(st, before, &moved);
@@ -864,7 +911,7 @@ fn tags_before(st: &State, files: &[usize]) -> Vec<(usize, Tags)> {
 /// The step a change made, over the files of `before` that `moved`,
 /// recorded for culling's undo.
 fn record_tags(st: &mut State, before: Vec<(usize, Tags)>, moved: &[usize]) {
-    let step = before
+    let step: Vec<tags::Moved> = before
         .into_iter()
         .filter(|(f, _)| moved.contains(f))
         .map(|(f, before)| tags::Moved {
@@ -1653,7 +1700,7 @@ pub(crate) fn row_of(st: &State, cell: usize) -> Option<usize> {
 pub(crate) fn filter_frames(st: &State) -> Vec<filter::Frame<'_>> {
     st.files
         .iter()
-        .zip(&st.sidecars)
+        .zip(st.sidecars.iter())
         .enumerate()
         .map(|(i, (path, s))| filter::Frame {
             path,
@@ -2026,6 +2073,91 @@ pub(crate) fn reshape(app: &App) {
     app.invoke_scroll_by(to - scroll);
 }
 
+/// Whether the strip and the grid each show browser row `row` whole, at
+/// the scroll they have, held to the rows' length.
+fn views_show(st: &State, app: &App, row: i32) -> (bool, bool) {
+    let strip = !app.get_strip_hidden() && {
+        let (laid, view) = (cells::strip_layout(app), app.get_strip_view());
+        let from = app.get_strip_scroll().min(laid.max_scroll(view));
+        laid.place(row)
+            .is_some_and(|(left, width)| left >= from && left + width <= from + view)
+    };
+    let grid = app.get_grid_open() && {
+        let cell = app.get_tile_cell();
+        let cols = grid::columns(app.get_grid_w(), cell);
+        let count = app.get_thumbs().row_count() as i32;
+        let heads = grid_breaks(st, app);
+        let laid = cells::layout(app, cell, cols, count, &heads, grid_shape(app));
+        // The lightbox has no folder tiles over its own.
+        let top = if app.get_lightbox() {
+            0.0
+        } else {
+            grid::tiles_top(app.get_grid_tiles().row_count() as i32, cell, cols)
+        };
+        let height = app.get_grid_h();
+        let from = app.get_grid_scroll().min(laid.max_scroll(height, top));
+        laid.shows(from, height, row, top)
+    };
+    (strip, grid)
+}
+
+/// How the strip and the grid stood before the list changed under them,
+/// for [`hold_views`] after it.
+#[derive(Clone, Copy)]
+pub(crate) struct Stood {
+    /// Whether the window had laid out the rows it was last given, and
+    /// whether those were held: a new list not laid out yet has no place
+    /// to hold.
+    laid: bool,
+    held: bool,
+    /// Whether the strip and the grid showed the selected frame whole.
+    showed: (bool, bool),
+}
+
+/// How the strip and the grid stand now: asked before a change of the
+/// list that chooses no frame.
+pub(crate) fn views_stood(st: &State, app: &App) -> Stood {
+    Stood {
+        laid: app.get_rows_laid(),
+        held: app.get_rows_held(),
+        showed: views_show(st, app, app.get_selected()),
+    }
+}
+
+/// The rows just put are the old list changed in place, and no frame was
+/// chosen by it: the strip and the grid stay where they stood, and one
+/// that showed the selected frame moves the least that still does.
+/// `clicked`, for a stack's badge, is the view it is in, which shows the
+/// row beside it, when there is one, and not the selected frame.
+pub(crate) fn hold_views(
+    st: &State,
+    app: &App,
+    stood: Stood,
+    clicked: Option<(cells::View, Option<usize>)>,
+) {
+    app.set_rows_held(stood.laid || stood.held);
+    if !stood.laid {
+        return;
+    }
+    let selected = app.get_selected();
+    let goes = |view: cells::View, showed: bool| {
+        let row = match clicked {
+            Some((at, row)) if at == view => row.map_or(-1, |r| r as i32),
+            _ if showed => selected,
+            _ => -1,
+        };
+        let (strip, grid) = views_show(st, app, row);
+        let shown = match view {
+            cells::View::Strip => strip,
+            cells::View::Grid => grid,
+        };
+        if shown { -1 } else { row }
+    };
+    app.set_strip_goes(goes(cells::View::Strip, stood.showed.0));
+    app.set_grid_goes(goes(cells::View::Grid, stood.showed.1));
+    app.set_still_row(selected);
+}
+
 /// Where the grid's headings stand, by row: none in the lightbox, which
 /// lays the frames out as they come.
 pub(crate) fn grid_breaks(st: &State, app: &App) -> Vec<i32> {
@@ -2178,6 +2310,8 @@ pub(crate) fn rebuild_browser(st: &mut State, app: &App) -> Option<usize> {
     // A closed stack's top wears its count, an open one's members their
     // places in it.
     let stacked = crate::stacks::marks(&crate::stacks::listed(st));
+    see_titles(st);
+    let st = &mut *st;
     let thumbs = st
         .views
         .shown
@@ -2188,6 +2322,9 @@ pub(crate) fn rebuild_browser(st: &mut State, app: &App) -> Option<usize> {
             let stack = stacked.get(&st.cells[c]);
             let (behind, unmade, shows) = picture_marks(st, c);
             let edit_marks = frame_edit_marks(st, c);
+            let title = &st.views.titles[file];
+            let with = (st.views.companions.get(&st.files[file]))
+                .filter(|_| st.cells[c].version.is_none());
             Thumb {
                 behind,
                 unmade,
@@ -2200,22 +2337,15 @@ pub(crate) fn rebuild_browser(st: &mut State, app: &App) -> Option<usize> {
                 // The cell's own frame, by its file's hash and its
                 // version.
                 collected: crate::panel::collections::collected(st, c),
-                paired: st.cells[c].version.is_none()
-                    && st.views.companions.contains_key(&st.files[file]),
-                kind: st
-                    .views
-                    .companions
-                    .get(&st.files[file])
-                    .filter(|_| st.cells[c].version.is_none())
-                    .map_or_else(
-                        || stem_and_kind(&st.files[file]).1,
-                        |with| kinds_with(&st.files[file], with),
-                    )
-                    .into(),
+                paired: with.is_some(),
+                kind: with.map_or_else(
+                    || title.kind.clone(),
+                    |with| kinds_with(&st.files[file], with).into(),
+                ),
                 version: st.version_name(c).unwrap_or_default().into(),
                 cropped: edit_marks.cropped,
                 denoised: edit_marks.denoised,
-                ..thumb_for(&st.files[file], &st.sidecars[file].meta, frame_marks(st, c))
+                ..thumb_for(title, &st.sidecars[file].meta, frame_marks(st, c))
             }
         })
         .collect();
@@ -2655,6 +2785,7 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 overridden,
                 // A folder, a capture's file, or no path.
                 last_folder: _,
+                restored: _,
                 not_reopened: _,
                 screenshot: _,
                 snapshot: _,
@@ -2780,6 +2911,8 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 merge_relist: _,
                 // Words, no path.
                 export_said: _,
+                // The files just exported, looked for as they are shown.
+                export_reveal: _,
                 // Their own types, which follow what they keep or let
                 // a path that no longer matches go.
                 exporting: _,
@@ -2853,6 +2986,8 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 shown: _,
                 pictured: _,
                 index_ids: _,
+                // Told by the file's name, and made again when it is another.
+                titles: _,
                 index_passed: _,
                 index_generation: _,
                 index_of: _,
@@ -2995,6 +3130,7 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 readouts: _,
                 readouts_luma_only: _,
                 curve_drag: _,
+                para_drag: _,
                 source_size: _,
                 shown_size: _,
                 shown_turn: _,
@@ -3067,6 +3203,8 @@ fn follow_paths(st: &mut State, was: &Path, to: &Path) {
                 camera: _,
                 other_names: _,
                 looks: _,
+                looks_kept: _,
+                by_name: _,
                 look: _,
                 look_for: _,
                 profile_tone: _,
@@ -3636,14 +3774,14 @@ fn step_to(state: &Rc<Shared>, app: &App, worker: &Worker, row: i32, moves: bool
 
 /// Culling's undo (`back`) or redo, and the one outside it when a
 /// mark was the last thing done: the session's last rating, flag
-/// or label change taken back or made again, and nothing else, with
+/// or label change, or stack action, taken back or made again, with
 /// a toast saying what it left ("Undo: No stars"). The row to select
 /// after, for the caller to open once the state is free: the changed
 /// frame's, so what changed is on screen, or the nearest when the
 /// filter no longer shows the current one. None when there was
 /// nothing to step, or nothing to move to.
-pub(crate) fn step_tags(st: &mut State, app: &App, back: bool) -> Option<usize> {
-    step_tags_at(st, app, back, None)
+pub(crate) fn step_tags(st: &mut State, app: &App, worker: &Worker, back: bool) -> Option<usize> {
+    step_tags_at(st, app, worker, back, None)
 }
 
 /// [`step_tags`] on the step `at` (`None` the latest on its side):
@@ -3652,6 +3790,7 @@ pub(crate) fn step_tags(st: &mut State, app: &App, back: bool) -> Option<usize> 
 pub(crate) fn step_tags_at(
     st: &mut State,
     app: &App,
+    worker: &Worker,
     back: bool,
     at: Option<tags::Reach>,
 ) -> Option<usize> {
@@ -3660,7 +3799,13 @@ pub(crate) fn step_tags_at(
         (false, None) => st.culling.tags.redo(),
         (_, Some(at)) => st.culling.tags.take(back, &at),
     };
-    let step = step?;
+    let step = match step? {
+        tags::Step::Marks(step) => step,
+        tags::Step::Stacks(step) => {
+            crate::panel::stacks::step_back(st, app, worker, back, &step);
+            return None;
+        }
+    };
     let landing = tags::landing(
         &step,
         |p| st.file_by_path(p),
@@ -3833,7 +3978,7 @@ pub(crate) fn meta_on_frames(
             crate::rows::Request::Keyword
         }
         meta::Change::Text(meta::Text::Title, _) => crate::rows::Request::Title,
-        meta::Change::Text(..) => crate::rows::Request::Words,
+        meta::Change::Text(..) | meta::Change::Status(_) => crate::rows::Request::Words,
         meta::Change::TimeShift(_) | meta::Change::ClearTimeShift => {
             crate::rows::Request::TimeShift
         }
@@ -4014,7 +4159,8 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             let Some(app) = app_weak.upgrade() else {
                 return false;
             };
-            let Some(change) = meta::Change::from_key(&key) else {
+            // A flag's chord says whether Shift was held: it flags either way.
+            let Some(change) = meta::Change::from_key(key.trim_start_matches("Shift+")) else {
                 return false;
             };
             meta_on_selection(&state, &app, &worker, change)

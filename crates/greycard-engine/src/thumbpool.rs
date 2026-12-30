@@ -412,6 +412,12 @@ struct Pending {
     /// pool has declined, rather than not yet looked.
     #[cfg(any(test, feature = "testing"))]
     looked: u64,
+    /// How many times an ask has looked through the whole of `jobs` for
+    /// one waiting already ([`Pool::push`], [`Pool::push_all`]): a list
+    /// asked for a frame at a time looks once a frame, and its work is
+    /// the square of its length.
+    #[cfg(any(test, feature = "testing"))]
+    asks_looked: u64,
     /// Each pass ended, as the edit's pictures made and let go: what a
     /// test reads of the pass's line.
     #[cfg(test)]
@@ -663,6 +669,10 @@ impl Pool {
     pub fn push(&self, index: usize, frame: Key) {
         let mut q = self.lock();
         q.wanted = None;
+        #[cfg(any(test, feature = "testing"))]
+        {
+            q.asks_looked += 1;
+        }
         let job = (index, frame);
         let waiting = q.jobs.iter().filter(|j| **j == job).count();
         let looking = usize::from(q.looking.contains(&job));
@@ -719,11 +729,10 @@ impl Pool {
         self.shared.cv.notify_one();
     }
 
-    /// Make all of these, in place of nothing: for a list asked for
-    /// again after [`Pool::forget`], whose queue is empty, so the check
-    /// `push` makes for one waiting already (the whole queue, each
-    /// time, which is quadratic over a list of twenty thousand) is
-    /// skipped.
+    /// [`Pool::push`] for each of `list`, in order, with one look at the
+    /// queue for them all: `push` looks at the whole of it for each, which
+    /// over a list of three hundred thousand waiting on a slow disk was a
+    /// minute on the window's thread.
     pub fn push_all(&self, list: Vec<(usize, Key)>) {
         let mut list = list.into_iter();
         let Some((index, frame)) = list.next() else {
@@ -732,8 +741,43 @@ impl Pool {
         // The first through `push`, which starts the threads.
         self.push(index, frame);
         let mut q = self.lock();
-        q.jobs.extend(list);
-        drop(q);
+        let q = &mut *q;
+        q.wanted = None;
+        #[cfg(any(test, feature = "testing"))]
+        {
+            q.asks_looked += 1;
+        }
+        // How many times each may be queued before it is one too many:
+        // once, or once more behind one being looked up. Every number
+        // the list has once, and the queue has none of, is new with
+        // nothing else asked, as nearly all of a list just landed are.
+        let list: Vec<(usize, Key)> = list.collect();
+        let once = list.is_sorted_by(|a, b| a.0 < b.0);
+        let there: HashSet<usize> = (q.jobs.iter().chain(&q.looking).chain(&q.far_queued))
+            .map(|(i, _)| *i)
+            .collect();
+        let mut waiting: HashMap<&(usize, Key), usize> = HashMap::new();
+        for job in &q.jobs {
+            *waiting.entry(job).or_default() += 1;
+        }
+        let mut fresh = vec![once; list.len()];
+        for (fresh, job) in fresh.iter_mut().zip(&list) {
+            if once && !there.contains(&job.0) {
+                continue;
+            }
+            let count = waiting.entry(job).or_default();
+            let looking = usize::from(q.looking.contains(job));
+            *fresh = *count <= looking && !q.far_queued.contains(job);
+            if *fresh {
+                *count += 1;
+            }
+        }
+        drop(waiting);
+        q.jobs.extend(
+            list.into_iter()
+                .zip(fresh)
+                .filter_map(|(job, fresh)| fresh.then_some(job)),
+        );
         self.shared.cv.notify_all();
     }
 
@@ -801,6 +845,12 @@ impl Pool {
         }
     }
 
+    /// How many times the asks so far have looked through the queue.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn asks_looked(&self) -> u64 {
+        self.lock().asks_looked
+    }
+
     /// The cells whose previews are made ahead now.
     #[cfg(any(test, feature = "testing"))]
     pub fn previews_ahead_of(&self) -> HashSet<usize> {
@@ -820,7 +870,7 @@ impl Pool {
     /// Another folder: what is waiting is dropped, and a picture in
     /// hand is not delivered when it is done.
     pub fn forget(&self) {
-        self.renumber(None);
+        self.renumber(None::<fn(&HashSet<&Path>) -> HashMap<Key, usize>>);
     }
 
     /// The same list renumbered under the window (a merge): as
@@ -830,14 +880,34 @@ impl Pool {
     /// thumbnails it has no picture for, and those are what queue the
     /// rest, so a frame shown before the merge would otherwise never
     /// have them made.
-    pub fn renumber_to(&self, cells: &HashMap<Key, usize>) {
+    ///
+    /// `cells` is asked, only when something waits, for the cells of the
+    /// files that do, which it is handed: a list of hundreds of thousands
+    /// is not named whole for the few of it that wait.
+    pub fn renumber_to(&self, cells: impl FnOnce(&HashSet<&Path>) -> HashMap<Key, usize>) {
         self.renumber(Some(cells));
     }
 
-    fn renumber(&self, cells: Option<&HashMap<Key, usize>>) {
+    fn renumber<F>(&self, cells: Option<F>)
+    where
+        F: FnOnce(&HashSet<&Path>) -> HashMap<Key, usize>,
+    {
         let mut q = self.lock();
         let previews = std::mem::take(&mut q.previews);
         let edits = std::mem::take(&mut q.edits);
+        let waits: HashSet<&Path> = previews
+            .iter()
+            .map(|(_, path)| path.as_path())
+            .chain(edits.iter().map(|(_, frame)| frame.path.as_path()))
+            .collect();
+        let cells = cells.map(|cells| {
+            if waits.is_empty() {
+                HashMap::new()
+            } else {
+                cells(&waits)
+            }
+        });
+        drop(waits);
         q.jobs.clear();
         q.far.clear();
         q.far_queued.clear();
@@ -853,7 +923,7 @@ impl Pool {
             // it: under the file's first cell, its own or a version's
             // (a collection may hold a version alone).
             let mut files: HashMap<&Path, usize> = HashMap::new();
-            for (frame, &cell) in cells {
+            for (frame, &cell) in &cells {
                 files
                     .entry(frame.path.as_path())
                     .and_modify(|c| *c = (*c).min(cell))
@@ -2170,7 +2240,7 @@ mod tests {
         settled(&pool);
         // Two frames come in at the front; file 3 is gone.
         let cells: HashMap<Key, usize> = [(file(0), 2), (file(1), 3), (file(2), 4)].into();
-        pool.renumber_to(&cells);
+        pool.renumber_to(|_| cells);
         let q = pool.lock();
         let mut previews: Vec<(usize, usize)> = q
             .previews
@@ -2208,7 +2278,7 @@ mod tests {
         receive(&rx, 1);
         settled(&pool);
         assert_eq!(pool.lock().previews.len(), 1);
-        pool.renumber_to(&[(version, 3)].into());
+        pool.renumber_to(|_| [(version, 3)].into());
         let q = pool.lock();
         let kept: Vec<(usize, usize)> = q
             .previews
@@ -2567,6 +2637,124 @@ mod tests {
         while waiting(batch) < n {
             assert!(Instant::now() < until, "{} of {n} came", waiting(batch));
             std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// A list asked for at once is queued as each asked for in turn is:
+    /// one waiting already, one twice in the list, one far, and one being
+    /// looked up (which waits once more behind its lookup) each as
+    /// `push` has it.
+    #[test]
+    fn a_list_asked_at_once_queues_as_one_by_one() {
+        let queued = |all: bool| {
+            let (deliver, _rx) = collector();
+            let pool = Pool::new(1, instant(), deliver);
+            pool.set_limit(0);
+            for i in [3, 4, 5] {
+                pool.push(i, file(i));
+            }
+            {
+                let mut q = pool.lock();
+                q.looking.push((4, file(4)));
+                q.far_queued.insert((6, file(6)));
+                q.far.push((6, file(6)));
+                q.wanted = Some((0, 1));
+            }
+            let list: Vec<(usize, Key)> = [2, 3, 4, 4, 6, 7, 2, 8]
+                .into_iter()
+                .map(|i| (i, file(i)))
+                .collect();
+            if all {
+                pool.push_all(list);
+            } else {
+                for (i, f) in list {
+                    pool.push(i, f);
+                }
+            }
+            let q = pool.lock();
+            assert_eq!(q.wanted, None);
+            q.jobs.iter().map(|(i, _)| *i).collect::<Vec<_>>()
+        };
+        assert_eq!(queued(true), queued(false));
+        assert_eq!(queued(true), [3, 4, 5, 2, 4, 7, 8]);
+    }
+
+    /// A long list asked for while nothing drains it is asked for in one
+    /// look at the queue: with one a frame this is five billion compares.
+    #[test]
+    fn a_long_list_is_asked_for_in_one_look() {
+        let (deliver, _rx) = collector();
+        let pool = Pool::new(1, instant(), deliver);
+        pool.set_limit(0);
+        pool.push(0, file(0));
+        let list: Vec<(usize, Key)> = (0..100_000).map(|i| (i, file(i))).collect();
+        let started = Instant::now();
+        pool.push_all(list);
+        let took = started.elapsed();
+        assert_eq!(pool.lock().jobs.len(), 100_000);
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    }
+
+    /// Any list over any queue: the same asks in the same order as one by
+    /// one, and in the same order once a range is wanted.
+    #[test]
+    fn any_list_asked_at_once_queues_as_one_by_one() {
+        // splitmix64, so a failure names its round.
+        let mut seed = 7u64;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) % n as u64) as usize
+        };
+        for round in 0..3_000 {
+            let n = 1 + next(20);
+            let some = |next: &mut dyn FnMut(usize) -> usize| -> Vec<(usize, Key)> {
+                // Now and then a number names another file.
+                (0..next(12))
+                    .map(|_| {
+                        let i = next(n);
+                        (i, file(if next(6) == 0 { i + 1 } else { i }))
+                    })
+                    .collect()
+            };
+            let waiting = some(&mut next);
+            let looked = some(&mut next);
+            let far = some(&mut next);
+            let mut list = some(&mut next);
+            if next(2) == 0 {
+                list.sort_by_key(|(i, _)| *i);
+            }
+            if next(2) == 0 {
+                list.dedup_by_key(|(i, _)| *i);
+            }
+            let (first, last) = (next(n), next(n));
+            let queued = |all: bool| {
+                let (deliver, _rx) = collector();
+                // No threads: what is queued stays as it is.
+                let pool = Pool::new(1, instant(), deliver);
+                pool.set_limit(0);
+                {
+                    let mut q = pool.lock();
+                    q.started = true;
+                    q.jobs.extend(waiting.iter().cloned());
+                    q.looking.extend(looked.iter().cloned());
+                    q.far_queued.extend(far.iter().cloned());
+                }
+                if all {
+                    pool.push_all(list.clone());
+                } else {
+                    for (i, f) in list.clone() {
+                        pool.push(i, f);
+                    }
+                }
+                let plain: Vec<_> = pool.lock().jobs.iter().cloned().collect();
+                pool.want(first.min(last), first.max(last));
+                let wanted: Vec<_> = pool.lock().jobs.iter().cloned().collect();
+                (plain, wanted)
+            };
+            assert_eq!(queued(true), queued(false), "round {round}: {list:?}");
         }
     }
 

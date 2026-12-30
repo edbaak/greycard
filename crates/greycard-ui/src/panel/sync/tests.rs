@@ -387,8 +387,11 @@ fn a_sync_onto_unindexed_frames_reads_their_mosaics_off_the_window() {
     // The press returns with the reads out and nothing laid yet.
     assert_eq!(app.get_status(), "reading 4 frames...");
     assert!(
-        state.borrow().sidecars[1..]
+        state
+            .borrow()
+            .sidecars
             .iter()
+            .skip(1)
             .all(|s| s.history.is_empty())
     );
     assert_eq!(state.borrow().views.loads.whats(), ["sync"]);
@@ -400,7 +403,7 @@ fn a_sync_onto_unindexed_frames_reads_their_mosaics_off_the_window() {
     );
     {
         let st = state.borrow();
-        for s in &st.sidecars[1..] {
+        for s in st.sidecars.iter().skip(1) {
             assert_eq!(s.current().light.exposure, 1.25);
         }
         assert!(st.views.loads.queue.is_empty());
@@ -5005,6 +5008,50 @@ fn a_sync_takes_the_crop_only_when_ticked_that_once() {
     assert_eq!(state.borrow().sidecars[2].current().light.exposure, 0.7);
 }
 
+/// A desqueeze goes with the lens in a paste, onto the frame the camera
+/// held on end too, whose long side is its height; and a crop that
+/// frame holds to a ratio, with the paste's own crop off, is that ratio
+/// on the picture desqueezed.
+#[test]
+fn a_pasted_desqueeze_keeps_a_frames_own_crop_to_its_ratio() {
+    use greycard_edit::geometry::{Aspect, Crop};
+    let (app, state, _worker) = two_frames();
+    shapes(&state);
+    let square = Aspect::Ratio { w: 1.0, h: 1.0 };
+    {
+        let mut st = state.borrow_mut();
+        for (f, crop) in [
+            (1, [0.0, 0.0, 2.0 / 3.0, 1.0]),
+            (2, [0.0, 0.0, 1.0, 2.0 / 3.0]),
+        ] {
+            let mut line = st.line_mut(f).unwrap();
+            let mut e = line.current().clone();
+            e.geometry.crop = Some(Crop::of(crop));
+            e.geometry.aspect = square;
+            line.record(e);
+        }
+    }
+    app.invoke_select(0);
+    app.set_geo_desqueeze(2.0);
+    app.invoke_copy_asked();
+    app.invoke_select(2);
+    state.borrow_mut().views.picked = vec![1, 2];
+    app.invoke_paste_asked();
+    press_id(&app, "CarryList::uncheck-all");
+    tick(&app, "lens");
+    app.invoke_sync_applied();
+    assert_eq!(app.get_geo_desqueeze(), 2.0, "the open frame's panel");
+    let st = state.borrow();
+    for (f, w, h) in [(1, 3000.0, 2000.0), (2, 2000.0, 3000.0)] {
+        let g = &st.sidecars[f].current().geometry;
+        assert_eq!((g.desqueeze, g.aspect), (2.0, square), "frame {f}");
+        let (pw, ph) = g.plane_size(w, h);
+        assert_eq!(pw.max(ph), 6000.0);
+        let c = g.crop.unwrap();
+        assert!((c.w * pw / (c.h * ph) - 1.0).abs() < 1e-3, "{f}: {c:?}");
+    }
+}
+
 /// A frame whose stance cannot be read (no file here) takes the rest
 /// of a paste and not the crop: a crop is never laid as fractions
 /// that may not fit its aspect.
@@ -5193,6 +5240,7 @@ fn a_paste_carries_the_film_whole() {
     gold.film.exposure = 0.3;
     gold.film.set_halation(1.6);
     gold.film.set_grain(0.4);
+    gold.film.format = greycard_edit::FilmFormat::SixNine;
     let mut own = Edit::default();
     own.film.enabled = true;
     own.film.negative = "kodak_portra_400".into();
@@ -5251,4 +5299,198 @@ fn a_paste_carries_the_lens_blur_but_its_focus() {
         assert_eq!(laid, shallow.lens_blur.carried(), "{f}");
         assert_eq!(laid.focus, None, "{f}: Auto");
     }
+}
+
+/// Three frames, the first open, and a profile folder no one has listed
+/// that holds "Own"; its first walk waits to be landed.
+struct Unlisted {
+    app: App,
+    state: Rc<crate::Shared>,
+    worker: Rc<crate::worker::Worker>,
+    _here: crate::testing::LooksHere,
+}
+
+impl Unlisted {
+    fn new(what: &str) -> Unlisted {
+        let here = crate::testing::LooksHere::new(what);
+        let profiles = here.0.join("profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        let mut dcp =
+            greycard_core::dcp::Dcp::from_bytes(&greycard_core::testing::dcp::synthetic()).unwrap();
+        // Of no camera, so it fits any.
+        dcp.unique_camera_model = None;
+        std::fs::write(profiles.join("Own.dcp"), dcp.to_bytes()).unwrap();
+        crate::testing::PROFILE_STORE.with(|s| *s.borrow_mut() = Some(profiles));
+        crate::rows::HOLD_MOSAICS.with(|h| h.set(true));
+        let app = window(3);
+        let (state, worker) = state_for(&app, folder(3));
+        app.invoke_select(0);
+        Unlisted {
+            app,
+            state,
+            worker,
+            _here: here,
+        }
+    }
+
+    fn preset(&self, profile: ProfileChoice) {
+        let mut edit = Edit::default();
+        edit.camera.profile = profile;
+        edit.camera.tone_curve = true;
+        edit.light.exposure = 0.4;
+        let preset = Preset::from_edit("Mine", &edit, &[Section::Camera, Section::Light]);
+        self.state.borrow_mut().views.picked = vec![0, 1, 2];
+        let touched = greycard_edit_io::disk::touches_here();
+        preset_pressed(&self.state, &self.app, &self.worker, preset);
+        assert_eq!(greycard_edit_io::disk::touches_here(), touched);
+    }
+
+    fn land(&self) {
+        assert_eq!(
+            crate::rows::land_pending(&self.state, &self.app, &self.worker),
+            1
+        );
+    }
+
+    /// Each frame's steps, exposure, and profile.
+    fn frames(&self) -> Vec<(usize, f32, String)> {
+        let st = self.state.borrow();
+        (0..3)
+            .map(|c| {
+                let line = st.line(c).unwrap();
+                let edit = line.current();
+                (
+                    line.position(),
+                    edit.light.exposure,
+                    edit.camera.profile.name().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn untouched(&self) -> bool {
+        let frames = self.frames();
+        frames.iter().all(|(steps, e, _)| *steps == 0 && *e == 0.0)
+    }
+}
+
+impl Drop for Unlisted {
+    fn drop(&mut self) {
+        crate::rows::HOLD_MOSAICS.with(|h| h.set(false));
+        crate::testing::PROFILE_STORE.with(|s| *s.borrow_mut() = None);
+    }
+}
+
+fn own() -> ProfileChoice {
+    ProfileChoice::Named("Own".into())
+}
+
+/// A preset that names a profile before the first listing waits whole
+/// for it, off the window's thread, and is one step with its profile.
+#[test]
+fn a_preset_before_the_first_listing_is_one_step_when_it_comes() {
+    let o = Unlisted::new("wait-preset");
+    o.preset(own());
+    assert_eq!(o.state.borrow().views.loads.whats(), ["preset"]);
+    assert!(o.untouched());
+    o.land();
+    assert_eq!(o.frames(), vec![(1, 0.4, "Own".to_string()); 3]);
+    assert!(
+        o.state
+            .borrow()
+            .line(1)
+            .unwrap()
+            .current()
+            .camera
+            .tone_curve,
+        "the listing's word on the curve"
+    );
+    // Listed now: the next waits for nothing.
+    o.preset(ProfileChoice::default());
+    o.preset(own());
+    assert!(o.state.borrow().views.loads.queue.is_empty());
+}
+
+/// One that names no profile asks nothing of the listing.
+#[test]
+fn a_preset_of_no_profile_does_not_wait_for_the_listing() {
+    let o = Unlisted::new("wait-none");
+    o.preset(ProfileChoice::default());
+    assert!(o.state.borrow().views.loads.queue.is_empty());
+    assert!(
+        o.frames()
+            .iter()
+            .all(|(steps, e, _)| (*steps, *e) == (1, 0.4))
+    );
+}
+
+/// A sync and a paste of a frame on a named profile wait as a preset
+/// does, each one step on each frame.
+#[test]
+fn a_sync_and_a_paste_before_the_first_listing_wait_for_it() {
+    for paste in [false, true] {
+        let o = Unlisted::new(if paste { "wait-paste" } else { "wait-sync" });
+        // The source's profile was chosen in another session.
+        o.app.invoke_select(1);
+        let mut edit = Edit::default();
+        edit.camera.profile = own();
+        edit.light.exposure = 0.4;
+        o.state.borrow_mut().line_mut(0).unwrap().record(edit);
+        o.app.invoke_select(0);
+        let choice = Choice::whole(&[Section::Camera, Section::Light]);
+        o.state.borrow_mut().views.picked = vec![0, 1, 2];
+        if paste {
+            o.app.invoke_copy_asked();
+            o.app.invoke_paste_asked();
+        } else {
+            o.app.invoke_sync_open_asked();
+        }
+        o.state.borrow_mut().sheets.sync_checks =
+            carry::Checks::new(Vec::new(), |s| choice.sections.contains(&s));
+        o.app.invoke_sync_applied();
+        let what = if paste { "paste" } else { "sync" };
+        assert_eq!(o.state.borrow().views.loads.whats(), [what]);
+        assert!(o.frames()[1..].iter().all(|f| f.0 == 0));
+        o.land();
+        assert_eq!(
+            o.frames()[1..],
+            vec![(1, 0.4, "Own".to_string()); 2],
+            "{what}"
+        );
+    }
+}
+
+/// The folder left, or the profile folder not answering: none of it is
+/// laid, on any frame, and the status line says so. What waited behind
+/// it runs, and a listing that comes late lays nothing.
+#[test]
+fn a_preset_dropped_before_the_listing_lays_nothing_and_says_so() {
+    let o = Unlisted::new("wait-left");
+    o.preset(own());
+    crate::rows::list_replaced(&mut o.state.borrow_mut(), &o.app);
+    assert_eq!(o.app.get_status(), "the preset was not applied to them");
+    o.land();
+    assert!(o.untouched());
+
+    let o = Unlisted::new("wait-hung");
+    o.preset(own());
+    let ran = Rc::new(std::cell::Cell::new(false));
+    let r = ran.clone();
+    let key = o.state.borrow().key_of(2).unwrap();
+    crate::rows::request(
+        &o.state,
+        &o.app,
+        &o.worker,
+        vec![key],
+        crate::rows::Scope::File,
+        crate::rows::Request::RatingKey,
+        Box::new(move |_, _, _, _| r.set(true)),
+    );
+    assert!(!ran.get());
+    let late = crate::rows::read_held_mosaics();
+    crate::rows::give_up_on(&o.state, &o.app, &o.worker, late[0].0);
+    assert_eq!(o.app.get_status(), "the preset was not applied to them");
+    assert!(ran.get());
+    crate::rows::land_mosaics(&o.state, &o.app, &o.worker, late);
+    assert!(o.untouched());
 }

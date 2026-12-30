@@ -1,8 +1,8 @@
 //! The FILM section: the film simulation's switch, its two stocks (the
 //! paper standing down for a slide, which is scanned), the filter in
-//! front of the lens, its Exposure, and how much of its halation and its
-//! grain, between the panel and the edit (`greycard_edit::Film`, the
-//! engine's `film`).
+//! front of the lens, the film's format, its Exposure, and how much of
+//! its halation and its grain, between the panel and the edit
+//! (`greycard_edit::Film`, the engine's `film`).
 //!
 //! The section's controls show only where the film data is on this
 //! machine, read on a thread at start ([`install`]); without it the
@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use greycard_edit::{Film, LensFilter};
+use greycard_edit::{Film, FilmFormat, LensFilter};
 use greycard_engine::film::{self, Pack};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -154,6 +154,14 @@ fn current(app: &App) -> Film {
     }
 }
 
+/// Whether `film` stands as `start` has it: nothing for the section's
+/// reset to do, and no dot for its tool. Both off is that, whatever
+/// each keeps: switched on once, an edit keeps the stocks and the base
+/// recorded then for the next switch-on, and off they render nothing.
+pub(crate) fn stands_as(film: &Film, start: &Film) -> bool {
+    film == start || !(film.enabled || start.enabled)
+}
+
 /// `film` on the panel.
 pub(crate) fn show(app: &App, film: &Film) {
     app.set_film_enabled(film.enabled);
@@ -161,6 +169,7 @@ pub(crate) fn show(app: &App, film: &Film) {
     app.set_film_halation(film.halation_held());
     app.set_film_grain(film.grain_held());
     app.set_film_filter(film.filter.name().into());
+    app.set_film_format(film.format.name().into());
     show_stocks(app, film);
 }
 
@@ -212,6 +221,7 @@ pub(crate) fn read(app: &App, base: &Film) -> Film {
         base: base.base,
         exposure: crate::panel::edit::read_at(app.get_film_exposure(), base.exposure, 100.0),
         filter: LensFilter::from_name(&app.get_film_filter()),
+        format: FilmFormat::from_name(&app.get_film_format()),
         ..base.clone()
     };
     // An amount not moved keeps the form the edit has it in, a file's

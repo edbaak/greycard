@@ -26,6 +26,7 @@ const EDGES: &[(&str, &[&str])] = &[
     ("greycard-ai", &["core"]),
     ("greycard-match", &["core"]),
     ("greycard-film", &[]),
+    ("greycard-tether", &[]),
     ("greycard-render", &["core", "edit"]),
     ("greycard-library", &["core", "edit", "edit-io"]),
     ("greycard-viewport", &["core", "edit", "gpu", "render"]),

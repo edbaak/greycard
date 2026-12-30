@@ -39,6 +39,7 @@
 
 use rayon::prelude::*;
 
+use super::cpu::CpuCopy;
 use super::noise::NoiseModel;
 use crate::error::{Error, Result};
 
@@ -1391,13 +1392,8 @@ const FLOOR: f32 = 60.0;
 /// center row in each plane, `q` the tap's pixels for it, and `f` the
 /// tap's filter weight before the guard.
 ///
-/// Out of line so the loop holds no `&mut` into the frame: the sums go
-/// to the scratch and the frame is only read (notes §128).
-///
-/// On an x86-64 processor with AVX2 the same body runs compiled for it,
-/// as the means' `accumulate` does: eight floats a step for four, the
-/// same operations in the same order, and the sums the same to the bit.
-#[inline(never)]
+/// Runs the widest copy the processor has ([`CpuCopy`]), as the means'
+/// `accumulate` does.
 fn tap<const C: usize>(
     p: [&[f32]; C],
     q: [&[f32]; C],
@@ -1406,19 +1402,16 @@ fn tap<const C: usize>(
     sum: &mut [Vec<f32>; C],
     wgt: &mut [f32],
 ) {
-    #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: the processor was just seen to have AVX2.
-        unsafe { tap_avx2::<C>(p, q, f, inv_sigma2, sum, wgt) };
-        return;
-    }
-    tap_body::<C>(p, q, f, inv_sigma2, sum, wgt);
+    tap_on::<C>(CpuCopy::best(), p, q, f, inv_sigma2, sum, wgt);
 }
 
-/// [`tap`]'s body compiled for AVX2.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-fn tap_avx2<const C: usize>(
+/// [`tap`] by the copy given.
+///
+/// Out of line so the loop holds no `&mut` into the frame: the sums go
+/// to the scratch and the frame is only read (notes §128).
+#[inline(never)]
+fn tap_on<const C: usize>(
+    copy: CpuCopy,
     p: [&[f32]; C],
     q: [&[f32]; C],
     f: f32,
@@ -1426,10 +1419,13 @@ fn tap_avx2<const C: usize>(
     sum: &mut [Vec<f32>; C],
     wgt: &mut [f32],
 ) {
-    tap_body::<C>(p, q, f, inv_sigma2, sum, wgt);
+    copy.run(
+        #[inline(always)]
+        || tap_body::<C>(p, q, f, inv_sigma2, sum, wgt),
+    );
 }
 
-/// [`tap`] itself, inlined into each target's copy.
+/// [`tap`] itself, inlined into each copy.
 #[inline(always)]
 fn tap_body<const C: usize>(
     p: [&[f32]; C],
@@ -1460,7 +1456,7 @@ fn tap_body<const C: usize>(
     }
 }
 
-#[inline]
+#[inline(always)]
 fn sq(x: f32) -> f32 {
     x * x
 }
@@ -1944,8 +1940,7 @@ mod tests {
     /// AVX2 copy, on differences from under the guard to far past its
     /// floor, compared to the bit. The lengths leave every remainder a
     /// step of four or eight can, and a whole block.
-    #[cfg(target_arch = "x86_64")]
-    fn avx2_taps_match_the_base_ones<const C: usize>() {
+    fn avx2_taps_match_the_base_ones<const C: usize>(avx2: CpuCopy) {
         let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         let mut g = Gauss(11);
         for n in (0..=33).chain([BLOCK - 1, BLOCK]) {
@@ -1961,9 +1956,8 @@ mod tests {
             for (k, tap) in taps.iter().enumerate() {
                 let q: [&[f32]; C] = std::array::from_fn(|c| &tap[c][..]);
                 let f = FILTER[k] * FILTER[1];
-                tap_body(p, q, f, 2.5, &mut base, &mut base_wgt);
-                // SAFETY: the test has seen that the processor has AVX2.
-                unsafe { tap_avx2(p, q, f, 2.5, &mut wide, &mut wide_wgt) };
+                tap_on(CpuCopy::BASE, p, q, f, 2.5, &mut base, &mut base_wgt);
+                tap_on(avx2, p, q, f, 2.5, &mut wide, &mut wide_wgt);
             }
             assert_eq!(bits(&base_wgt), bits(&wide_wgt), "weights, {C} by {n}");
             for c in 0..C {
@@ -1972,15 +1966,14 @@ mod tests {
         }
     }
 
-    #[cfg(target_arch = "x86_64")]
     #[test]
     fn the_avx2_tap_gives_the_base_ones_bits() {
-        if !std::arch::is_x86_feature_detected!("avx2") {
+        let Some(avx2) = CpuCopy::avx2() else {
             eprintln!("no AVX2 on this processor, nothing compared");
             return;
-        }
-        avx2_taps_match_the_base_ones::<3>();
-        avx2_taps_match_the_base_ones::<1>();
+        };
+        avx2_taps_match_the_base_ones::<3>(avx2);
+        avx2_taps_match_the_base_ones::<1>(avx2);
     }
 
     #[test]

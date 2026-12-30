@@ -4,7 +4,9 @@
 use super::*;
 use crate::highlight_fill::KeptFill;
 use crate::stages::{Keep, LEARNED_DENOISER, Skip, Stage, Step};
-use crate::walk::{Buf, Hold, NoHold, NoLearned, On, Place, StageTime, walk};
+#[cfg(test)]
+use crate::walk::NoHold;
+use crate::walk::{Buf, Hold, Leaving, NoLearned, On, Place, StageTime, walk};
 
 /// [`develop_round`] with every fill made in the one walk, as the
 /// tests develop.
@@ -284,8 +286,10 @@ pub(super) fn develop_round(
                 .is_some_and(|k| k.steps[..] == steps.steps[..=at])
     });
     // What a first round's walk asks whether to give way: the round's
-    // hold where it gives way to a newer request, else nothing.
-    let first: &dyn Hold = if round.supersede { hold } else { &NoHold };
+    // hold where it gives way to a newer request, else only whether the
+    // editor is stopping.
+    let leaving = Leaving(hold);
+    let first: &dyn Hold = if round.supersede { hold } else { &leaving };
     let Some(at) = pending else {
         // The settle, the rest of a round that sharpened only what was
         // shown, which gives way to a newer develop.
@@ -455,8 +459,8 @@ pub(super) fn develop_with(
     };
     // The window's first round prints the film at about the size the
     // window shows the picture, laid up on the frame's (the film's
-    // passes are sized on a 35 mm frame, so it is the same print at a
-    // coarser pitch); the settle after it prints the frame's own. Not
+    // passes are sized on the film's format, so it is the same print at
+    // a coarser pitch); the settle after it prints the frame's own. Not
     // where the device is to print it: there the frame's own print is
     // quick enough for a drag, as every other stage on the device is,
     // and no settle follows. Should the device decline or fail it all
@@ -933,7 +937,8 @@ pub(super) fn develop_with(
 /// the walk. Nothing of the open frame's develop is written: its kept
 /// points, its base and stamp, the edit its masks see, and the develop
 /// it last delivered stay as they were, so its next develop goes on
-/// from them. No fill is made.
+/// from them. No fill is made. None once `hold` says the editor is
+/// stopping, which it alone gives way to.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn develop_aside(
     input: &Input,
@@ -948,7 +953,8 @@ pub(super) fn develop_aside(
     ),
     gpu: &mut Option<greycard_gpu::Context>,
     deliver: &Deliver,
-) -> Outcome {
+    hold: &dyn Hold,
+) -> Option<Outcome> {
     let facts = input.walked().facts(turn);
     let mut aside = FrameKept::new(&facts);
     if let Some(h) = held.filter(|h| h.facts == aside.facts) {
@@ -958,7 +964,7 @@ pub(super) fn develop_aside(
         aside.image = h.image.clone();
     }
     let mut round = Round::aside();
-    develop_round(
+    let (outcome, _) = develop_round(
         input,
         edit,
         turn,
@@ -969,9 +975,9 @@ pub(super) fn develop_aside(
         gpu,
         deliver,
         &mut round,
-        &NoHold,
-    )
-    .0
+        hold,
+    );
+    (!round.gave_way).then_some(outcome)
 }
 
 /// What of the edit the frame could not take, by name and why, other
