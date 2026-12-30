@@ -4280,6 +4280,109 @@ fn a_white_balance_preset_sets_the_sliders_in_one_step() {
     assert_eq!(steps(), at);
 }
 
+/// Where the camera's file carries its own presets, a pick sets the
+/// light whose gains are the camera's, one step; a preset it does not
+/// carry, and one whose gains will not resolve, is the fixed light. An
+/// edit already at a fixed light keeps its numbers.
+#[test]
+fn a_preset_is_the_cameras_own_where_its_file_carries_one() {
+    use greycard_core::color::{WhitePoint, resolve_white_balance};
+    let app = window(1);
+    let (state, _worker) = crate::testing::state_for(&app, crate::testing::folder(1));
+    a_raw_up(&app, &state);
+    app.invoke_wb_preset("Shade".into());
+    settle();
+    let fixed = sliders(&app);
+    assert_eq!(fixed, (false, 7500.0, 0.003));
+
+    let tungsten = [0.7, 1.0, 1.6];
+    let shade = [1.15, 1.0, 0.85];
+    {
+        let mut st = state.borrow_mut();
+        let (frame, _) = st.develop.frame.as_mut().unwrap();
+        Arc::get_mut(frame).unwrap().shot.camera_whites = greycard_core::raw::CameraWhites {
+            shade: Some(shade),
+            tungsten: Some(tungsten),
+            fluorescent: Some([f64::NAN, 1.0, 1.0]),
+            ..Default::default()
+        };
+    }
+    assert_eq!(sliders(&app), fixed, "the edit at a fixed light stands");
+    for (key, gains) in [("Tungsten", tungsten), ("Shade", shade)] {
+        let steps = || state.borrow().sidecars[0].history.len();
+        let at = steps();
+        app.invoke_wb_preset(key.into());
+        settle();
+        assert_eq!(steps(), at + 1, "{key} is one step");
+        let mut st = state.borrow_mut();
+        let WhiteBalance::Custom { temperature, tint } = st.develop.edit.white_balance else {
+            panic!("{key}: {:?}", st.develop.edit.white_balance);
+        };
+        let profile = crate::panel::color::white_profile(&mut st).unwrap();
+        let (frame, _) = st.develop.frame.as_ref().unwrap();
+        let light = greycard_core::TempTint {
+            cct: temperature,
+            duv: tint,
+        };
+        let white = resolve_white_balance(frame, &profile, WhitePoint::TempTint(light)).unwrap();
+        let got = [
+            white.coefficients.x(),
+            white.coefficients.y(),
+            white.coefficients.z(),
+        ];
+        for c in 0..3 {
+            let (got, own) = (got[c] / got[1], gains[c]);
+            assert!((got / own - 1.0).abs() < 0.002, "{key}: {got} for {own}");
+        }
+        // Picked again, it is the same light and no step.
+        drop(st);
+        let at = (steps(), sliders(&app));
+        app.invoke_wb_preset(key.into());
+        settle();
+        assert_eq!((steps(), sliders(&app)), at, "{key} twice");
+    }
+    for (key, temperature, tint) in [
+        ("Cloudy", 6500.0, 0.003),
+        ("Fluorescent", 3800.0, 0.007),
+        ("Flash", 5500.0, 0.0),
+    ] {
+        app.invoke_wb_preset(key.into());
+        settle();
+        assert_eq!(sliders(&app), (false, temperature, tint), "{key}");
+    }
+}
+
+/// Before the open frame's decode lands, the frame in hand is the last
+/// one's: a preset on a Canon raw waits and says so, and one on a raw
+/// that carries none is set at once, never by the last frame's.
+#[test]
+fn a_preset_waits_for_a_decode_that_may_carry_the_cameras() {
+    let app = window(2);
+    let mut files = crate::testing::folder(2);
+    files[1].set_extension("ARW");
+    let (state, _worker) = crate::testing::state_for(&app, files);
+    a_raw_up(&app, &state);
+    {
+        let mut st = state.borrow_mut();
+        let (frame, _) = st.develop.frame.as_mut().unwrap();
+        Arc::get_mut(frame).unwrap().shot.camera_whites.tungsten = Some([0.7, 1.0, 1.6]);
+        st.develop.as_shot_white = None;
+    }
+    settle();
+    let before = sliders(&app);
+    app.set_status("".into());
+    app.invoke_wb_preset("Tungsten".into());
+    settle();
+    assert_eq!(sliders(&app), before);
+    assert!(!app.get_status().is_empty(), "it says it waits");
+
+    app.invoke_select(1);
+    state.borrow_mut().develop.as_shot_white = None;
+    app.invoke_wb_preset("Tungsten".into());
+    settle();
+    assert_eq!(sliders(&app), (false, 2850.0, 0.0));
+}
+
 /// Auto's chevron opens the presets on a raw, and a pick from the
 /// keys sets the white as a call does. A picture has no menu.
 #[test]

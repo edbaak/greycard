@@ -452,8 +452,24 @@ msgstr "新建蒙版"
 msgid "Merge"
 msgstr "合并"
 
+# draft
+#: crates/greycard-slint/ui/app.slint
+#, fuzzy
+#| msgid "Merge {n} frame to HDR"
+#| msgid_plural "Merge {n} frames to HDR"
+msgid "Merge {n} bracket to HDR"
+msgid_plural "Merge {n} brackets to HDR"
+msgstr[0] "将 {n} 张照片合并到 HDR"
+
 #: crates/greycard-slint/ui/app.slint
 msgid "Merge to HDR"
+msgstr "合并到 HDR"
+
+#. Menu bar: Frame, all the frames of several brackets merged into one picture
+#: crates/greycard-slint/ui/app.slint
+#, fuzzy
+#| msgid "Merge to HDR"
+msgid "Merge to one HDR"
 msgstr "合并到 HDR"
 
 # draft
@@ -4321,6 +4337,10 @@ msgid "CULLING"
 msgstr "选片"
 
 #: crates/greycard-slint/ui/panel/settings-sheet.slint
+msgid "Clear a rating by pressing its key again"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/settings-sheet.slint
 msgid "SIDECARS"
 msgstr "附属文件"
 
@@ -7851,7 +7871,9 @@ msgid "{}, under {}"
 msgstr "{}，位于 {} 下"
 
 #: crates/greycard-ui/src/panel/collections.rs
-msgid "Rename the collection"
+#, fuzzy
+#| msgid "Rename the collection"
+msgid "Rename collection"
 msgstr "重命名收藏夹"
 
 #: crates/greycard-ui/src/panel/collections.rs
@@ -10148,7 +10170,9 @@ msgid "{} is a link; rename the look in its folder by hand"
 msgstr "{} 是链接；请在其文件夹中手动重命名该风格"
 
 #: crates/greycard-ui/src/panel/look_rename.rs
-msgid "Rename the look {shown}"
+#, fuzzy
+#| msgid "Rename the look {shown}"
+msgid "Rename look {shown}"
 msgstr "重命名风格 {shown}"
 
 #: crates/greycard-ui/src/panel/look_rename.rs
@@ -10381,6 +10405,7 @@ msgid "merging: writing the file"
 msgstr "正在合并：写入文件"
 
 #: crates/greycard-ui/src/panel/merge.rs
+#: crates/greycard-ui/src/panel/merge/brackets.rs
 #: crates/greycard-ui/src/panel/merge/tests.rs
 msgid "not merged: {why}"
 msgstr "未合并：{why}"
@@ -10398,6 +10423,27 @@ msgstr[0] "已将 {n} 张照片合并为 {name}"
 #: crates/greycard-ui/src/panel/merge.rs
 msgid "{line}; {why}"
 msgstr "{line}；{why}"
+
+#: crates/greycard-ui/src/panel/merge/brackets.rs
+#, fuzzy
+#| msgid "Paste them onto the selected frames"
+msgid "not merged: no bracket to merge among the selected frames"
+msgstr "将设置粘贴到所选照片"
+
+#. Merge to HDR over many frames: the brackets found, and the frames of none
+#: crates/greycard-ui/src/panel/merge/brackets.rs
+msgid "{n} bracket to merge; {skipped} of the selected frames skipped"
+msgid_plural "{n} brackets to merge; {skipped} of the selected frames skipped"
+msgstr[0] ""
+
+#. Jobs list: a run of HDR merges at its end, finished or stopped
+#: crates/greycard-ui/src/panel/merge/brackets.rs
+#, fuzzy
+#| msgid "Imported {done} of {n} preset"
+#| msgid_plural "Imported {done} of {n} presets"
+msgid "merged {made} of {n} bracket"
+msgid_plural "merged {made} of {n} brackets"
+msgstr[0] "已导入 {n} 个预设中的 {done} 个"
 
 # draft
 #: crates/greycard-ui/src/panel/missing.rs
@@ -10930,6 +10976,19 @@ msgstr "正在移动附属文件..."
 #: crates/greycard-ui/src/panel/prefs.rs
 msgid "The sidecars could not be moved; see the log."
 msgstr "无法移动附属文件；见日志。"
+
+# draft
+#: crates/greycard-ui/src/panel/preset_list.rs
+#, fuzzy
+#| msgid "Another group is already named \"{new}\"."
+msgid "Another preset is already named \"{name}\"."
+msgstr "已有另一个组名为“{new}”。"
+
+#: crates/greycard-ui/src/panel/preset_list.rs
+#, fuzzy
+#| msgid "Save preset"
+msgid "Rename preset"
+msgstr "保存预设"
 
 #: crates/greycard-ui/src/panel/preset_list.rs
 msgid "a group needs a name"
@@ -11545,8 +11604,10 @@ msgid "Name the new version"
 msgstr "为新版本命名"
 
 #: crates/greycard-ui/src/panel/versions.rs
-msgid "Rename the version"
-msgstr "重命名版本"
+#, fuzzy
+#| msgid "Rename version..."
+msgid "Rename version"
+msgstr "重命名版本..."
 
 # draft
 #: crates/greycard-ui/src/panel/versions.rs
@@ -12774,6 +12835,9 @@ msgstr "正在检查..."
 #: crates/greycard-ui/src/update.rs
 msgid "the release page is open in the browser: {url}"
 msgstr "已在浏览器中打开发布页面：{url}"
+
+#~ msgid "Rename the version"
+#~ msgstr "重命名版本"
 
 # draft
 #~ msgid "{name} pinned on the left"

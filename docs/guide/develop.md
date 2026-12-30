@@ -229,7 +229,9 @@ On a raw, the arrow at the right of **Auto** (or a right-click on it)
 opens the presets: **Daylight**, **Cloudy**, **Shade**, **Tungsten**,
 **Fluorescent**, and **Flash**. Each sets **Temperature** and
 **Tint** to that light and turns **As shot** off, one step in the
-history, as **Auto** is. They are the same light on every camera:
+history, as **Auto** is. On a Canon raw whose file keeps the
+camera's own presets, they are the camera's, as its menu has them. On
+any other raw, they are the same light on every camera:
 
 | Preset | Temperature | Tint |
 |---|---|---|
@@ -1086,8 +1088,9 @@ Turn on the switch at the title, then choose:
   exposure. On a color film it tints the picture.
 - **Format**, the size of film the picture is taken as: **35 mm**, three
   sizes of 120, **4 × 5**, and **8 × 10**. On larger film the same grain
-  and glow cover less of the picture, so it is sharper and smoother. Try
-  a larger one on a panorama or any picture that looks soft at 1:1.
+  and glow cover less of the picture, so it is sharper and smoother. On
+  a picture over 10000 pixels on its long side, such as a panorama, Film
+  starts at a larger one by itself; you can change it.
 - **Exposure**, −3 to +3 EV: a brighter or a darker print.
 - **Halation** (0 to 200%, default 100%): the red glow around bright
   light, and the slight softness of light scattered in the film. Some

@@ -775,6 +775,7 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
         let write_sidecars = !cli.no_sidecars;
         let xmp_sidecars = cli.xmp_sidecars || remembered.shared.xmp_sidecars;
         let cull_move_on = remembered.cull_move_on;
+        let rating_key_clears = remembered.rating_key_clears;
         let (loupe_cull, show_developed) = (remembered.loupe_cull, remembered.cull_developed);
         let jpegs_apart = remembered.shared.jpegs_apart;
         let sort = remembered.sort.clone();
@@ -903,6 +904,7 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
         );
         crate::panel::edit_in::set_apps(&app, &mut st.work.edit_in, remembered.edit_in.clone());
         st.culling.cull_move_on = cull_move_on;
+        st.culling.rating_key_clears = rating_key_clears;
         crate::panel::cull::take_remembered_mode(&mut st, loupe_cull, show_developed);
         // `--cull-developed`, over whatever the last run left.
         if cli.cull_developed {
@@ -974,6 +976,7 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
     );
     app.set_xmp_sidecars(state.borrow().window.xmp_sidecars);
     app.set_cull_move_on(state.borrow().culling.cull_move_on);
+    app.set_rating_key_clears(state.borrow().culling.rating_key_clears);
     crate::window_fit::menu_bar::show_kept(&app, remembered.menu_bar_shown);
     // The browser's list under the filter asked for, the files it
     // hides left out of the strip and the grid; and the chips, which
@@ -2973,6 +2976,7 @@ fn merged(
         export_recent_presets,
         edit_in,
         cull_move_on,
+        rating_key_clears,
         loupe_cull,
         cull_developed,
         menu_bar_shown,
@@ -3084,6 +3088,7 @@ fn merged(
     settings.export_recent_presets = export_recent_presets;
     settings.edit_in = edit_in;
     settings.cull_move_on = cull_move_on;
+    settings.rating_key_clears = rating_key_clears;
     settings.loupe_cull = loupe_cull;
     settings.cull_developed = cull_developed;
     settings.menu_bar_shown = menu_bar_shown;
@@ -3535,6 +3540,7 @@ pub(crate) fn remember(app: &App) -> settings::Settings {
         // lens and model offers' answers as they are given. The caller
         // fills them in from disk.
         cull_move_on: false,
+        rating_key_clears: false,
         // Written as the Loupe's mode and Cull's switch change.
         loupe_cull: false,
         cull_developed: false,
@@ -3693,7 +3699,9 @@ pub(crate) fn remember_last_file(st: &mut State) {
     let Some(path) = st.current.and_then(|i| st.path_at(i)) else {
         return;
     };
-    let Ok(path) = std::fs::canonicalize(path) else {
+    // Without Windows' `\\?\` prefix: the next launch lists the folder
+    // this names, and every path in its list begins as this one does.
+    let Ok(path) = dunce::canonicalize(path) else {
         return;
     };
     // The develop's file is the last one now: a frame chosen before it
@@ -3704,6 +3712,31 @@ pub(crate) fn remember_last_file(st: &mut State) {
     // Noted before its picture goes up, should putting it up be what
     // ends the process (`open_note`); not for a develop of it again.
     crate::open_note::opening(&path);
+    // The first at once; one within a second of it at the choices' tick,
+    // so arrowing through frames already developed waits for the disk
+    // once a second at most, not at every frame.
+    st.culling.landed = Some(path);
+    let every = st.culling.landed_every;
+    if (st.culling.landed_kept).is_none_or(|at| at.elapsed() >= every) {
+        keep_landed(st);
+    }
+}
+
+/// The file last open: the last develop's, though its write still waits
+/// for the tick (`remember_last_file`), else the settings'.
+pub(crate) fn last_file(st: &State) -> Option<PathBuf> {
+    st.culling.landed.clone().or_else(|| {
+        let last = settings::Settings::load().shared.last_file;
+        (!last.is_empty()).then(|| PathBuf::from(last))
+    })
+}
+
+/// The file of the last develop to land, written if it is still owed.
+fn keep_landed(st: &mut State) {
+    let Some(path) = st.culling.landed.take() else {
+        return;
+    };
+    st.culling.landed_kept = Some(std::time::Instant::now());
     let path = path.to_string_lossy().into_owned();
     settings::Settings::change(|s| s.shared.last_file = path);
 }
@@ -3732,7 +3765,8 @@ pub(crate) fn launch_paths(
     last: &str,
     open: &str,
 ) -> (String, Option<PathBuf>, Option<PathBuf>) {
-    let last = (!last.is_empty()).then(|| PathBuf::from(last));
+    // Up to 0.15 the last file was written with Windows' `\\?\` prefix.
+    let last = (!last.is_empty()).then(|| dunce::simplified(Path::new(last)).to_path_buf());
     let last_dir = last
         .as_deref()
         .and_then(Path::parent)
@@ -3923,7 +3957,11 @@ pub(crate) fn loupe_drew(st: &mut State) {
 /// develop of the frame is running, and the last file waits for it to
 /// land (`remember_last_file`), noted as it does. Until then the owe
 /// waits.
+///
+/// A develop's file held back by `remember_last_file` goes first: it
+/// landed before the frame owed was chosen, or no frame is owed.
 pub(crate) fn keep_last_file(st: &mut State, app: &App) {
+    keep_landed(st);
     let Some(owed) = st.culling.owed.clone() else {
         return;
     };
@@ -3945,7 +3983,7 @@ pub(crate) fn keep_last_file(st: &mut State, app: &App) {
     st.culling.owed = None;
     // Gone since it was chosen (moved, deleted): the file keeps the
     // last it had, and a launch falls back from a file gone.
-    let Ok(path) = std::fs::canonicalize(&owed) else {
+    let Ok(path) = dunce::canonicalize(&owed) else {
         return;
     };
     let path = path.to_string_lossy().into_owned();
@@ -4820,6 +4858,7 @@ mod tests {
         /// under it, on the last frame.
         fn leave_the_year_open(&self) {
             let text = |p: &Path| p.to_string_lossy().into_owned();
+            // As 0.15 wrote it: on Windows, with the `\\?\` prefix.
             let last = std::fs::canonicalize(&self.frames[2]).unwrap();
             settings::Settings::change(|s| {
                 s.folder_tree_subfolders = true;
@@ -4913,6 +4952,21 @@ mod tests {
     fn current(state: &Rc<crate::Shared>) -> Option<PathBuf> {
         let st = state.borrow();
         st.current.and_then(|i| st.path_at(i)).cloned()
+    }
+
+    /// A last file kept with Windows' `\\?\` prefix, as 0.15 wrote it,
+    /// is read without it, so the folder listed from it is plain too.
+    #[test]
+    fn a_last_file_kept_verbatim_is_read_plain() {
+        let dir = crate::testing::scratch_dir("start-verbatim");
+        let photo = dir.join("a.CR3");
+        std::fs::write(&photo, b"").unwrap();
+        let kept = std::fs::canonicalize(&photo).unwrap();
+        #[cfg(windows)]
+        assert!(kept.to_string_lossy().starts_with(r"\\?\"), "{kept:?}");
+        let last = super::launch_paths("", &kept.to_string_lossy(), "").1;
+        assert_eq!(last, Some(photo));
+        crate::testing::remove_dir_retry(&dir);
     }
 
     /// The window over a start: the last run left a folder open with
