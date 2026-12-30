@@ -2475,4 +2475,6 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
 mod tests;
 
 #[cfg(test)]
+mod fill_open_tests;
+#[cfg(test)]
 mod fill_tests;

@@ -665,6 +665,7 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
     app.set_strip_centered(remembered.strip_centered);
     app.set_filter_bar(remembered.filter_bar);
     crate::panel::strip_look::show(&app, remembered.strip_look);
+    crate::panel::grid_look::show(&app, remembered.grid_look);
     crate::panel::filter_columns::show_tabs(&app, &remembered);
     app.set_actual_pixels(remembered.actual_pixels);
     app.set_keep_zoom(remembered.keep_zoom);
@@ -688,7 +689,7 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
     // file and the arithmetic in `grid` read the same numbers.
     app.set_grid_gap(grid::GAP);
     app.set_grid_pad(grid::PAD);
-    app.set_grid_label(grid::LABEL);
+    app.set_grid_label_full(grid::LABEL);
     app.set_meta_stars(meta::STARS as i32);
     app.set_grid_cell(grid::clamp_cell(
         cli.grid_cell.unwrap_or(remembered.grid_cell),
@@ -774,6 +775,7 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
         let write_sidecars = !cli.no_sidecars;
         let xmp_sidecars = cli.xmp_sidecars || remembered.shared.xmp_sidecars;
         let cull_move_on = remembered.cull_move_on;
+        let rating_key_clears = remembered.rating_key_clears;
         let (loupe_cull, show_developed) = (remembered.loupe_cull, remembered.cull_developed);
         let jpegs_apart = remembered.shared.jpegs_apart;
         let sort = remembered.sort.clone();
@@ -902,6 +904,7 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
         );
         crate::panel::edit_in::set_apps(&app, &mut st.work.edit_in, remembered.edit_in.clone());
         st.culling.cull_move_on = cull_move_on;
+        st.culling.rating_key_clears = rating_key_clears;
         crate::panel::cull::take_remembered_mode(&mut st, loupe_cull, show_developed);
         // `--cull-developed`, over whatever the last run left.
         if cli.cull_developed {
@@ -973,6 +976,7 @@ pub(crate) fn main() -> Result<std::process::ExitCode> {
     );
     app.set_xmp_sidecars(state.borrow().window.xmp_sidecars);
     app.set_cull_move_on(state.borrow().culling.cull_move_on);
+    app.set_rating_key_clears(state.borrow().culling.rating_key_clears);
     crate::window_fit::menu_bar::show_kept(&app, remembered.menu_bar_shown);
     // The browser's list under the filter asked for, the files it
     // hides left out of the strip and the grid; and the chips, which
@@ -2901,6 +2905,7 @@ fn merged(
         export_recent_presets,
         edit_in,
         cull_move_on,
+        rating_key_clears,
         loupe_cull,
         cull_developed,
         menu_bar_shown,
@@ -2975,6 +2980,7 @@ fn merged(
         strip_photo: _,
         mask_rows: _,
         strip_look,
+        grid_look,
         filter: _,
         sync_shift: _,
     } = kept;
@@ -2990,6 +2996,7 @@ fn merged(
     settings.keep_zoom = keep_zoom;
     settings.grid_wheel = grid_wheel;
     settings.strip_look = strip_look;
+    settings.grid_look = grid_look;
     settings.info_expanded = info_expanded;
     settings.metadata_fields = metadata_fields;
     settings.folder_tree_subfolders = folder_tree_subfolders;
@@ -3010,6 +3017,7 @@ fn merged(
     settings.export_recent_presets = export_recent_presets;
     settings.edit_in = edit_in;
     settings.cull_move_on = cull_move_on;
+    settings.rating_key_clears = rating_key_clears;
     settings.loupe_cull = loupe_cull;
     settings.cull_developed = cull_developed;
     settings.menu_bar_shown = menu_bar_shown;
@@ -3455,10 +3463,12 @@ pub(crate) fn remember(app: &App) -> settings::Settings {
         mask_rows: crate::panel::sizes::mask_rows(app),
         // Written as a choice is made. The caller keeps the file's.
         strip_look: Default::default(),
+        grid_look: Default::default(),
         // Kept apart, both: culling's switch as it is flipped, and the
         // lens and model offers' answers as they are given. The caller
         // fills them in from disk.
         cull_move_on: false,
+        rating_key_clears: false,
         // Written as the Loupe's mode and Cull's switch change.
         loupe_cull: false,
         cull_developed: false,
@@ -3628,6 +3638,31 @@ pub(crate) fn remember_last_file(st: &mut State) {
     // Noted before its picture goes up, should putting it up be what
     // ends the process (`open_note`); not for a develop of it again.
     crate::open_note::opening(&path);
+    // The first at once; one within a second of it at the choices' tick,
+    // so arrowing through frames already developed waits for the disk
+    // once a second at most, not at every frame.
+    st.culling.landed = Some(path);
+    let every = st.culling.landed_every;
+    if (st.culling.landed_kept).is_none_or(|at| at.elapsed() >= every) {
+        keep_landed(st);
+    }
+}
+
+/// The file last open: the last develop's, though its write still waits
+/// for the tick (`remember_last_file`), else the settings'.
+pub(crate) fn last_file(st: &State) -> Option<PathBuf> {
+    st.culling.landed.clone().or_else(|| {
+        let last = settings::Settings::load().shared.last_file;
+        (!last.is_empty()).then(|| PathBuf::from(last))
+    })
+}
+
+/// The file of the last develop to land, written if it is still owed.
+fn keep_landed(st: &mut State) {
+    let Some(path) = st.culling.landed.take() else {
+        return;
+    };
+    st.culling.landed_kept = Some(std::time::Instant::now());
     let path = path.to_string_lossy().into_owned();
     settings::Settings::change(|s| s.shared.last_file = path);
 }
@@ -3848,7 +3883,11 @@ pub(crate) fn loupe_drew(st: &mut State) {
 /// develop of the frame is running, and the last file waits for it to
 /// land (`remember_last_file`), noted as it does. Until then the owe
 /// waits.
+///
+/// A develop's file held back by `remember_last_file` goes first: it
+/// landed before the frame owed was chosen, or no frame is owed.
 pub(crate) fn keep_last_file(st: &mut State, app: &App) {
+    keep_landed(st);
     let Some(owed) = st.culling.owed.clone() else {
         return;
     };

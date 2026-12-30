@@ -11,7 +11,7 @@ msgstr ""
 "Project-Id-Version: greycard\n"
 "Report-Msgid-Bugs-To: https://github.com/jessolmstead/greycard/issues\n"
 "POT-Creation-Date: \n"
-"PO-Revision-Date: 2026-12-27 10:49+0100\n"
+"PO-Revision-Date: 2026-12-30 07:45+0000\n"
 "Last-Translator: revised by a native speaker, 2026-12\n"
 "Language-Team: German\n"
 "Language: de\n"
@@ -257,10 +257,8 @@ msgid "Stack bursts"
 msgstr "Serien stapeln"
 
 #: crates/greycard-slint/ui/app.slint
-#, fuzzy
-#| msgid "Stack bursts"
 msgid "Stack brackets"
-msgstr "Serien stapeln"
+msgstr "Belichtungsreihen stapeln"
 
 #. Menu bar: Edit
 #: crates/greycard-slint/ui/app.slint
@@ -437,7 +435,20 @@ msgid "Merge"
 msgstr "Zusammenfügen"
 
 #: crates/greycard-slint/ui/app.slint
+msgid "Merge {n} bracket to HDR"
+msgid_plural "Merge {n} brackets to HDR"
+msgstr[0] "{n} Belichtungsreihe zu HDR zusammenfügen"
+msgstr[1] "{n} Belichtungsreihen zu HDR zusammenfügen"
+
+#: crates/greycard-slint/ui/app.slint
 msgid "Merge to HDR"
+msgstr "Zu HDR zusammenfügen"
+
+#. Menu bar: Frame, all the frames of several brackets merged into one picture
+#: crates/greycard-slint/ui/app.slint
+#, fuzzy
+#| msgid "Merge to HDR"
+msgid "Merge to one HDR"
 msgstr "Zu HDR zusammenfügen"
 
 #: crates/greycard-slint/ui/app.slint
@@ -1189,27 +1200,27 @@ msgstr "Tiefen"
 #. Color grading, Harmony: all three wheels at one hue
 #: crates/greycard-slint/ui/panel/color.slint
 msgid "Monochromatic"
-msgstr ""
+msgstr "Monochromatisch"
 
 #. Color grading, Harmony: hues beside each other
 #: crates/greycard-slint/ui/panel/color.slint
 msgid "Analogous"
-msgstr ""
+msgstr "Analog"
 
 #. Color grading, Harmony: two opposite hues
 #: crates/greycard-slint/ui/panel/color.slint
 msgid "Complementary"
-msgstr ""
+msgstr "Komplementär"
 
 #. Color grading, Harmony: a hue and the two beside its opposite
 #: crates/greycard-slint/ui/panel/color.slint
 msgid "Split complementary"
-msgstr ""
+msgstr "Geteilt komplementär"
 
 #. Color grading, Harmony: three hues evenly apart
 #: crates/greycard-slint/ui/panel/color.slint
 msgid "Triad"
-msgstr ""
+msgstr "Triade"
 
 #. Color grading, Harmony: no rule, each wheel its own
 #: crates/greycard-slint/ui/panel/color.slint
@@ -1228,12 +1239,12 @@ msgstr "Vergrößertes Rad"
 #. The enlarged grading wheel, the one its harmony is set from
 #: crates/greycard-slint/ui/panel/color.slint
 msgid "Enlarged wheel, linked, the anchor"
-msgstr ""
+msgstr "Vergrößertes Rad, gekoppelt, Anker"
 
 #. The enlarged grading wheel; {} is its hue from the anchor, as +150°
 #: crates/greycard-slint/ui/panel/color.slint
 msgid "Enlarged wheel, linked at {}"
-msgstr ""
+msgstr "Vergrößertes Rad, gekoppelt bei {}"
 
 #. Spoken by a screen reader: the color grading wheel for {}
 #: crates/greycard-slint/ui/panel/color.slint
@@ -1243,12 +1254,12 @@ msgstr "Rad {}"
 #. The grading wheel for {}, the one its harmony is set from
 #: crates/greycard-slint/ui/panel/color.slint
 msgid "{} wheel, linked, the anchor"
-msgstr ""
+msgstr "Rad {}, gekoppelt, Anker"
 
 #. The grading wheel for {0}; {1} is its hue from the anchor, as +150°
 #: crates/greycard-slint/ui/panel/color.slint
 msgid "{0} wheel, linked at {1}"
-msgstr ""
+msgstr "Rad {0}, gekoppelt bei {1}"
 
 #. Color grading: show the {} wheel large, or small again
 #: crates/greycard-slint/ui/panel/color.slint
@@ -1263,22 +1274,22 @@ msgstr "{} verkleinern"
 #. Color grading: under the wheel its harmony is set from
 #: crates/greycard-slint/ui/panel/color.slint
 msgid "Anchor"
-msgstr ""
+msgstr "Anker"
 
 #. Color grading: the menu of rules that link the wheels' hues
 #: crates/greycard-slint/ui/panel/color.slint
 msgid "Harmony"
-msgstr ""
+msgstr "Harmonie"
 
 #. Beside Harmony; {} is the wheel to link in place of the linked one
 #: crates/greycard-slint/ui/panel/color.slint
 msgid "Pair {} instead"
-msgstr ""
+msgstr "Stattdessen {} koppeln"
 
 #. Beside Harmony; {0} and {1} are two wheels that trade hues
 #: crates/greycard-slint/ui/panel/color.slint
 msgid "Swap {0} and {1}"
-msgstr ""
+msgstr "{0} und {1} tauschen"
 
 #: crates/greycard-slint/ui/panel/color.slint
 msgid "Balance"
@@ -1373,6 +1384,9 @@ msgid ""
 "Lets the crop reach past the picture after a rotation or a perspective. What "
 "the picture does not cover is exported black, unless Fill the corners is on."
 msgstr ""
+"Der Zuschnitt darf nach einer Drehung oder Perspektivkorrektur über das Bild "
+"hinausreichen. Was das Bild nicht abdeckt, wird schwarz exportiert, außer "
+"„Ecken ausfüllen“ ist eingeschaltet."
 
 #. Crop section: the switch that fills the corners past the edge
 #: crates/greycard-slint/ui/panel/crop.slint
@@ -1503,14 +1517,12 @@ msgstr "Scheren"
 #. Perspective section: undoes the squeeze of an anamorphic lens
 #: crates/greycard-slint/ui/panel/crop.slint
 msgid "Desqueeze"
-msgstr ""
+msgstr "Entzerren"
 
 #. Perspective section: the box for a squeeze not in the list
 #: crates/greycard-slint/ui/panel/crop.slint
-#, fuzzy
-#| msgid "Custom aspect"
 msgid "Custom desqueeze"
-msgstr "Eigenes Format"
+msgstr "Eigene Entzerrung"
 
 #: crates/greycard-slint/ui/panel/crop.slint
 msgid "Reset all"
@@ -1699,10 +1711,8 @@ msgstr "Voll"
 
 #. Export menu: makes the export larger than the picture
 #: crates/greycard-slint/ui/panel/deliver.slint
-#, fuzzy
-#| msgid "Enlarge {}"
 msgid "Enlarge"
-msgstr "{} vergrößern"
+msgstr "Vergrößern"
 
 #: crates/greycard-slint/ui/panel/deliver.slint
 msgid "Pixels"
@@ -1786,7 +1796,7 @@ msgstr "Keiner: direkt in den Ausgabeordner"
 
 #: crates/greycard-slint/ui/panel/deliver.slint
 msgid "Saved in {} in the Output folder."
-msgstr ""
+msgstr "In {} im Ausgabeordner gespeichert."
 
 #: crates/greycard-slint/ui/panel/deliver.slint
 msgid "Saved in {} beside each original."
@@ -1818,10 +1828,8 @@ msgstr "Überspringen"
 
 #. Export menu: a switch that shows a finished export's files
 #: crates/greycard-slint/ui/panel/deliver.slint
-#, fuzzy
-#| msgid "Reveal in file manager"
 msgid "Reveal in file manager when done"
-msgstr "Im Dateimanager zeigen"
+msgstr "Danach im Dateimanager zeigen"
 
 #. Export sheet: a heading over a group of rows
 #: crates/greycard-slint/ui/panel/deliver.slint
@@ -1902,10 +1910,8 @@ msgid "Output folder"
 msgstr "Ausgabeordner"
 
 #: crates/greycard-slint/ui/panel/deliver.slint
-#, fuzzy
-#| msgid " beside each original"
 msgid "Beside each original"
-msgstr " neben jedem Original"
+msgstr "Neben jedem Original"
 
 #: crates/greycard-slint/ui/panel/deliver.slint
 msgid "Add to queue"
@@ -2221,27 +2227,27 @@ msgstr "Fokus aufnehmen"
 
 #: crates/greycard-slint/ui/panel/edit.slint
 msgid "35 mm"
-msgstr ""
+msgstr "35 mm"
 
 #: crates/greycard-slint/ui/panel/edit.slint
 msgid "120 (6 × 6)"
-msgstr ""
+msgstr "120 (6 × 6)"
 
 #: crates/greycard-slint/ui/panel/edit.slint
 msgid "120 (6 × 7)"
-msgstr ""
+msgstr "120 (6 × 7)"
 
 #: crates/greycard-slint/ui/panel/edit.slint
 msgid "120 (6 × 9)"
-msgstr ""
+msgstr "120 (6 × 9)"
 
 #: crates/greycard-slint/ui/panel/edit.slint
 msgid "4 × 5"
-msgstr ""
+msgstr "4 × 5"
 
 #: crates/greycard-slint/ui/panel/edit.slint
 msgid "8 × 10"
-msgstr ""
+msgstr "8 × 10"
 
 #: crates/greycard-slint/ui/panel/edit.slint
 msgid "FILM"
@@ -2259,8 +2265,6 @@ msgstr "Papier"
 
 #. Film: the size of film the picture is taken as, 35 mm to 8 × 10 inches
 #: crates/greycard-slint/ui/panel/edit.slint
-#, fuzzy
-#| msgid "Format"
 msgctxt "film size"
 msgid "Format"
 msgstr "Format"
@@ -3117,19 +3121,19 @@ msgstr "Schnellpinsel"
 
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "Exposure (-)"
-msgstr ""
+msgstr "Belichtung (-)"
 
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "Exposure (+)"
-msgstr ""
+msgstr "Belichtung (+)"
 
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "Highlights (-)"
-msgstr ""
+msgstr "Lichter (-)"
 
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "Highlights (+)"
-msgstr ""
+msgstr "Lichter (+)"
 
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "Midtones (-)"
@@ -3141,27 +3145,27 @@ msgstr "Mitteltöne (+)"
 
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "Shadows (-)"
-msgstr ""
+msgstr "Tiefen (-)"
 
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "Shadows (+)"
-msgstr ""
+msgstr "Tiefen (+)"
 
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "Saturation (-)"
-msgstr ""
+msgstr "Sättigung (-)"
 
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "Saturation (+)"
-msgstr ""
+msgstr "Sättigung (+)"
 
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "Clarity (-)"
-msgstr ""
+msgstr "Klarheit (-)"
 
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "Clarity (+)"
-msgstr ""
+msgstr "Klarheit (+)"
 
 #: crates/greycard-slint/ui/panel/mask.slint
 msgid "MASK"
@@ -3438,20 +3442,20 @@ msgstr "Gemischt"
 #: crates/greycard-slint/ui/panel/meta.slint
 msgctxt "metadata fields"
 msgid "Default"
-msgstr ""
+msgstr "Standard"
 
 #: crates/greycard-slint/ui/panel/meta.slint
 msgctxt "copyright status"
 msgid "Unknown"
-msgstr ""
+msgstr "Unbekannt"
 
 #: crates/greycard-slint/ui/panel/meta.slint
 msgid "Copyrighted"
-msgstr ""
+msgstr "Urheberrechtlich geschützt"
 
 #: crates/greycard-slint/ui/panel/meta.slint
 msgid "Public domain"
-msgstr ""
+msgstr "Gemeinfrei"
 
 #: crates/greycard-slint/ui/panel/meta.slint
 msgid "METADATA"
@@ -3460,11 +3464,11 @@ msgstr "METADATEN"
 #. METADATA section: the menu of which fields the section shows
 #: crates/greycard-slint/ui/panel/meta.slint
 msgid "Fields"
-msgstr ""
+msgstr "Felder"
 
 #: crates/greycard-slint/ui/panel/meta.slint
 msgid "No EXIF for this selection."
-msgstr ""
+msgstr "Keine EXIF-Daten für diese Auswahl."
 
 #. and a field there beside its name would run past its edge.
 #: crates/greycard-slint/ui/panel/meta.slint
@@ -3517,23 +3521,23 @@ msgstr "Copyright"
 #. METADATA section: whether the frame is under copyright
 #: crates/greycard-slint/ui/panel/meta.slint
 msgid "Copyright status"
-msgstr ""
+msgstr "Copyright-Status"
 
 #: crates/greycard-slint/ui/panel/meta.slint
 msgid "Usage terms"
-msgstr ""
+msgstr "Nutzungsbedingungen"
 
 #: crates/greycard-slint/ui/panel/meta.slint
 msgid "Copyright web page"
-msgstr ""
+msgstr "Copyright-Webseite"
 
 #: crates/greycard-slint/ui/panel/meta.slint
 msgid "E-mail"
-msgstr ""
+msgstr "E-Mail"
 
 #: crates/greycard-slint/ui/panel/meta.slint
 msgid "Website"
-msgstr ""
+msgstr "Website"
 
 #. METADATA section: the read-only line of the frames' GPS position
 #: crates/greycard-slint/ui/panel/meta.slint
@@ -4081,6 +4085,10 @@ msgid "CULLING"
 msgstr "SICHTUNG"
 
 #: crates/greycard-slint/ui/panel/settings-sheet.slint
+msgid "Clear a rating by pressing its key again"
+msgstr ""
+
+#: crates/greycard-slint/ui/panel/settings-sheet.slint
 msgid "SIDECARS"
 msgstr "FILIALDATEIEN"
 
@@ -4606,10 +4614,12 @@ msgstr "Alle Personen"
 msgid ""
 "Drag along two lines that should stand upright and two that should lie flat"
 msgstr ""
+"An zwei Linien entlangziehen, die senkrecht, und an zwei, die waagerecht "
+"verlaufen sollen"
 
 #: crates/greycard-slint/ui/panel/viewport.slint
 msgid "Now the next line"
-msgstr ""
+msgstr "Nun die nächste Linie"
 
 #: crates/greycard-slint/ui/panel/viewport.slint
 msgid "Now the second line"
@@ -5050,10 +5060,8 @@ msgstr "{format}, Qualität {quality}"
 
 #. Export menu: an export made larger than the picture, by 1.25x, 1.5x, or 2x
 #: crates/greycard-ui/src/export_menu.rs
-#, fuzzy
-#| msgid "Enlarge {}"
 msgid "Enlarged {}"
-msgstr "{} vergrößern"
+msgstr "{} vergrößert"
 
 #: crates/greycard-ui/src/export_menu.rs
 msgid "{n} px"
@@ -5071,10 +5079,8 @@ msgstr "Volle Größe"
 
 #. Export menu: subfolder destination inside the folder chosen
 #: crates/greycard-ui/src/export_menu.rs
-#, fuzzy
-#| msgid "Output folder"
 msgid "{}, in the Output folder"
-msgstr "Ausgabeordner"
+msgstr "{}, im Ausgabeordner"
 
 #: crates/greycard-ui/src/export_queue.rs
 msgid "{n} batch"
@@ -7630,7 +7636,9 @@ msgid "{}, under {}"
 msgstr "{}, unter {}"
 
 #: crates/greycard-ui/src/panel/collections.rs
-msgid "Rename the collection"
+#, fuzzy
+#| msgid "Rename the collection"
+msgid "Rename collection"
 msgstr "Die Sammlung umbenennen"
 
 #: crates/greycard-ui/src/panel/collections.rs
@@ -7728,6 +7736,8 @@ msgid ""
 "these lines need more rotation or shear than there is; draw two upright ones "
 "and two level"
 msgstr ""
+"diese Linien erfordern mehr Drehung oder Scherung, als möglich ist; zwei "
+"senkrechte und zwei waagerechte zeichnen"
 
 #: crates/greycard-ui/src/panel/cull.rs
 msgid "Manual exposure"
@@ -8183,12 +8193,13 @@ msgstr "Objektivunschärfe benötigt das Tiefenmodell"
 #. Status line: a Fill refused for the system's memory
 #: crates/greycard-ui/src/panel/deliver.rs
 msgid "{name} left as it was: not enough memory for the fill"
-msgstr ""
+msgstr "{name} bleibt, wie es war: nicht genug Speicher für die Füllung"
 
 #. Status line: a Fill greycard ended in the making of
 #: crates/greycard-ui/src/panel/deliver.rs
 msgid "{name} left as it was: the fill was stopped before it finished"
 msgstr ""
+"{name} bleibt, wie es war: die Füllung wurde vor dem Abschluss abgebrochen"
 
 #. Why is the log's.
 #: crates/greycard-ui/src/panel/deliver.rs
@@ -8555,108 +8566,108 @@ msgstr "{} ließ sich nicht zeigen: {e}"
 #: crates/greycard-ui/src/panel/fields.rs
 msgctxt "flash"
 msgid "Fired"
-msgstr ""
+msgstr "Ausgelöst"
 
 #. METADATA section, EXIF: the flash stayed off
 #: crates/greycard-ui/src/panel/fields.rs
 msgctxt "flash"
 msgid "Did not fire"
-msgstr ""
+msgstr "Nicht ausgelöst"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgid "Aperture"
-msgstr ""
+msgstr "Blende"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgid "Shutter speed"
-msgstr ""
+msgstr "Verschlusszeit"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgid "Exposure mode"
-msgstr ""
+msgstr "Belichtungsprogramm"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgid "Exposure compensation"
-msgstr ""
+msgstr "Belichtungskorrektur"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgid "Metering"
-msgstr ""
+msgstr "Messmethode"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgctxt "exposure mode"
 msgid "Manual"
-msgstr ""
+msgstr "Manuell"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgctxt "metering"
 msgid "Average"
-msgstr ""
+msgstr "Durchschnitt"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgctxt "metering"
 msgid "Center-weighted"
-msgstr ""
+msgstr "Mittenbetont"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgctxt "metering"
 msgid "Spot"
-msgstr ""
+msgstr "Spot"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgctxt "metering"
 msgid "Multi-spot"
-msgstr ""
+msgstr "Multispot"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgctxt "metering"
 msgid "Pattern"
-msgstr ""
+msgstr "Mehrfeld"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgctxt "metering"
 msgid "Partial"
-msgstr ""
+msgstr "Selektiv"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgctxt "white balance"
 msgid "Auto"
-msgstr ""
+msgstr "Auto"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgctxt "white balance"
 msgid "Daylight"
-msgstr ""
+msgstr "Tageslicht"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgctxt "white balance"
 msgid "Fluorescent"
-msgstr ""
+msgstr "Leuchtstoff"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgctxt "white balance"
 msgid "Tungsten"
-msgstr ""
+msgstr "Kunstlicht"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgctxt "white balance"
 msgid "Flash"
-msgstr ""
+msgstr "Blitz"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgctxt "white balance"
 msgid "Cloudy"
-msgstr ""
+msgstr "Bewölkt"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgctxt "white balance"
 msgid "Shade"
-msgstr ""
+msgstr "Schatten"
 
 #: crates/greycard-ui/src/panel/fields.rs
 msgctxt "white balance"
 msgid "Manual"
-msgstr ""
+msgstr "Manuell"
 
 #. Film tab: a heading in the film stock menu over the color negative films
 #: crates/greycard-ui/src/panel/film.rs
@@ -9317,12 +9328,12 @@ msgstr "Katalog wird gelesen..."
 #. Lightroom import: why the catalog was not read
 #: crates/greycard-ui/src/panel/lightroom.rs
 msgid "this catalog is damaged"
-msgstr ""
+msgstr "dieser Katalog ist beschädigt"
 
 #. Lightroom import: why the catalog was not read
 #: crates/greycard-ui/src/panel/lightroom.rs
 msgid "this catalog is too large to read"
-msgstr ""
+msgstr "dieser Katalog ist zu groß zum Lesen"
 
 #: crates/greycard-ui/src/panel/lightroom.rs
 msgid "the import failed: {}"
@@ -9852,7 +9863,9 @@ msgid "{} is a link; rename the look in its folder by hand"
 msgstr "{} ist ein Link; benennen Sie den Look in seinem Ordner von Hand um"
 
 #: crates/greycard-ui/src/panel/look_rename.rs
-msgid "Rename the look {shown}"
+#, fuzzy
+#| msgid "Rename the look {shown}"
+msgid "Rename look {shown}"
 msgstr "Den Look {shown} umbenennen"
 
 #: crates/greycard-ui/src/panel/look_rename.rs
@@ -10112,37 +10125,27 @@ msgid "{line}; {why}"
 msgstr "{line}; {why}"
 
 #: crates/greycard-ui/src/panel/merge/brackets.rs
-#, fuzzy
-#| msgid "Paste them onto the selected frames"
 msgid "not merged: no bracket to merge among the selected frames"
-msgstr "Sie in die gewählten Bilder einfügen"
+msgstr ""
+"nicht zusammengefügt: keine Belichtungsreihe unter den gewählten Bildern"
 
 #. Merge to HDR over many frames: the brackets found, and the frames of none
 #: crates/greycard-ui/src/panel/merge/brackets.rs
 msgid "{n} bracket to merge; {skipped} of the selected frames skipped"
 msgid_plural "{n} brackets to merge; {skipped} of the selected frames skipped"
 msgstr[0] ""
+"{n} Belichtungsreihe zusammenzufügen; {skipped} der gewählten Bilder "
+"übersprungen"
 msgstr[1] ""
-
-#. Jobs list: one merge for each bracket, one after another
-#: crates/greycard-ui/src/panel/merge/brackets.rs
-#, fuzzy
-#| msgid "Merge {n} frame to HDR"
-#| msgid_plural "Merge {n} frames to HDR"
-msgid "Merge {n} bracket to HDR"
-msgid_plural "Merge {n} brackets to HDR"
-msgstr[0] "{n} Bild zu HDR zusammenfügen"
-msgstr[1] "{n} Bilder zu HDR zusammenfügen"
+"{n} Belichtungsreihen zusammenzufügen; {skipped} der gewählten Bilder "
+"übersprungen"
 
 #. Jobs list: a run of HDR merges at its end, finished or stopped
 #: crates/greycard-ui/src/panel/merge/brackets.rs
-#, fuzzy
-#| msgid "Imported {done} of {n} preset"
-#| msgid_plural "Imported {done} of {n} presets"
 msgid "merged {made} of {n} bracket"
 msgid_plural "merged {made} of {n} brackets"
-msgstr[0] "{done} von {n} Preset importiert"
-msgstr[1] "{done} von {n} Presets importiert"
+msgstr[0] "{made} von {n} Belichtungsreihe zusammengefügt"
+msgstr[1] "{made} von {n} Belichtungsreihen zusammengefügt"
 
 #: crates/greycard-ui/src/panel/missing.rs
 msgid "The library index could not be read."
@@ -10643,6 +10646,18 @@ msgstr "Filialdateien werden verschoben..."
 #: crates/greycard-ui/src/panel/prefs.rs
 msgid "The sidecars could not be moved; see the log."
 msgstr "Die Filialdateien ließen sich nicht verschieben; siehe Log."
+
+#: crates/greycard-ui/src/panel/preset_list.rs
+#, fuzzy
+#| msgid "Another group is already named \"{new}\"."
+msgid "Another preset is already named \"{name}\"."
+msgstr "Eine andere Gruppe heißt schon \"{new}\"."
+
+#: crates/greycard-ui/src/panel/preset_list.rs
+#, fuzzy
+#| msgid "Save preset"
+msgid "Rename preset"
+msgstr "Preset speichern"
 
 #: crates/greycard-ui/src/panel/preset_list.rs
 msgid "a group needs a name"
@@ -11263,8 +11278,10 @@ msgid "Name the new version"
 msgstr "Die neue Version benennen"
 
 #: crates/greycard-ui/src/panel/versions.rs
-msgid "Rename the version"
-msgstr "Die Version umbenennen"
+#, fuzzy
+#| msgid "Rename version..."
+msgid "Rename version"
+msgstr "Version umbenennen..."
 
 #: crates/greycard-ui/src/panel/versions.rs
 msgid ""
@@ -11432,22 +11449,17 @@ msgid "color mixer"
 msgstr "Farbmischer"
 
 #: crates/greycard-ui/src/panel/viewport.rs
-#, fuzzy
-#| msgid "click something neutral; Esc to finish"
 msgid "Film is off while picking; click something neutral; Esc to finish"
-msgstr "klicken Sie etwas Neutrales an; Esc zum Beenden"
+msgstr ""
+"Film ist beim Aufnehmen aus; klicken Sie etwas Neutrales an; Esc zum Beenden"
 
 #: crates/greycard-ui/src/panel/viewport.rs
-#, fuzzy
-#| msgid ""
-#| "defringe is off while picking; zoom to 1:1 and click a fringe; Esc to "
-#| "finish"
 msgid ""
 "defringe and Film are off while picking; zoom to 1:1 and click a fringe; Esc "
 "to finish"
 msgstr ""
-"Farbsaumkorrektur ist beim Aufnehmen aus; auf 1:1 zoomen und einen Farbsaum "
-"anklicken; Esc zum Beenden"
+"Farbsaumkorrektur und Film sind beim Aufnehmen aus; auf 1:1 zoomen und einen "
+"Farbsaum anklicken; Esc zum Beenden"
 
 #: crates/greycard-ui/src/panel/viewport.rs
 msgid "click something neutral; Esc to finish"
@@ -12297,7 +12309,7 @@ msgstr "Kein Stichwort {word}"
 
 #: crates/greycard-ui/src/tags.rs
 msgid "No copyright status"
-msgstr ""
+msgstr "Kein Copyright-Status"
 
 #: crates/greycard-ui/src/tags.rs
 msgid "Capture time {}"
@@ -12335,51 +12347,51 @@ msgstr "Mit Bildunterschrift"
 
 #: crates/greycard-ui/src/tags.rs
 msgid "No author"
-msgstr ""
+msgstr "Kein Autor"
 
 #: crates/greycard-ui/src/tags.rs
 msgid "Author set"
-msgstr ""
+msgstr "Autor eingetragen"
 
 #: crates/greycard-ui/src/tags.rs
 msgid "No copyright"
-msgstr ""
+msgstr "Kein Copyright"
 
 #: crates/greycard-ui/src/tags.rs
 msgid "Copyright set"
-msgstr ""
+msgstr "Copyright eingetragen"
 
 #: crates/greycard-ui/src/tags.rs
 msgid "No usage terms"
-msgstr ""
+msgstr "Keine Nutzungsbedingungen"
 
 #: crates/greycard-ui/src/tags.rs
 msgid "Usage terms set"
-msgstr ""
+msgstr "Nutzungsbedingungen eingetragen"
 
 #: crates/greycard-ui/src/tags.rs
 msgid "No copyright web page"
-msgstr ""
+msgstr "Keine Copyright-Webseite"
 
 #: crates/greycard-ui/src/tags.rs
 msgid "Copyright web page set"
-msgstr ""
+msgstr "Copyright-Webseite eingetragen"
 
 #: crates/greycard-ui/src/tags.rs
 msgid "No e-mail"
-msgstr ""
+msgstr "Keine E-Mail"
 
 #: crates/greycard-ui/src/tags.rs
 msgid "E-mail set"
-msgstr ""
+msgstr "E-Mail eingetragen"
 
 #: crates/greycard-ui/src/tags.rs
 msgid "No website"
-msgstr ""
+msgstr "Keine Website"
 
 #: crates/greycard-ui/src/tags.rs
 msgid "Website set"
-msgstr ""
+msgstr "Website eingetragen"
 
 #. Any of the location's four, set or cleared.
 #: crates/greycard-ui/src/tags.rs
@@ -12517,6 +12529,9 @@ msgstr "Wird geprüft..."
 #: crates/greycard-ui/src/update.rs
 msgid "the release page is open in the browser: {url}"
 msgstr "die Release-Seite ist im Browser geöffnet: {url}"
+
+#~ msgid "Rename the version"
+#~ msgstr "Die Version umbenennen"
 
 #~ msgid ""
 #~ "Lets the crop reach past the picture after a rotation or a perspective. "

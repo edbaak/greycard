@@ -216,11 +216,8 @@ What we mean to build, in no order within a theme.
       since the distortion code assumes a rectilinear lens. First
       their vignetting and chromatic aberration from the profile, the
       projection left alone; then an optional straighten (issue 364)
-- [ ] A JPEG's lens found from its own tags and shown with its
-      corrections off, so an old camera's uncorrected JPEG is two
-      clicks from corrected, not a search; first Panasonic's and
-      Olympus's, whose maker note we already read for a raw, then older
-      Canons'; a GX85 pair is in hand (issue 343)
+- [ ] A JPEG's lens found from its own tags for older Canons, as it
+      now is for Panasonic, Olympus, and OM System (issue 343)
 
 ### Masks, fill, and models
 
@@ -334,7 +331,7 @@ What we mean to build, in no order within a theme.
 
 - [ ] With Film on, the six tone sliders act on the scene, before the film
       (issue 1004, agreed there; iblazhko builds it, asked on the issue
-      2026-12-28, and we take the film print's speed): Contrast, Shadows, Midtones, Highlights,
+      2026-12-28; the film print's speed is in, §1134): Contrast, Shadows, Midtones, Highlights,
       Whites, and Blacks do the same job with Film on or off, global and
       in a mask, and §1013's print readings go. The Film section gains a
       slider for going past paper white, and perhaps one for going below
@@ -606,10 +603,6 @@ What we mean to build, in no order within a theme.
       elsewhere, and the queued frames marked in the strip and the
       grid; the Folder row, the list, removal, Export the queue, and
       Clear landed (§409, §416, §430)
-- [ ] Check that Immich reads greycard's XMPs from an external library:
-      which fields land (keywords above all) and whether it writes back
-      into the sidecar; an Immich in a container over a copied shoot
-      (§195)
 - [ ] Edit in with a set of frames, for an outside focus stacker
       (Helicon Focus, Shine Stacker), and its result back beside them
       as a merge's DNG is; also for a panorama tool or a keywording
@@ -713,6 +706,17 @@ What we mean to build, in no order within a theme.
 
 ### Platforms, packaging, and code health
 
+- [ ] Inline tests of over 1,000 lines move to files of their own, the
+      ten largest first (index.rs is 19,139 lines, 13,425 of them one
+      test module); a pure move, after the branches in review land
+- [ ] index.rs split into about ten files under index/, index_paths
+      (560 lines, 13 parameters) kept whole in that step; after its
+      tests move
+- [ ] deliver() in panel/deliver.rs (1,679 lines) as one function an
+      outcome, Developed and Opened first
+- [ ] The worker's run (worker/engine.rs, 3,355 lines, up 610 in nine
+      days) given a struct for the open frame, then its job arms moved
+      out; alone, in small steps
 - [ ] On Metal the window parts from the CPU by up to 33 levels at one
       to five pixels of the parity sweep's small frames, each with
       Black & White, a look table, and masks; skipping Light, the
@@ -1314,7 +1318,8 @@ Blocked on something outside the code: a file, a hand run, an upstream answer. E
 - [ ] A post-export command in an export preset, run with the exported
       paths, so `immich upload` (or any other tool, a Flickr uploader
       among them: issue 265) takes the developed picture; the destination folder for a watched library is the
-      pool's naming-and-destination item. Waits on the XMP check (§195)
+      pool's naming-and-destination item. The XMP check (§195) is done
+      (discussion 292); the command is being built there, in steps
 - [ ] Edit in, the rest of it (§499, §577): the edited TIFF's watch
       kept while the file is listed rather than an hour; a DNG any app
       writes within the hour is taken, Lightroom's Enhance among them;
@@ -1323,7 +1328,10 @@ Blocked on something outside the code: a file, a hand run, an upstream answer. E
       the Mac launch on the machine first: nobody has run PR 322 there
       (issue 208)
 - [ ] A paragraph in `where-greycard-fits.md` on greycard as the raw
-      developer for an Immich library. Waits on the XMP check (§195)
+      developer for an Immich library, from the XMP check's results in
+      discussion 292: Immich finds the sidecars itself, nests keywords
+      split at `/`, and leaves greycard's fields alone when it writes
+      back; a tag added in Immich stays in Immich (§973)
 
 ### Speed and memory
 

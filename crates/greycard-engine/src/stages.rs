@@ -701,7 +701,7 @@ pub enum Stage {
     Sharpen(SharpenOptions, Delta),
     /// The film simulation (`crate::film`), last in the develop, after
     /// the sharpen: the scene printed, which the finish takes as a
-    /// picture rendered already. On the CPU for now.
+    /// picture rendered already.
     Film(crate::film::FilmStage),
     /// Working to what the purpose ends at.
     Finish(Finish),
@@ -795,7 +795,7 @@ impl Stage {
     /// Whether the stage has a device version a plan can place on the
     /// GPU: the CA, the profiled denoise, the lens when it moves a
     /// pixel, the defringe, the lens blur, the local contrast, the
-    /// dehaze, the effects, and the sharpen.
+    /// dehaze, the effects, the film, and the sharpen.
     pub fn device(&self) -> bool {
         match self {
             Stage::Ca(_)

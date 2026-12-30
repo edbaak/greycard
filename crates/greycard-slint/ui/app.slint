@@ -16,8 +16,12 @@ import { Tips, EdgeStrip, JobsClock, PanelButton, Banner, Meter, Segmented, Typi
 // The typed numbers are read on the Rust side (`entry.rs`).
 export { Typing, TypedNumber, SliderKeys, SliderHold, AltView, ValueDrag, ButtonKeys, Names, Lists, MaskModels } from "controls.slint";
 import { CacheLine, GridHead, GridPlace, StripPlace, StripSpan, LightroomRoot, ReportLine, Pt, ScopeMark, RgbReadout, WheelPoint, WheelGuide, WheelLink, GradeHarmony, Thumb, ThumbCell, MaskBox, MaskPick, PersonBox, CompareTile, FacetChip, RootChip, CollectionChip, CollectionChoice, CollectionHeld, SortMenu, RecentFolder, FolderRow, FolderTile, HistoryRow, SectionResets, LookRow, ProfileRow, MatchGroup, CarryRow, PresetRow, KeyRow, BindRow, ModelLine, KeywordChip, Fact, Renamed, PathLine, PartLine, FrameTexts, FrameMarks, QueueRow, Panes, TabPanes, WorkspaceLayout, SidebarEntry, JobRow, GeotagRow } from "structs.slint";
-export { StripLook, StripRatings, StripTiling } from "stores/strip-look.slint";
-import { StripLook, StripRatings, StripTiling } from "stores/strip-look.slint";
+export { StripLook, StripTiling } from "stores/strip-look.slint";
+export { GridLook } from "stores/grid-look.slint";
+export { RatingsAndFlagsDisplay } from "stores/thumb-look.slint";
+import { StripLook, StripTiling } from "stores/strip-look.slint";
+import { GridLook } from "stores/grid-look.slint";
+import { RatingsAndFlagsDisplay } from "stores/thumb-look.slint";
 import { ViewSection } from "panel/view-section.slint";
 import { LibraryBar } from "panel/library-bar.slint";
 import { BesidePane } from "panel/beside.slint";
@@ -144,6 +148,9 @@ export component App inherits Window {
     /// Whether a point of the view (logical pixels) lies on the
     /// picture as placed, not on the canvas round it.
     pure callback picture-at(length, length) -> bool;
+    /// Whether a point of the view is on the photo in crop mode
+    /// (`Viewport.crop-photo-at`).
+    pure callback crop-photo-at(length, length) -> bool;
     callback wheel-pan(length, length);
     callback reset-view();
     /// Zoom to a level (0 fits) with the image pixel at the point held.
@@ -418,6 +425,8 @@ export component App inherits Window {
     in property <bool> menu-can-stack: false;
     /// How many frames the stack Stack would make holds.
     in property <int> menu-stack-holds: 0;
+    /// How many brackets the selection is; 0 for one merge as it stands.
+    in property <int> menu-brackets: 0;
     callback stack-make();
     callback stack-unmake();
     callback stack-toggle();
@@ -438,6 +447,9 @@ export component App inherits Window {
     callback stack-brackets();
     /// Merge to HDR: the frames chosen merged into one linear DNG.
     callback merge-hdr();
+    /// Merge to one HDR: the same of a selection of several brackets, not
+    /// merged one by one.
+    callback merge-one-hdr();
     /// Merge to Panorama: the frames chosen stitched into one.
     callback merge-pano();
     /// Merge to Focus stack: the frames chosen merged sharp everywhere.
@@ -668,6 +680,9 @@ export component App inherits Window {
     // of the viewport, the strip and the panels. G opens it; G,
     // Escape or Return leave it on the frame the selection landed on.
     in-out property <bool> grid-open: false;
+    /// The grid opened or closed: which frame is open in the editor is
+    /// said again, whether or not the filmstrip shows.
+    callback grid-moved();
     /// A cell's side, logical pixels. Rust owns the steps it takes.
     in-out property <length> grid-cell: 176px;
     /// Whether Ctrl and the wheel size the cells (Settings, Library);
@@ -682,7 +697,16 @@ export component App inherits Window {
     /// the layout here and the arithmetic there cannot drift apart.
     in property <length> grid-gap: 4px;
     in property <length> grid-pad: 12px;
-    in property <length> grid-label: 38px;
+    /// The room a cell's two lines take when both show, which the
+    /// lightbox's tiles always fill. `grid-label` is the room the grid's
+    /// cells take for the lines `GridLook` shows.
+    in property <length> grid-label-full: 38px;
+    out property <length> grid-label: root.lightbox ? root.grid-label-full : GridLook.label;
+    // A line shown or hidden moves every row: Rust holds the sheet
+    // about the frame it showed.
+    property <length> grid-look-label: GridLook.label;
+    changed grid-look-label => { root.grid-relabeled(); }
+    callback grid-relabeled();
     /// The sheet's size, mirrored out of it so the reveal and the
     /// report read the same numbers Rust is given. Writable so a
     /// test can lay the grid out on a backend that never does.
@@ -693,9 +717,8 @@ export component App inherits Window {
     out property <length> grid-scroll: 0px;
     /// The pitch a wheel's notch is a third of: the grid's square row,
     /// or the lightbox's square tiles' row.
-    pure callback grid-common-pitch(length) -> length;
-    property <length> grid-row: root.lightbox ? root.tile-cell + root.grid-label + root.grid-gap
-        : root.grid-common-pitch(root.tile-cell);
+    pure callback grid-common-pitch(length, length) -> length;
+    property <length> grid-row: root.grid-common-pitch(root.tile-cell, root.grid-label);
     pure callback grid-columns(length, length) -> int;
     /// What is left over beside a full row, halved: the cells sit in
     /// the middle of the window rather than against its left edge.
@@ -703,8 +726,8 @@ export component App inherits Window {
     /// How far the sheet can be scrolled, and the scroll that brings
     /// the selected cell into view: asked of the same arithmetic the
     /// Rust side tests, rather than written out again here.
-    pure callback grid-max-scroll(length, length, int, int, length, [int], int) -> length;
-    pure callback grid-reveal-to(length, length, length, int, int, int, length, [int], int) -> length;
+    pure callback grid-max-scroll(length, length, int, int, length, [int], length, int) -> length;
+    pure callback grid-reveal-to(length, length, length, int, int, int, length, [int], length, int) -> length;
     /// The grid's headings (`GridSheet::grid-heads`), and where each
     /// stands, by the list's number; none in the lightbox, which lays
     /// the frames out as they come.
@@ -723,11 +746,12 @@ export component App inherits Window {
     property <int> grid-shape-at: -1;
     /// Where a frame sits: its column, its row, the headings above it,
     /// its row's top, and its picture's room; asked with the cell, the
-    /// columns, the headings, and the layout's number.
-    pure callback grid-place(int, length, int, [int], int) -> GridPlace;
+    /// columns, the headings, the room a cell's lines take, and the
+    /// layout's number.
+    pure callback grid-place(int, length, int, [int], length, int) -> GridPlace;
     /// The first frame of the row at a height of the sheet, below the
     /// padding and the tiles; asked as `grid-place` is, with the count.
-    pure callback grid-row-at(length, length, int, int, [int], int) -> int;
+    pure callback grid-row-at(length, length, int, int, [int], length, int) -> int;
     property <int> grid-cols: root.grid-columns(root.grid-w, root.tile-cell);
     /// How far the folder tiles push the cells down: none without
     /// tiles.
@@ -736,7 +760,7 @@ export component App inherits Window {
         : root.grid-tiles-top(root.grid-tiles.length, root.tile-cell, root.grid-cols);
     property <length> grid-max:
         root.grid-max-scroll(root.grid-h, root.tile-cell, root.grid-cols, root.thumbs.length,
-            root.grid-top, root.grid-head-at, root.grid-shape-at);
+            root.grid-top, root.grid-head-at, root.grid-label, root.grid-shape-at);
     /// The scroll bars' thumbs, the grid's and the strip's, their
     /// length and their place along the bar, and the scroll a drag of
     /// one comes to: the same arithmetic.
@@ -757,6 +781,7 @@ export component App inherits Window {
     /// the same queue ordering the strip's range drives.
     callback grid-range(length, length, int, length);
     changed grid-open => {
+        root.grid-moved();
         if (root.grid-open) {
             root.library-in-loupe = false;
         } else if (root.cull-mode) {
@@ -1022,7 +1047,7 @@ export component App inherits Window {
         root.grid-scroll = root.grid-reveal-to(
             root.grid-scroll, root.grid-h, root.tile-cell,
             root.grid-cols, root.thumbs.length, row, root.grid-top, root.grid-head-at,
-            root.grid-shape-at);
+            root.grid-label, root.grid-shape-at);
     }
     /// Tell Rust which frames the grid shows, as the strip does.
     function grid-report() {
@@ -1505,6 +1530,10 @@ export component App inherits Window {
     /// in culling: the Settings sheet's switch, kept in the settings.
     in-out property <bool> cull-move-on: false;
     callback cull-move-on-changed();
+    /// A rating key pressed again clears the rating: the Settings
+    /// sheet's switch, kept in the settings.
+    in-out property <bool> rating-key-clears: false;
+    callback rating-key-clears-changed();
     /// The library's roots, in the left pane with the grid: each with
     /// its file count, the all-roots view, and whether the folder open
     /// can be added with a press.
@@ -2289,14 +2318,25 @@ export component App inherits Window {
     /// a new one (-1), whose name the group sheet asks.
     callback preset-moved(int, int);
     callback preset-ungrouped(int);
+    /// A preset's rename asked, by its place in `preset-names`; the
+    /// group sheet asks the name.
+    callback preset-rename(int);
     callback preset-group-rename(string);
-    /// The group sheet: a new group's name, or a group's new name.
+    /// The group sheet: a new group's name, or a group's new name, or a
+    /// preset's.
     in-out property <bool> preset-group-sheet-open: false;
     in-out property <string> preset-group-sheet-name;
     // The preset group sheet's button when a new group is made
     in property <string> preset-group-sheet-verb: @tr("Create");
+    /// The sheet's title when it is not a group's name it asks.
+    in property <string> preset-group-sheet-title;
     /// Why the name typed was refused; empty for none.
     in property <string> preset-group-sheet-note;
+    /// Why a preset cannot have the name in the field, as it is typed.
+    in property <string> preset-group-sheet-error;
+    /// A preset's file is being renamed.
+    in property <bool> preset-group-sheet-working: false;
+    callback preset-group-sheet-edited(string);
     callback preset-group-sheet-done();
     /// The folder sheet: a new folder's name, inside the folder whose
     /// path is the note, from a row's menu in FOLDERS.
@@ -2318,6 +2358,10 @@ export component App inherits Window {
     callback preset-save-open();
     in-out property <bool> preset-open: false;
     in-out property <string> preset-name: "";
+    /// The sheet's line on a preset of the name in the field, which Save
+    /// is then Replace over; empty for a name no preset has.
+    in property <string> preset-taken: "";
+    callback preset-name-edited(string);
     in property <[CarryRow]> preset-rows: [];
     in property <int> preset-lines: 0;
     callback preset-row-toggled(int);
@@ -2863,7 +2907,7 @@ export component App inherits Window {
     callback crop-draw-pressed(length, length);
     callback crop-draw-dragged(length, length);
     callback crop-draw-released();
-    /// A drag outside the crop turning the picture
+    /// A drag from off the photo turning the picture
     /// (`Viewport.crop-turn-pressed`).
     callback crop-turn-pressed(length, length);
     callback crop-turn-dragged(length, length, bool);
@@ -4445,15 +4489,21 @@ export component App inherits Window {
             root.archive-rejects-asked(at);
         }
     }
-    property <bool> frame-menu-from-strip: false;
-    function frame-menu-at(row: int, x: length, y: length, on-view: bool, from-strip: bool) {
+    // Where the frame menu was opened: "strip", "grid", or "" for the
+    // picture, each of the first two adding its own display options.
+    property <string> frame-menu-from;
+    /// `menu-brackets` as the frame menu opened: found while it is up,
+    /// they move no row under the pointer.
+    property <int> frame-menu-brackets: 0;
+    function frame-menu-at(row: int, x: length, y: length, on-view: bool, from: string) {
         if (root.sheet-open()) { return; }
-        root.frame-menu-from-strip = from-strip;
+        root.frame-menu-from = from;
         root.menu-readout-x = x - view.absolute-position.x;
         root.menu-readout-y = y - view.absolute-position.y;
         root.menu-add-readout = on-view
             && root.readout-can-add(root.menu-readout-x, root.menu-readout-y);
         root.frame-menu-asked(row);
+        root.frame-menu-brackets = root.menu-brackets;
         frame-menu.open(x, y);
     }
     /// Whether a sheet is over everything. The sheets are declared
@@ -4990,6 +5040,12 @@ export component App inherits Window {
     property <bool> check-strip-hidden: false;
     property <bool> check-strip-marks: true;
     property <bool> check-strip-dividers: true;
+    property <bool> check-grid-names: true;
+    property <bool> check-grid-below: true;
+    property <bool> check-grid-photo: false;
+    property <bool> check-grid-hidden: false;
+    property <bool> check-grid-marks: true;
+    property <bool> check-grid-dividers: false;
     property <bool> check-top-bar: true;
     property <bool> picture-only: root.picture-only-active();
     property <bool> check-picture-only: false;
@@ -5023,6 +5079,24 @@ export component App inherits Window {
         root.check-clipping = root.menu-warning;
         root.check-show-mask = root.show-mask;
         root.sync-strip-checks();
+        root.sync-grid-checks();
+    }
+    // Keep View > Grid options checkmarks synchronized with `GridLook`.
+    function sync-grid-checks() {
+        root.check-grid-names = GridLook.names;
+        root.check-grid-below = GridLook.ratings == RatingsAndFlagsDisplay.below;
+        root.check-grid-photo = GridLook.ratings == RatingsAndFlagsDisplay.photo;
+        root.check-grid-hidden = GridLook.ratings == RatingsAndFlagsDisplay.hidden;
+        root.check-grid-marks = GridLook.marks;
+        root.check-grid-dividers = GridLook.dividers;
+    }
+    property <int> grid-look-seen: GridLook.state-key;
+    changed grid-look-seen => { root.sync-grid-checks(); }
+    // Persist a View > Grid options pick, as `strip-look-picked` does.
+    function grid-look-picked() {
+        GridLook.chosen();
+        root.sync-grid-checks();
+        root.menu-done();
     }
     // Keep View > Filmstrip checkmarks synchronized with `StripLook`.
     function sync-strip-checks() {
@@ -5030,9 +5104,9 @@ export component App inherits Window {
         root.check-strip-shaped = StripLook.tiling == StripTiling.shaped;
         root.check-strip-fitted = StripLook.fitted;
         root.check-strip-names = StripLook.names-on;
-        root.check-strip-below = StripLook.ratings-at == StripRatings.below;
-        root.check-strip-photo = StripLook.ratings-at == StripRatings.photo;
-        root.check-strip-hidden = StripLook.ratings-at == StripRatings.hidden;
+        root.check-strip-below = StripLook.ratings-at == RatingsAndFlagsDisplay.below;
+        root.check-strip-photo = StripLook.ratings-at == RatingsAndFlagsDisplay.photo;
+        root.check-strip-hidden = StripLook.ratings-at == RatingsAndFlagsDisplay.hidden;
         root.check-strip-marks = StripLook.marks;
         root.check-strip-dividers = StripLook.dividers;
     }
@@ -5081,7 +5155,8 @@ export component App inherits Window {
     // changes while a menu is up reaches its items through these copies,
     // held while a popup is up and caught up after (`bar-sync`): a text
     // field giving up the keys as the menu opens, a job or an import
-    // ending, the recent folders, a tool put down. A menu opened from a
+    // ending, the recent folders, a tool put down, the selection's brackets
+    // counted. A menu opened from a
     // field also shows no shortcuts, as the keys were not live.
     // True while a text input has focus, so Edit/Frame items do not act on
     // frames. A menu opened from a field keeps them off, as the field's own
@@ -5090,6 +5165,7 @@ export component App inherits Window {
     property <bool> bar-jobs: false;
     property <bool> bar-importing: false;
     property <bool> bar-hand: false;
+    property <int> bar-brackets: 0;
     /// The recent folders as the menu bar shows them: a model of
     /// Rust's own (`recent::install`), apart from `recent-folders`,
     /// which changes in place, and caught up by `bar-recent-asked`.
@@ -5100,6 +5176,7 @@ export component App inherits Window {
     property <bool> hand-now: root.tool-in-hand();
     changed typing-now => { root.bar-sync(); }
     changed hand-now => { root.bar-sync(); }
+    changed menu-brackets => { root.bar-sync(); }
     changed jobs-any => { root.bar-sync(); }
     changed import-running => { root.bar-sync(); }
     /// Whether one of Slint's popups is up (`side_buttons::popups`), a
@@ -5129,6 +5206,7 @@ export component App inherits Window {
         if (root.bar-jobs != root.jobs-any) { root.bar-jobs = root.jobs-any; }
         if (root.bar-importing != root.import-running) { root.bar-importing = root.import-running; }
         if (root.bar-hand != root.hand-now) { root.bar-hand = root.hand-now; }
+        if (root.bar-brackets != root.menu-brackets) { root.bar-brackets = root.menu-brackets; }
         root.bar-recent-asked();
     }
     property <bool> bar-frame: root.bar-free && root.selected >= 0;
@@ -5193,6 +5271,17 @@ export component App inherits Window {
         keys.on-chord(chord, chord, root.menu-chord-repeat(chord), shift);
         root.bar-refresh();
     }
+    // Frame › Rating: the stars the item names, as the frame menu's
+    // Rating sets them, never the toggle a rating key can be. The rest
+    // is what the key does: the keys handed back, the Original put away.
+    function menu-stars(stars: int) {
+        keys.focus();
+        if (root.original-on) { root.original-off(); }
+        root.menu-meta("rating", stars);
+        root.bar-refresh();
+        // The submenu's close takes the focus once more (`menu-done`).
+        root.menu-done();
+    }
     // Dispatch a menu-bar item that has no keyboard shortcut. Restores
     // window focus unless the action opened a modal sheet.
     function menu-picked(what: string) {
@@ -5238,6 +5327,7 @@ export component App inherits Window {
         else if (what == "compress-history") { root.menu-compress-history(); }
         else if (what == "compare-versions") { root.version-compare-asked(); }
         else if (what == "hdr") { root.merge-hdr(); }
+        else if (what == "one-hdr") { root.merge-one-hdr(); }
         else if (what == "panorama") { root.merge-pano(); }
         else if (what == "focus") { root.merge-focus(); }
         else if (what == "time-shift") { root.time-shift-asked(); }
@@ -5514,12 +5604,12 @@ export component App inherits Window {
                 enabled: root.bar-frame;
                 MenuItem {
                     title: @tr("No stars");
-                    activated => { root.menu-chord("0", false); }
+                    activated => { root.menu-stars(0); }
                 }
                 for n in [1, 2, 3, 4, 5]: MenuItem {
                     // Menu bar: Frame › Rating, a number of stars
                     title: @tr("{n} star" | "{n} stars" % n);
-                    activated => { root.menu-chord("" + n, false); }
+                    activated => { root.menu-stars(n); }
                 }
             }
             Menu {
@@ -5641,8 +5731,15 @@ export component App inherits Window {
                 title: @tr("Merge");
                 enabled: root.bar-live && root.set-count > 1;
                 MenuItem {
-                    title: @tr("Merge to HDR");
+                    title: root.bar-brackets > 1 ? @tr("Merge {n} bracket to HDR" | "Merge {n} brackets to HDR" % root.bar-brackets)
+                        : @tr("Merge to HDR");
                     activated => { root.menu-picked("hdr"); }
+                }
+                MenuItem {
+                    // Menu bar: Frame, all the frames of several brackets merged into one picture
+                    title: @tr("Merge to one HDR");
+                    enabled: root.bar-brackets > 1;
+                    activated => { root.menu-picked("one-hdr"); }
                 }
                 MenuItem {
                     title: @tr("Merge to panorama");
@@ -5717,6 +5814,57 @@ export component App inherits Window {
                 enabled: root.bar-free;
                 shortcut: root.menu-key("Ctrl+F", root.keys-rev, root.menu-live);
                 activated => { root.menu-chord("Ctrl+F", false); }
+            }
+            Menu {
+                // Menu bar: View, what the grid's cells show
+                title: @tr("Grid options");
+                enabled: root.bar-free;
+                MenuItem {
+                    // A thumbnail menu: the line over each frame
+                    title: @tr("File names");
+                    checkable: true;
+                    checked <=> root.check-grid-names;
+                    activated => { GridLook.names = !GridLook.names; root.grid-look-picked(); }
+                }
+                Menu {
+                    // A thumbnail menu: where each frame shows its rating and flag
+                    title: @tr("Ratings and flags");
+                    MenuItem {
+                        // A thumbnail menu, Ratings and flags: in the line under each frame
+                        title: @tr("Below the frame");
+                        checkable: true;
+                        checked <=> root.check-grid-below;
+                        activated => { GridLook.ratings = RatingsAndFlagsDisplay.below; root.grid-look-picked(); }
+                    }
+                    MenuItem {
+                        // A thumbnail menu, Ratings and flags: as a badge on the frame's corner
+                        title: @tr("On the frame");
+                        checkable: true;
+                        checked <=> root.check-grid-photo;
+                        activated => { GridLook.ratings = RatingsAndFlagsDisplay.photo; root.grid-look-picked(); }
+                    }
+                    MenuItem {
+                        // A thumbnail menu, Ratings and flags: not shown
+                        title: @tr("Hidden");
+                        checkable: true;
+                        checked <=> root.check-grid-hidden;
+                        activated => { GridLook.ratings = RatingsAndFlagsDisplay.hidden; root.grid-look-picked(); }
+                    }
+                }
+                MenuItem {
+                    // A thumbnail menu: the badges on a frame's corner
+                    title: @tr("Edit badges");
+                    checkable: true;
+                    checked <=> root.check-grid-marks;
+                    activated => { GridLook.marks = !GridLook.marks; root.grid-look-picked(); }
+                }
+                MenuItem {
+                    // A thumbnail menu: the 1 px lines between the grid's cells
+                    title: @tr("Divider lines");
+                    checkable: true;
+                    checked <=> root.check-grid-dividers;
+                    activated => { GridLook.dividers = !GridLook.dividers; root.grid-look-picked(); }
+                }
             }
             MenuSeparator { }
             Menu {
@@ -5832,7 +5980,7 @@ export component App inherits Window {
                 }
                 MenuSeparator { }
                 MenuItem {
-                    // The filmstrip's menu: the line over a tile's frame
+                    // A thumbnail menu: the line over each frame
                     title: @tr("File names");
                     enabled: !StripLook.fitted;
                     checkable: true;
@@ -5840,33 +5988,33 @@ export component App inherits Window {
                     activated => { StripLook.names = !StripLook.names; root.strip-look-picked(); }
                 }
                 Menu {
-                    // The filmstrip's menu: where each frame shows its rating and flag
+                    // A thumbnail menu: where each frame shows its rating and flag
                     title: @tr("Ratings and flags");
                     MenuItem {
-                        // The filmstrip's menu, Ratings and flags: in the line under a tile's frame
+                        // A thumbnail menu, Ratings and flags: in the line under each frame
                         title: @tr("Below the frame");
                         enabled: !StripLook.fitted;
                         checkable: true;
                         checked <=> root.check-strip-below;
-                        activated => { StripLook.ratings = StripRatings.below; root.strip-look-picked(); }
+                        activated => { StripLook.ratings = RatingsAndFlagsDisplay.below; root.strip-look-picked(); }
                     }
                     MenuItem {
-                        // The filmstrip's menu, Ratings and flags: as a badge on the frame's corner
+                        // A thumbnail menu, Ratings and flags: as a badge on the frame's corner
                         title: @tr("On the frame");
                         checkable: true;
                         checked <=> root.check-strip-photo;
-                        activated => { StripLook.ratings = StripRatings.photo; root.strip-look-picked(); }
+                        activated => { StripLook.ratings = RatingsAndFlagsDisplay.photo; root.strip-look-picked(); }
                     }
                     MenuItem {
-                        // The filmstrip's menu, Ratings and flags: not shown
+                        // A thumbnail menu, Ratings and flags: not shown
                         title: @tr("Hidden");
                         checkable: true;
                         checked <=> root.check-strip-hidden;
-                        activated => { StripLook.ratings = StripRatings.hidden; root.strip-look-picked(); }
+                        activated => { StripLook.ratings = RatingsAndFlagsDisplay.hidden; root.strip-look-picked(); }
                     }
                 }
                 MenuItem {
-                    // The filmstrip's menu: the badges on a frame's corner
+                    // A thumbnail menu: the badges on a frame's corner
                     title: @tr("Edit badges");
                     checkable: true;
                     checked <=> root.check-strip-marks;
@@ -6134,7 +6282,10 @@ export component App inherits Window {
             if (chord == "Esc" && root.collection-picker-open) { root.collection-picker-open = false; return EventResult.accept; }
             if (chord == "Esc" && root.choice-sheet-open) { root.choice-sheet-open = false; return EventResult.accept; }
             if (chord == "Esc" && root.collection-sheet-open) { root.collection-sheet-open = false; return EventResult.accept; }
-            if (chord == "Esc" && root.preset-group-sheet-open) { root.preset-group-sheet-open = false; return EventResult.accept; }
+            if (chord == "Esc" && root.preset-group-sheet-open) {
+                if (!root.preset-group-sheet-working) { root.preset-group-sheet-open = false; }
+                return EventResult.accept;
+            }
             if (chord == "Esc" && root.folder-sheet-open) { root.folder-sheet-open = false; return EventResult.accept; }
             if (chord == "Esc" && root.rejects-open) { root.rejects-answered(false); return EventResult.accept; }
             if (chord == "Esc" && root.delete-open) { root.delete-answered(0); return EventResult.accept; }
@@ -6964,7 +7115,7 @@ export component App inherits Window {
                     // halves being one size at one zoom and pan.
                     ctrl-click-menu: root.ctrl-click-menu;
                     menu-shown => { return root.menu-shown(); }
-                    frame-menu(x, y) => { root.frame-menu-at(-1, x, y, false, false); }
+                    frame-menu(x, y) => { root.frame-menu-at(-1, x, y, false, ""); }
                     middle(e, x, y) => { view.middle-event(e, x, y, false); }
                 }
             }
@@ -7001,6 +7152,7 @@ export component App inherits Window {
                     zoom(a, b, c) => { root.zoom(a, b, c); }
                     pan(a, b) => { root.pan(a, b); }
                     picture-at(a, b) => { return root.picture-at(a, b); }
+                    crop-photo-at(a, b) => { return root.crop-photo-at(a, b); }
                     wheel-pan(a, b) => { root.wheel-pan(a, b); }
                     toggle-zoom(a, b) => { root.toggle-zoom(a, b); }
                     toggle-zoom-200(a, b) => { root.toggle-zoom-200(a, b); }
@@ -7145,7 +7297,7 @@ export component App inherits Window {
                         root.frame-menu-at(
                             root.compare-row-at(x - view.absolute-position.x,
                                 y - view.absolute-position.y),
-                            x, y, true, false);
+                            x, y, true, "");
                     }
                     menu-shown => { return root.menu-shown(); }
             }
@@ -8705,7 +8857,7 @@ export component App inherits Window {
             frame-menu(r, x, y) => {
                 root.strip-clicked = r != root.selected ? r : -1;
                 root.strip-clicked-menu = true;
-                root.frame-menu-at(r, x, y, false, true);
+                root.frame-menu-at(r, x, y, false, "strip");
             }
             drag-count(r) => { return root.frame-drag-count(r); }
             frame-dropped-on-folder(src, dst) => { root.frame-dropped-on-folder(src, dst); }
@@ -8825,7 +8977,7 @@ export component App inherits Window {
         frame-middle-clicked(r) => {
             if (!root.sheet-open()) { root.frame-sync-asked(r); }
         }
-        frame-menu(r, x, y) => { root.frame-menu-at(r, x, y, false, false); }
+        frame-menu(r, x, y) => { root.frame-menu-at(r, x, y, false, root.lightbox ? "" : "grid"); }
         stack-clicked(r) => { root.stack-badge(r, true); }
         cell-meta(r, k, v) => { root.cell-meta(r, k, v); }
         picture-tip(r) => { return root.picture-tip(r); }
@@ -8871,8 +9023,8 @@ export component App inherits Window {
         grid-head-rows: root.grid-head-at;
         grid-head-h: root.grid-head-h;
         grid-shape: root.grid-shape-at;
-        grid-place(a, b, c, d, e) => { return root.grid-place(a, b, c, d, e); }
-        grid-row-at(a, b, c, d, e, f) => { return root.grid-row-at(a, b, c, d, e, f); }
+        grid-place(a, b, c, d, e, f) => { return root.grid-place(a, b, c, d, e, f); }
+        grid-row-at(a, b, c, d, e, f, g) => { return root.grid-row-at(a, b, c, d, e, f, g); }
         // No folder tiles in the lightbox: frames alone.
         tiles: root.lightbox ? [] : root.grid-tiles;
         tile-picked(i) => { root.commit-texts(); root.grid-tile-picked(i); }
@@ -9442,6 +9594,11 @@ export component App inherits Window {
                                 // back.
                                 moved(i, g) => { root.preset-moved(i, g); root.menu-done(); }
                                 ungrouped(i) => { root.preset-ungrouped(i); }
+                                // The top menu's, as Rename group....
+                                rename(i) => {
+                                    root.preset-rename(i);
+                                    if (!root.preset-group-sheet-open) { root.menu-done(); }
+                                }
                                 // Rename group... is the top menu's: its sheet takes
                                 // the focus itself, which `menu-done`'s timer would
                                 // take back.
@@ -10182,6 +10339,8 @@ export component App inherits Window {
     if root.preset-open: PresetSheet {
         preset-open <=> root.preset-open;
         preset-name <=> root.preset-name;
+        preset-taken: root.preset-taken;
+        preset-name-edited(t) => { root.preset-name-edited(t); }
         preset-rows: root.preset-rows;
         preset-lines: root.preset-lines;
         preset-row-toggled(i) => { root.preset-row-toggled(i); }
@@ -10291,14 +10450,17 @@ export component App inherits Window {
         done => { root.collection-sheet-done(); }
     }
     // The group sheet: the collection sheet's card, asking a preset
-    // group's name.
+    // group's name, or a preset's.
     if root.preset-group-sheet-open: CollectionSheet {
         open <=> root.preset-group-sheet-open;
-        title: PresetWords.group-name;
+        title: root.preset-group-sheet-title != "" ? root.preset-group-sheet-title : PresetWords.group-name;
         note: root.preset-group-sheet-note;
         verb: root.preset-group-sheet-verb;
         name <=> root.preset-group-sheet-name;
         placeholder: "";
+        error: root.preset-group-sheet-error;
+        working: root.preset-group-sheet-working;
+        edited(t) => { root.preset-group-sheet-edited(t); }
         done => { root.preset-group-sheet-done(); }
     }
     // The folder sheet: the collection sheet's card, asking a new
@@ -10549,6 +10711,8 @@ export component App inherits Window {
         start-picked(c) => { root.start-picked(c); }
         move-on <=> root.cull-move-on;
         move-on-changed => { root.cull-move-on-changed(); }
+        rating-key-clears <=> root.rating-key-clears;
+        rating-key-clears-changed => { root.rating-key-clears-changed(); }
         filter-bar <=> root.filter-bar;
         filter-bar-changed => { root.filter-bar-changed(); }
         grid-cell-typed <=> root.grid-cell-typed;
@@ -10679,8 +10843,10 @@ export component App inherits Window {
             root.readout-add(root.menu-readout-x, root.menu-readout-y);
             root.menu-done();
         }
-        from-strip: root.frame-menu-from-strip;
+        from-strip: root.frame-menu-from == "strip";
+        from-grid: root.frame-menu-from == "grid";
         strip-look-changed => { root.menu-done(); }
+        grid-look-changed => { root.menu-done(); }
         collapse-strip => { root.strip-hidden = true; root.panes-by-hand(false, false, true); root.menu-done(); }
         count: root.menu-count;
         paste-from: root.clip-from;
@@ -10809,7 +10975,9 @@ export component App inherits Window {
         stack-compare => { root.stack-compare(); root.menu-done(); }
         stack-bursts => { root.stack-bursts(); root.menu-done(); }
         stack-brackets => { root.stack-brackets(); root.menu-done(); }
+        brackets: root.frame-menu-brackets;
         merge-hdr => { root.merge-hdr(); root.menu-done(); }
+        merge-one-hdr => { root.merge-one-hdr(); root.menu-done(); }
         merge-pano => { root.merge-pano(); root.menu-done(); }
         merge-focus => { root.merge-focus(); root.menu-done(); }
         // The Delete key's own path; the sheet takes the focus itself,

@@ -11,7 +11,7 @@ use greycard_core::develop::dehaze::{self, DehazeOptions};
 use greycard_core::develop::denoise::{
     DEFAULT_CHROMA, DEFAULT_HYBRID_FROM, DenoiseMethod, DenoiseOptions, Strength,
 };
-use greycard_core::develop::dual::{DualContrast, ThresholdSource};
+use greycard_core::develop::dual::{DualContrast, DualStats, ThresholdSource};
 use greycard_core::develop::hotpixels::{
     DEFAULT_OTHERS, DEFAULT_RATIO, DEFAULT_SIGMAS, HotPixelOptions,
 };
@@ -1519,6 +1519,25 @@ impl Targets {
     }
 }
 
+/// What a dual demosaic decided, as the log says it: the threshold,
+/// where it came from, and the share the method's soft half gave.
+fn dual_line(stats: &DualStats, method: Option<DemosaicMethod>) -> String {
+    let soft = match method {
+        Some(DemosaicMethod::Markesteijn3Bilinear | DemosaicMethod::MimizanBilinear) => "bilinear",
+        _ => "VNG4",
+    };
+    format!(
+        "dual demosaic contrast threshold {:.0}{}; {:.1}% of the frame from {soft}",
+        stats.threshold * 100.0,
+        match stats.source {
+            ThresholdSource::Noise => " at mid grey, from the noise model",
+            ThresholdSource::Tiles => " from the flattest tile",
+            ThresholdSource::Fixed => "",
+        },
+        stats.flat_fraction * 100.0
+    )
+}
+
 /// The demosaic for a raw of `layout`: the one asked when its mosaic
 /// takes it, refused in words when it does not; the mosaic's default
 /// when none was asked.
@@ -1673,16 +1692,7 @@ fn run_develop(
         }
     }
     if let Some(d) = &developed.dual {
-        tracing::info!(
-            "dual demosaic contrast threshold {:.0}{}; {:.1}% of the frame from VNG4",
-            d.threshold * 100.0,
-            match d.source {
-                ThresholdSource::Noise => " at mid grey, from the noise model",
-                ThresholdSource::Tiles => " from the flattest tile",
-                ThresholdSource::Fixed => "",
-            },
-            d.flat_fraction * 100.0
-        );
+        tracing::info!("{}", dual_line(d, developed.demosaic));
     }
     if let Some(n) = &developed.noise {
         let m = &n.model;
@@ -2193,6 +2203,32 @@ mod tests {
              mimizan, bilinear"
         );
         assert!(demosaic_for(&bayer, Some(DemosaicMethod::Markesteijn3)).is_err());
+    }
+
+    /// The log names the soft half that ran: VNG4 on Bayer, bilinear on
+    /// X-Trans.
+    #[test]
+    fn a_dual_demosaics_log_names_its_soft_half() {
+        let stats = DualStats {
+            threshold: 0.12,
+            source: ThresholdSource::Noise,
+            flat_fraction: 0.725,
+        };
+        for (method, soft) in [
+            (DemosaicMethod::AmazeVng4, "VNG4"),
+            (DemosaicMethod::RcdVng4, "VNG4"),
+            (DemosaicMethod::Markesteijn3Bilinear, "bilinear"),
+            (DemosaicMethod::MimizanBilinear, "bilinear"),
+        ] {
+            assert_eq!(
+                dual_line(&stats, Some(method)),
+                format!(
+                    "dual demosaic contrast threshold 12 at mid grey, from the noise model; \
+                     72.5% of the frame from {soft}"
+                ),
+                "{method:?}"
+            );
+        }
     }
 
     use super::*;

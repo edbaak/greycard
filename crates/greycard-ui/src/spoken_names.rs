@@ -98,7 +98,7 @@ const LEAST: [(&str, [usize; 3]); 41] = [
     ("the settings sheet, Filmstrip", [96, 25, 17]),
     ("the settings sheet, Interface", [79, 23, 23]),
     ("the settings sheet, Keys", [126, 20, 16]),
-    ("the settings sheet, Library", [78, 24, 19]),
+    ("the settings sheet, Library", [79, 26, 19]),
     ("the settings sheet, Models", [80, 20, 16]),
     ("the sync sheet", [81, 20, 16]),
     ("the time shift sheet", [80, 20, 17]),
@@ -446,7 +446,7 @@ fn walk() -> Vec<(String, Survey)> {
     // What the sheets' callers set before they open them, which names
     // their fields; and the export's watermark and border shown.
     app.set_time_shift_title("Shift the time".into());
-    app.set_look_rename_title("Rename the look".into());
+    app.set_look_rename_title("Rename look".into());
     app.set_collection_sheet_title("New collection".into());
     app.set_archive_confirm("Archive".into());
     app.set_export_mark("Text".into());

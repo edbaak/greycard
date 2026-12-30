@@ -280,6 +280,28 @@ fn named<'a>(st: &'a State, name: &str) -> Option<&'a preset::Entry> {
         .find(|e| preset::shown_name(&e.preset.name) == wanted)
 }
 
+/// The preset called `old` is called `new` now: the one the sheet
+/// remembers, here and in the settings, when it is that one.
+pub(crate) fn preset_renamed(st: &State, app: &App, old: &str, new: &str) {
+    let was = |name: &str| !name.is_empty() && preset::same_name(name, old);
+    if was(&app.get_import_preset()) {
+        app.set_import_preset(new.into());
+    }
+    let Some(file) = st
+        .window
+        .settings_file
+        .as_ref()
+        .filter(|_| !st.window.batch)
+    else {
+        return;
+    };
+    settings::Settings::change_at(file, |kept| {
+        if was(&kept.import.preset) {
+            kept.import.preset = new.to_string();
+        }
+    });
+}
+
 /// The options the sheet makes, when it makes any.
 fn options(st: &State, app: &App) -> Option<Options> {
     let preset_name = app.get_import_preset();
@@ -386,7 +408,7 @@ pub(crate) fn chose(st: &mut State, app: &App) {
         let weak = app.as_weak();
         std::thread::spawn(move || {
             let fields = Fields {
-                folder: import::folder_under(&source, &file),
+                folder: crate::naming::folder_under(&source, &file),
                 ..import::fields_of(&file, 1)
             };
             let _ = weak.upgrade_in_event_loop(move |app| {
@@ -675,7 +697,7 @@ fn read_source(st: &mut State, app: &App, source: PathBuf) {
             let first = taken.items.first().map(|item| {
                 let read = import::read_frame(&item.file);
                 let fields = Fields {
-                    folder: import::folder_under(&source, &item.file),
+                    folder: crate::naming::folder_under(&source, &item.file),
                     ..read.0.clone()
                 };
                 (item.file.clone(), fields, read)

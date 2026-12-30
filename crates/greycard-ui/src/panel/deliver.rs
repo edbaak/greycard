@@ -787,6 +787,7 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                     opened.remove(0);
                 }
                 opened.push((path, size));
+                crate::panel::film::panel_frame(&st, Some(c));
                 crate::panel::cull::size_opened(&mut st, app);
             }
             // A mosaic's aberration is measured on it, and the
@@ -2141,11 +2142,11 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 let edit = st.develop.edit.clone();
                 crate::panel::browser::walked_to(&mut st, i);
                 let job = crate::panel::browser::open_job(&mut st, app, i, edit);
-                WORKER.with(|w| {
-                    if let Some(w) = &*w.borrow() {
-                        w.send(job);
-                    }
-                });
+                if let Some(worker) = WORKER.with(|w| w.borrow().clone()) {
+                    worker.send(job);
+                    // The open says its frame, under the grid too.
+                    crate::edited::note_editing(&mut st, app, &worker);
+                }
             }
         }
         Outcome::LensesFetchFailed { message } => {
@@ -2828,15 +2829,17 @@ fn shot_of(
 
 /// What the Name `pattern` needs of each of `sources`, in order: its
 /// shot when the pattern [`export_name::wants_shot`], its capture
-/// time's shift when it [`export_name::wants_date`], and its title when
-/// it [`export_name::wants_title`]. Nothing is looked up for a pattern
-/// without a date token, `{camera}`, or `{title}`.
+/// time's shift when it [`export_name::wants_date`], its title when
+/// it [`export_name::wants_title`], and its folder when it
+/// [`export_name::wants_folder`]. Nothing is looked up for a pattern
+/// without a date token, `{camera}`, `{title}`, or `{folder}`.
 fn name_frames(st: &State, sources: &[&Path], pattern: &str) -> Vec<export_name::Frame> {
     let (shots, date) = (
         export_name::wants_shot(pattern),
         export_name::wants_date(pattern),
     );
     let titles = export_name::wants_title(pattern);
+    let folders = export_name::wants_folder(pattern);
     let files: HashMap<&Path, usize> = if shots {
         st.files
             .iter()
@@ -2861,9 +2864,30 @@ fn name_frames(st: &State, sources: &[&Path], pattern: &str) -> Vec<export_name:
             } else {
                 String::new()
             };
-            (source.to_path_buf(), shot, shift, title)
+            let folder = if folders {
+                shown_folder(st, source)
+            } else {
+                String::new()
+            };
+            export_name::Frame {
+                source: source.to_path_buf(),
+                shot,
+                shift,
+                title,
+                folder,
+            }
         })
         .collect()
+}
+
+/// What `{folder}` is for `source` ([`export_name::folder_of`]): its
+/// folder as the read that listed it made it canonical, or as it is
+/// when none has, since the disk is not asked on the window's thread.
+fn shown_folder(st: &State, source: &Path) -> String {
+    let library = &st.views.library;
+    let dir = source.parent().unwrap_or(Path::new(""));
+    let dir = library.canonical.get(dir).map_or(dir, PathBuf::as_path);
+    export_name::folder_of(&library.roots, dir)
 }
 
 /// The stem each frame of a set is written under, from the sheet's
@@ -3199,19 +3223,11 @@ pub(crate) fn name_example(
     let Some(source) = st.path_at(c) else {
         return String::new();
     };
-    let (_, shot, shift, title) = name_frames(st, &[source.as_path()], pattern).remove(0);
+    let frame = name_frames(st, &[source.as_path()], pattern).remove(0);
     // A pattern that names no file: the frame's own name.
-    let stems: Vec<String> = export_name::stem(
-        pattern,
-        source,
-        shot.as_ref(),
-        shift,
-        &title,
-        1,
-        chosen.len().max(1),
-    )
-    .into_iter()
-    .collect();
+    let stems: Vec<String> = export_name::stem(pattern, &frame, 1, chosen.len().max(1))
+        .into_iter()
+        .collect();
     let sheet = Sheet {
         format: format.into(),
         metadata: metadata.into(),

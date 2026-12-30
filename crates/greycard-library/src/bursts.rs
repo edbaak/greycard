@@ -161,26 +161,29 @@ pub fn read_look(path: &Path) -> Option<Look> {
 
 /// The camera's preview in a raw, the picture itself in a JPEG or a
 /// TIFF, as stored; none for a file with neither, or one that will not
-/// read.
+/// read. A picture is taken to sRGB by its embedded profile, floats as
+/// linear, as its thumbnail is, since the score and the signature read
+/// sRGB's values; a raw's preview is taken as sRGB's.
 pub(crate) fn read_preview(path: &Path) -> Option<image::RgbImage> {
+    use greycard_core::picture::ToSrgb;
     // A HEIF is the system decoder's (or libheif's), held to the same
     // cap as the image crate's read below.
     if greycard_core::picture::is_heif_path(path) {
-        return Some(
-            greycard_core::picture::heif_samples_path(path, None)
-                .ok()?
-                .0
-                .to_rgb8(),
-        );
+        let (decoded, icc, _) = greycard_core::picture::heif_samples_path(path, None).ok()?;
+        return Some(ToSrgb::of_profile(icc.as_deref()).ok()?.rgb8(&decoded));
     }
     Some(if greycard_core::picture::is_picture_path(path) {
         let reader = image::ImageReader::open(path)
             .ok()?
             .with_guessed_format()
             .ok()?;
-        let decoder = greycard_core::picture::picture_decoder(reader).ok()?;
-        decoder.beside_rgb8().ok()?;
-        image::DynamicImage::from_decoder(decoder).ok()?.to_rgb8()
+        let mut decoder = greycard_core::picture::picture_decoder(reader).ok()?;
+        let icc = image::ImageDecoder::icc_profile(&mut decoder)
+            .ok()
+            .flatten();
+        let to_srgb = ToSrgb::of_profile(icc.as_deref()).ok()?;
+        decoder.beside_srgb8(&to_srgb).ok()?;
+        to_srgb.rgb8(&image::DynamicImage::from_decoder(decoder).ok()?)
     } else {
         // Of a raw with several previews, the smallest at the focus
         // score's edge. The score downscales by a whole factor to no
@@ -672,6 +675,96 @@ mod tests {
         let flat = image::RgbImage::from_pixel(64, 48, image::Rgb([90, 90, 90]));
         assert_eq!(look_of(&flat).focus, 0.0);
         assert_eq!(look_of(&image::RgbImage::new(2, 2)).focus, 0.0);
+    }
+
+    /// An ICC profile of sRGB's primaries under a gamma of `gamma`: the
+    /// least a matrix profile is read by.
+    fn gamma_profile(gamma: f64) -> Vec<u8> {
+        let fixed = |v: f64| ((v * 65536.0).round() as i32).to_be_bytes();
+        let xyz = |v: [f64; 3]| [b"XYZ \0\0\0\0".to_vec(), v.map(fixed).concat()].concat();
+        let curve = [&b"para\0\0\0\0\0\0\0\0"[..], &fixed(gamma)].concat();
+        let tags = [
+            (b"rXYZ", xyz([0.4360, 0.2225, 0.0139])),
+            (b"gXYZ", xyz([0.3851, 0.7169, 0.0971])),
+            (b"bXYZ", xyz([0.1431, 0.0606, 0.7141])),
+            (b"rTRC", curve.clone()),
+            (b"gTRC", curve.clone()),
+            (b"bTRC", curve),
+        ];
+        let mut out = vec![0u8; 128];
+        out[16..24].copy_from_slice(b"RGB XYZ ");
+        out.extend((tags.len() as u32).to_be_bytes());
+        let mut at = 132 + tags.len() * 12;
+        for (sig, data) in &tags {
+            out.extend(*sig);
+            out.extend((at as u32).to_be_bytes());
+            out.extend((data.len() as u32).to_be_bytes());
+            at += data.len();
+        }
+        out.extend(tags.iter().flat_map(|(_, data)| data));
+        let size = (out.len() as u32).to_be_bytes();
+        out[..4].copy_from_slice(&size);
+        out
+    }
+
+    /// One picture scores and looks alike however its file codes it: as
+    /// sRGB's samples, as linear floats, and under a profile of another
+    /// curve. Within a level of the signature's 255 and 0.002 of the
+    /// score, for the rounding to 8 and 16 bits on the way.
+    #[test]
+    fn a_picture_is_judged_by_its_color_not_its_coding() {
+        use greycard_core::color::srgb_decode;
+        let dir = crate::index::tests::scratch("look-color");
+        let scene = scene(600, 400, 0.0);
+        let linear = |v: u8| srgb_decode(f32::from(v) / 255.0);
+        let (png, float, gamma) = (
+            dir.join("srgb.png"),
+            dir.join("float.tif"),
+            dir.join("gamma.tif"),
+        );
+        scene.save(&png).unwrap();
+        image::Rgb32FImage::from_fn(600, 400, |x, y| {
+            image::Rgb(scene.get_pixel(x, y).0.map(linear))
+        })
+        .save(&float)
+        .unwrap();
+        let samples: Vec<u16> = scene
+            .as_raw()
+            .iter()
+            .map(|&v| (linear(v).powf(1.0 / 1.8) * 65535.0).round() as u16)
+            .collect();
+        greycard_core::exif::write_rgb16_tiff(
+            std::fs::File::create(&gamma).unwrap(),
+            600,
+            400,
+            &samples,
+            Some(&gamma_profile(1.8)),
+            None,
+        )
+        .unwrap();
+
+        let want = read_look(&png).unwrap();
+        assert!(want.focus > 0.1 && want.focus < 0.9, "{}", want.focus);
+        let mut off = Vec::new();
+        for path in [&float, &gamma] {
+            let name = path.file_name().unwrap().to_string_lossy();
+            let got = read_look(path).unwrap();
+            assert_eq!(crate::score::read_focus(path), Some(got.focus), "{name}");
+            let cell = want
+                .signature
+                .iter()
+                .zip(&got.signature)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            if cell > 1 || (got.focus - want.focus).abs() > 0.002 {
+                off.push(format!(
+                    "{name}: focus {} for {}, a cell {cell} levels off",
+                    got.focus, want.focus
+                ));
+            }
+        }
+        assert!(off.is_empty(), "{off:#?}");
     }
 
     fn sig(v: u8) -> Signature {
