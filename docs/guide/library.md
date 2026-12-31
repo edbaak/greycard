@@ -488,7 +488,8 @@ they change as you tick values elsewhere.
 Click a column's name to show another facet in it: **Camera**,
 **Lens**, **File type** (**Raw**, **JPEG**, **PNG**, **TIFF**,
 **JPEG XL**, or **HEIF** where greycard can open one, from the file's name), **Style** (the camera's picture style), **ISO**,
-**Focal length**, **Date**, or **Keyword**. The same menu has
+**Focal length**, **Date**, **Keyword**, or **GPS data** (**Has
+GPS data** or **No GPS data**). The same menu has
 **Remove column**. **+** after the last column adds one, up to six.
 greycard remembers the columns you chose.
 
@@ -598,6 +599,7 @@ You can also type tests, with no spaces inside them:
 | `label` | `red`, `yellow`, `green`, `blue`, `purple` or `none` |
 | `kind` | `raw`, `jpeg`, `png`, `tiff`, `jxl`, or, where greycard can open one, `heif`: `kind:raw`, `kind!=jpeg` |
 | `has:versions` | Frames with at least one version |
+| `has:gps` | Frames with a position: one set in greycard, another program's in the XMP beside the frame, or the camera's. `has!=gps` is the frames with none |
 
 The tests are:
 
@@ -631,7 +633,8 @@ as "Sort: Capture time, oldest first". The menu offers:
 - **Capture time**, from each frame's own date in its EXIF, moved by
   its [shift](culling.md#shift-capture-time) when a camera's clock was
   off;
-- **Name**, the file's name;
+- **Name**, the file's name, capitals and small letters alike and a
+  number in it read as a number, so `5112-2` comes before `5112-10`;
 - **Rating**;
 - **Date edited**, when the frame's edit was last saved;
 - **Focus**, how sharp the sharpest part of the frame's embedded

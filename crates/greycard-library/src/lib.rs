@@ -134,7 +134,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// [`MIGRATIONS`] holds those, and a library they reach is brought up
 /// in place, its rows marked for the next pass to fill. A newer one
 /// is refused.
-pub const SCHEMA_VERSION: i32 = PICTURE_COLOR_FROM + 1;
+pub const SCHEMA_VERSION: i32 = POSITION_FROM + 1;
 
 /// The version the step that reads keywords again for their paths
 /// steps from: the one number to change when the step is renumbered.
@@ -177,9 +177,13 @@ pub(crate) const FUJI_WB_SHIFT_FROM: i32 = 42;
 pub(crate) const FUJI_DR_RECIPES_FROM: i32 = 43;
 
 /// The version the step that scores pictures again by their color steps
-/// from: the one number to change when the step is renumbered,
-/// [`SCHEMA_VERSION`] following it.
+/// from: the one number to change when the step is renumbered.
 pub(crate) const PICTURE_COLOR_FROM: i32 = 44;
+
+/// The version the position-columns step migrates from: the one number
+/// to change when the step is renumbered, with [`SCHEMA_VERSION`]
+/// following it.
+pub(crate) const POSITION_FROM: i32 = 45;
 
 /// The step from [`KEYWORD_PATHS_FROM`]. Embedded words are read again
 /// only where they named keywords: a packet that holds paths and no
@@ -190,6 +194,21 @@ pub(crate) const PICTURE_COLOR_FROM: i32 = 44;
 const KEYWORD_PATHS_STEP: &str = "UPDATE files SET sidecar_hash = NULL
          WHERE sidecar_hash IS NOT NULL AND (sidecar IS NULL OR keywords <> '[]');
      UPDATE files SET camera_words = NULL WHERE camera_words LIKE '%\"keywords\":[\"%';";
+
+/// The frame's position, a coordinate at a time, one text for
+/// [`SCHEMA`] and [`POSITION_FROM`]'s step both: none where the
+/// sidecar withholds it, else the sidecar's, else the camera's.
+macro_rules! pos {
+    (lat) => {
+        "CASE WHEN sidecar_pos_removed <> 0 THEN NULL WHEN sidecar_lat IS NOT NULL THEN sidecar_lat ELSE gps_lat END"
+    };
+    (lon) => {
+        "CASE WHEN sidecar_pos_removed <> 0 THEN NULL WHEN sidecar_lat IS NOT NULL THEN sidecar_lon ELSE gps_lon END"
+    };
+    (alt) => {
+        "CASE WHEN sidecar_pos_removed <> 0 THEN NULL WHEN sidecar_lat IS NOT NULL THEN sidecar_alt ELSE gps_alt END"
+    };
+}
 
 /// `taken_at`'s expression, one text for [`SCHEMA`] and the step from
 /// schema 11 both: `taken` moved by `shift` seconds, worked out by
@@ -418,6 +437,16 @@ macro_rules! taken_at {
 /// reads, so every Panasonic RW2 row with no position has its EXIF
 /// read again, once ([`RW2_GPS_FROM`]).
 ///
+/// Schema 41 adds how the camera was set, for Info: `style_settings`,
+/// what a Fujifilm frame had set on top of its film simulation
+/// (`CameraStyle::settings`), and `exposure_bias`, `program`,
+/// `metering`, `flash`, `white_balance`, and `light_source`
+/// (`greycard_core::raw::Taking`), each NULL where the file does not
+/// say. Where the step adds them, it marks every row's EXIF unread and
+/// zeroes every `.raf` row's `style_read` ([`WHEN_ADDED`]), and the
+/// next pass over its folder reads each file's head, and a RAF's maker
+/// note, again, once.
+///
 /// Schema 42 adds `artist` and `copyright`: the file's own EXIF
 /// `Artist` and `Copyright` (`Probe::artist`), NULL for none, so the
 /// window shows them over a selection without opening a file. Where the
@@ -442,6 +471,16 @@ macro_rules! taken_at {
 /// for sRGB's before. The scores and looks of the formats that may
 /// decode to linear floats (TIFF, JPEG XL, and HEIF) go, and are made
 /// again ([`PICTURE_COLOR_FROM`]).
+///
+/// Schema 46 adds the frame's position as its sidecar says it, so the
+/// filter answers "has a position" for a whole folder without opening
+/// a file. `sidecar_lat`, `sidecar_lon`, and `sidecar_alt` hold the
+/// place set here, or another tool's in the XMP beside the frame while
+/// none is set here. `sidecar_pos_removed` is 1 where the position was
+/// removed here (`Place::Withheld`), which holds the camera's back. The
+/// generated columns `pos_lat`, `pos_lon`, and `pos_alt` resolve those
+/// over the camera's. Where the step adds them, every sidecar is read
+/// once more ([`POSITION_FROM`], [`WHEN_ADDED`]).
 const MIGRATIONS: &[(i32, &str)] = &[
     (
         2,
@@ -706,6 +745,9 @@ const MIGRATIONS: &[(i32, &str)] = &[
                  OR lower(name) LIKE '%.jxl' OR lower(name) LIKE '%.heic'
                  OR lower(name) LIKE '%.heif' OR lower(name) LIKE '%.hif';",
     ),
+    // The position's columns come in (`COLUMNS_ADDED`), and where they
+    // do every sidecar is read once more (`WHEN_ADDED`).
+    (POSITION_FROM, ""),
 ];
 
 /// The statements a step runs only where it added its columns
@@ -730,6 +772,10 @@ const WHEN_ADDED: &[(i32, &str)] = &[
          UPDATE files SET style_read = 0 WHERE lower(name) LIKE '%.raf';",
     ),
     (RIGHTS_FROM, "UPDATE files SET exif_unread = 1;"),
+    (
+        POSITION_FROM,
+        "UPDATE files SET sidecar_hash = NULL WHERE sidecar_hash IS NOT NULL;",
+    ),
 ];
 
 /// The columns a step adds, by the version it steps from: added before
@@ -775,6 +821,33 @@ const COLUMNS_ADDED: &[(i32, &str, &str, &str)] = &[
     (TAKING_FROM, "files", "light_source", "INTEGER"),
     (RIGHTS_FROM, "files", "artist", "TEXT"),
     (RIGHTS_FROM, "files", "copyright", "TEXT"),
+    (POSITION_FROM, "files", "sidecar_lat", "REAL"),
+    (POSITION_FROM, "files", "sidecar_lon", "REAL"),
+    (POSITION_FROM, "files", "sidecar_alt", "REAL"),
+    (
+        POSITION_FROM,
+        "files",
+        "sidecar_pos_removed",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        POSITION_FROM,
+        "files",
+        "pos_lat",
+        concat!("REAL GENERATED ALWAYS AS (", pos!(lat), ") VIRTUAL"),
+    ),
+    (
+        POSITION_FROM,
+        "files",
+        "pos_lon",
+        concat!("REAL GENERATED ALWAYS AS (", pos!(lon), ") VIRTUAL"),
+    ),
+    (
+        POSITION_FROM,
+        "files",
+        "pos_alt",
+        concat!("REAL GENERATED ALWAYS AS (", pos!(alt), ") VIRTUAL"),
+    ),
 ];
 
 /// Add any columns in [`COLUMNS_ADDED`] for migration `from` that are missing from their table,
@@ -793,7 +866,7 @@ fn add_columns(tx: &rusqlite::Transaction<'_>, from: i32) -> rusqlite::Result<bo
 /// Whether `table` has the column `name`.
 fn has_column(tx: &rusqlite::Transaction<'_>, table: &str, name: &str) -> rusqlite::Result<bool> {
     tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_xinfo(?1) WHERE name = ?2)",
         [table, name],
         |r| r.get(0),
     )
@@ -1010,7 +1083,20 @@ CREATE TABLE IF NOT EXISTS files (
     white_balance INTEGER,
     light_source  INTEGER,
     artist        TEXT,
-    copyright     TEXT
+    copyright     TEXT,
+    sidecar_lat   REAL,
+    sidecar_lon   REAL,
+    sidecar_alt   REAL,
+    sidecar_pos_removed INTEGER NOT NULL DEFAULT 0,
+    pos_lat       REAL GENERATED ALWAYS AS (",
+    pos!(lat),
+    ") VIRTUAL,
+    pos_lon       REAL GENERATED ALWAYS AS (",
+    pos!(lon),
+    ") VIRTUAL,
+    pos_alt       REAL GENERATED ALWAYS AS (",
+    pos!(alt),
+    ") VIRTUAL
 );
 CREATE INDEX IF NOT EXISTS files_folder ON files(folder);
 CREATE INDEX IF NOT EXISTS files_hash ON files(hash);
@@ -2249,6 +2335,9 @@ impl Library {
     /// Per-connection settings, none of them a write to the file.
     fn settle_connection(conn: &Connection) -> Result<()> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        // The order of names, for [`Order::sql`]: the one function
+        // [`Order::compare`] calls.
+        conn.create_collation(order::NAME_COLLATION, order::compare_names)?;
         conn.create_scalar_function(
             "ulower",
             1,
@@ -2754,6 +2843,8 @@ impl Library {
                 "2 DESC, 1"
             }
             Facet::Iso | Facet::Focal | Facet::Date => "1",
+            // `yes` before `no`.
+            Facet::Gps => "1 DESC",
         };
         let sql = format!(
             "SELECT {key}, {count}, {label} FROM {from} \

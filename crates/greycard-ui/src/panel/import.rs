@@ -17,6 +17,7 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use crate::files::tilde;
 use crate::import::{self, Choice, Job, Kinds, Options, Report, Scan};
 use crate::naming::Fields;
+use crate::panel::assets::preset_shown;
 use crate::panel::browser::open_folder;
 use crate::worker::Worker;
 use crate::{App, MatchGroup, STATE, Shared, State, WORKER, chooser, settings, tr};
@@ -885,16 +886,23 @@ pub(crate) fn ask(st: &mut State, app: &App) {
                 .into()
         });
     }
-    let names = st
+    let names: Vec<slint::SharedString> = st
         .develop
         .presets
         .iter()
-        .map(|e| slint::SharedString::from(e.preset.name.as_str()));
-    let keys: Vec<slint::SharedString> = std::iter::once(slint::SharedString::new())
-        .chain(names.clone())
+        .map(|e| slint::SharedString::from(e.preset.name.as_str()))
         .collect();
-    let labels: Vec<slint::SharedString> =
-        std::iter::once(no_preset().into()).chain(names).collect();
+    let keys: Vec<slint::SharedString> = std::iter::once(slint::SharedString::new())
+        .chain(names.iter().cloned())
+        .collect();
+    let labels: Vec<slint::SharedString> = std::iter::once(no_preset().into())
+        .chain(
+            st.develop
+                .presets
+                .iter()
+                .map(|e| slint::SharedString::from(preset_shown(&e.preset.name))),
+        )
+        .collect();
     let index = keys
         .iter()
         .position(|k| *k == app.get_import_preset())

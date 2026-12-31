@@ -100,6 +100,13 @@ same next number. At the
 merge I number the note, add its index line, place the changelog
 lines under the version, and take the roadmap line off.
 
+A setting that an older build would drop, or would show as another
+picture, needs a level in `crates/greycard-edit/src/levels.rs`. Take
+the one after `KNOWN`, as a placeholder: other open pull requests may
+hold the same one, and I settle it at the merge. Try your build on
+copies. Once another setting has that number, greycard drops yours
+when it saves.
+
 ## License and origin
 
 Everything is GPL-3.0-or-later, so RawTherapee and darktable

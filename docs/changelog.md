@@ -12,6 +12,8 @@ design note behind it.
 - A preset can be renamed from its menu, and saving under a name already in use asks before replacing it (issue 811, [§1138](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1138-rename-a-preset.md)).
 - In the crop, a drag on the shaded part of the photo draws a new crop; turning is from the canvas around it, and each side is easier to grab ([§1137](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1137-a-new-crop-drawn-on-the-photo.md)).
 - The Simplified and Traditional Chinese translations are complete, and Hong Kong Chinese joins them, all three as drafts. Thanks to @paulwongkwan (PR 1157)!
+- The three Chinese translations are reviewed and no longer drafts, and the built-in presets' names show in Chinese. Thanks to @paulwongkwan (PR 1167)!
+- The German translation now covers color harmony, the metadata fields, film formats, and merging brackets to HDR. Thanks to @c-s-1 (PR 1210)!
 - The keys for Pick, Reject, and Unflag can be changed in Settings > Keys, and their Shift forms follow. Thanks to @cyberspeck (PR 1142, [§1117](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1117-rebindable-flag-keys.md))!
 - **Alt** plus wheel or mouse side buttons steps frames in Develop too, and stays in Develop ([§1012](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1012-alts-frame-step-in-develop.md)).
 - Double-clicking a thumbnail in Library's filmstrip opens the photo in the Loupe or Develop, as the grid's setting says. Thanks to @alanqchen (PR 878, [§1022](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1022-a-double-click-in-the-filmstrip.md))!
@@ -25,6 +27,9 @@ design note behind it.
 
 ### Develop
 
+- Profiled noise reduction now works on JPEG, PNG, TIFF, and JPEG XL pictures, measuring the noise from the picture itself. Thanks to @jeffreycjohnson (PR 1206, [§1155](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1155-the-profiled-denoise-on-a-picture.md))!
+- A change you undid no longer comes back as a history step after a second undo and another move. Thanks to @cyberspeck (PR 1232)!
+- The log of `greycard develop` names bilinear, not VNG4, as the soft half of an X-Trans blend. Thanks to @Ragua1 (PR 1196)!
 - Rebuilding clipped highlights takes a half to a sixth of the time on the CPU, with the same result. Thanks to @jeffreycjohnson (PR 1208)!
 - Mimizan's demosaic of X-Trans raws takes 7 to 21% less time on the GPU, with the same picture. Thanks to @Ragua1 (PR 1185, [§1143](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1143-mimizans-search-four-sets-at-a-time.md))!
 - The capture sharpen on the CPU, and the output sharpen of a resized export, take about a quarter less time. Thanks to @Ragua1 (PR 1164, [§1144](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1144-the-sharpens-blurs-for-known-taps.md))!
@@ -67,6 +72,9 @@ design note behind it.
 
 ### Library
 
+- The Library filter finds frames with or without a position, by the GPS data column under Metadata or `has:gps`. Thanks to @alanqchen (PR 1161, [§1157](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1157-a-frames-position-in-the-index.md))!
+- Sorting by name reads a number in a name as a number and ignores capitals, so `5112-2` comes before `5112-10`. Thanks to @farewell-ladmin (PR 1242, [§1154](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1154-names-sort-with-their-numbers-as-numbers.md))!
+- The grid can hide file names, move or hide ratings and flags, hide edit badges, and draw lines between thumbnails. Thanks to @alanqchen (PR 1160, [§1151](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1151-the-grids-display-options.md))!
 - A float TIFF, a HEIF, or a newly scored wide-gamut JPEG matches its sRGB copy's focus score. Thanks to @Ragua1 (PR 1169, [§1150](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1150-picture-focus-color.md))!
 - **Stack brackets** finds exposure brackets in the selection or the folder and makes each a stack, its middle exposure on top ([§1124](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1124-exposure-brackets-found-and-stacked.md)).
 - Selected frames in the Grid and the filmstrip stand on a grey ground with a full ring, so a selection is easier to see. Thanks to @alanqchen (PR 1120, [§1110](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1110-the-selection-in-the-grid-and-the-filmstrip.md))!
@@ -135,6 +143,7 @@ design note behind it.
 
 ### Develop
 
+- Lens correction, straighten, and perspective no longer leave black or colored dots around bright stars and lamps on a dark sky. Thanks to @jeffreycjohnson (PR 1203, [§1156](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1156-the-resample-held-to-the-pixels-round-it.md))!
 - A mask's Texture, Clarity, Structure, and Dehaze no longer vanish when a slider moves before the last change is done. Thanks to @cyberspeck (PR 1194, [§1147](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1147-a-masks-bands-after-a-develop-that-stopped.md))!
 - A removed object no longer shows as a ghost under a mask with Texture, Clarity, Structure, or Dehaze. Thanks to @cyberspeck (PR 1193, [§1146](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1146-a-masks-bands-made-again-after-a-fill.md))!
 - A Panasonic raw shot in the camera's black and white mode no longer opens with a green cast (issue 984).
@@ -188,6 +197,8 @@ design note behind it.
 
 ### Library
 
+- Large layered Photoshop TIFFs on a network share no longer stall the library's scan or make the share look offline. Thanks to @kapsikkum (PR 1168, [§1153](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1153-a-tiff-is-probed-from-its-directories.md))!
+- A TIFF or PNG export beside its raw no longer joins the raw's burst in Stack bursts. Thanks to @tahakuzgun (PR 1217)!
 - On macOS, a delete of many frames asks Finder for up to 32 at a time, not one by one, which took minutes (issue 1221, [§1149](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1149-the-trash-in-batches.md)).
 - With **With subfolders** left on, greycard now starts in the folder you had open, subfolders included, on the same photo (issue 1190).
 - Stack, Unstack, and Stack bursts undo with Ctrl+Z in one step, and taking many stacks apart no longer holds the window ([§1126](https://github.com/jessolmstead/greycard/blob/master/docs/notes/1126-undoing-a-stack-action.md)).

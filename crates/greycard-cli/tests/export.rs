@@ -870,3 +870,46 @@ fn a_film_preset_applied_takes_the_format_each_raw_s_size_picks() {
     assert_eq!(sidecar.current().film.negative, "kodak_gold_200");
     assert_eq!(format(&large), FilmFormat::Mm35);
 }
+
+/// Into a folder that may not be written to: exit 1 with the reason on
+/// stderr, the file there as it was, and nothing new beside it.
+#[cfg(unix)]
+#[test]
+fn an_export_into_a_folder_it_may_not_write_to_says_so_and_leaves_it_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let (home, shoot) = own_folder("export-shut");
+    let shut = home.0.join("shut");
+    std::fs::create_dir(&shut).unwrap();
+    let older = greycard_core::testing::exports::plain_jpeg();
+    std::fs::write(shut.join("IMG_1.jpg"), &older).unwrap();
+    let mode = |m| {
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0o555);
+    let refuses = std::fs::write(shut.join("probe"), "").is_err();
+    let ran = export(
+        &home.0,
+        &[
+            "--export-preset".as_ref(),
+            "JPEG".as_ref(),
+            "--on-exists".as_ref(),
+            "overwrite".as_ref(),
+            shoot.join("IMG_1.dng").as_os_str(),
+            shut.as_os_str(),
+        ],
+    );
+    mode(0o755);
+    // Run as root, the mode stops nothing, and there is nothing to test.
+    if !refuses {
+        return;
+    }
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert_eq!(ran.status.code(), Some(1), "{said}");
+    assert!(said.contains("Permission denied"), "{said}");
+    assert!(std::fs::read(shut.join("IMG_1.jpg")).unwrap() == older);
+    let there: Vec<_> = std::fs::read_dir(&shut)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(there, ["IMG_1.jpg"]);
+}

@@ -1,4 +1,4 @@
-# The grid's display options
+# §1151. The grid's display options (2026-12-30)
 
 Library's grid draws every frame in [the thumbnail cell](988-the-thumbnail-cell.md): a name line above the picture, the picture, and a line below it with the stars, the flag, and a stack's button. The two lines take 38 px of every row. At the default 176 px cell that is a fifth of the row, and someone who is choosing frames by eye, or who rates with the keyboard, has no use for them. The filmstrip already lets its lines be hidden (§1049). The grid now offers the same three choices, and divider lines of its own.
 

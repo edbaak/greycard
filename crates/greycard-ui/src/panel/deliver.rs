@@ -646,7 +646,7 @@ pub(crate) fn learned_unavailable(off_card: bool) -> String {
 /// [`learned_unavailable`] for the raw open now, shown: at its open, and
 /// again when the card's record may have changed (the models probe has
 /// read it, or a develop's run put the denoiser off the card). Not on a
-/// picture, which says "raw only" of the whole section.
+/// picture, whose tiers rest as "raw only" whatever the card.
 pub(crate) fn show_learned_unavailable(app: &App) {
     if !app.get_raw_input() {
         return;
@@ -867,7 +867,6 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 SourceKind::Raw => {
                     app.set_raw_input(true);
                     app.set_source_note("".into());
-                    app.set_noise_unavailable("".into());
                     show_learned_unavailable(app);
                     // Another frame: its own develop says whether its
                     // learned denoiser ran.
@@ -887,8 +886,9 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                 }
                 SourceKind::Picture { space, bits } => {
                     app.set_raw_input(false);
-                    app.set_noise_unavailable(tr!("raw only").into());
-                    app.set_learned_unavailable("".into());
+                    // The profiled denoise runs on a picture; the learned
+                    // one wants a mosaic.
+                    app.set_learned_unavailable(tr!("learned: raw only").into());
                     app.set_learned_retry(false);
                     app.set_learned_missed("".into());
                     app.set_source_note(
@@ -1665,6 +1665,8 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
                     if let Some(note) = note {
                         crate::panel::plate::say_not_found(&mut st, app, note);
                     }
+                    drop(st);
+                    crate::panel::mask::brush_after_retract(&state, app);
                     app.window().request_redraw();
                     return;
                 }
@@ -1673,7 +1675,7 @@ pub(crate) fn deliver(app: &App, outcome: Outcome) {
             }
             let name = shape.name().to_lowercase();
             // The find's red is up already where its mask has no edit
-            // (`mask::shape_landed`, at the ask). Show mask turned off
+            // (`mask::shape_landed`, at the ask). Show overlay turned off
             // since, by a slider or by hand, stays off as it lands.
             st.develop.learned.insert(key, (shape, raster));
             // A sky the gate did not find is said every time, cached or

@@ -10,8 +10,9 @@
 //! number is the next, however far apart in time or look. A shot and a
 //! frame that is not one never join. Its previews are not read. A
 //! frame that is not a shot but shares a shot's name (the camera's
-//! JPEG beside its raw, shown apart) is in no burst and splits no run:
-//! in name order it stands between every two shots.
+//! JPEG beside its raw, shown apart, or a TIFF or a HEIF there) is in no
+//! burst and splits no run: in name order it stands between every two
+//! shots.
 //!
 //! What a frame is judged by is its look ([`Look`]), made once from the
 //! camera's embedded preview (a picture's own pixels for a JPEG or a
@@ -214,8 +215,8 @@ pub struct Frame {
     /// that shot it; none for every other frame, and for one the caller
     /// leaves out.
     pub shot: Option<Shot>,
-    /// The name a raw and the camera's JPEG beside it share
-    /// ([`crate::pairs::stem_key`]); none for any other file.
+    /// The name a raw and a picture of it beside it share
+    /// ([`crate::pairs::picture_stem`]).
     pub stem: Option<String>,
 }
 
@@ -303,8 +304,8 @@ fn shot_stems<'a>(frames: impl Iterator<Item = (bool, Option<&'a str>)>) -> Hash
 }
 
 /// Whether a frame that is not a shot has a shot's stem: the camera's
-/// JPEG of a bracket's raw, shown apart. It is in no burst, and the run
-/// it stands in goes on past it.
+/// JPEG of a bracket's raw, shown apart, or a TIFF or a HEIF of it. It
+/// is in no burst, and the run it stands in goes on past it.
 fn beside_a_shot(shot: bool, stem: Option<&str>, stems: &HashSet<&str>) -> bool {
     !shot && stem.is_some_and(|s| stems.contains(s))
 }
@@ -378,7 +379,7 @@ impl Row {
                 body: self.camera.clone().unwrap_or_default(),
                 sequence,
             }),
-            stem: crate::pairs::stem_key(&self.path),
+            stem: crate::pairs::picture_stem(&self.path),
         }
     }
 }
@@ -476,12 +477,12 @@ pub fn bursts_in(
     fill_unread_sequences(&mut rows, leave, beat);
     let stems: Vec<Option<String>> = rows
         .iter()
-        .map(|r| crate::pairs::stem_key(&r.path))
+        .map(|r| crate::pairs::picture_stem(&r.path))
         .collect();
-    // An export of ours beside a raw of its stem, named as the camera's
-    // JPEG is: the raw's picture made again, of its time and its look,
-    // and no shot of a burst. In none, and splitting none, as a frame
-    // with no time is; no look is made for it.
+    // An export of ours, of any kind, beside a raw of its stem: the
+    // raw's picture made again, of its time and its look, and no shot of
+    // a burst. In none, and splitting none, as a frame with no time is;
+    // no look is made for it.
     let raw_stems: HashSet<&str> = rows
         .iter()
         .zip(&stems)
@@ -1044,6 +1045,88 @@ mod tests {
         assert_eq!(names, [["P1.ORF", "P2.ORF", "P3.ORF", "P4.ORF", "P5.ORF"]]);
         assert_eq!(found.looked, 0);
         assert_eq!(beats.load(Ordering::Relaxed), 5);
+        drop(lib);
+        greycard_core::testing::remove_dir_retry(&dir);
+    }
+
+    /// The file names of each burst found.
+    fn names_of(found: &Found) -> Vec<Vec<String>> {
+        let name = |r: &Row| r.path.file_name().unwrap().to_string_lossy().into_owned();
+        found
+            .bursts
+            .iter()
+            .map(|b| b.iter().map(name).collect())
+            .collect()
+    }
+
+    /// A TIFF beside each raw of a bracket, a frame of its own to the
+    /// index, splits it no more than a JPEG does and is never looked at.
+    #[test]
+    fn bursts_in_passes_over_a_brackets_tiffs() {
+        use greycard_core::testing::olympus_head_with;
+        let dir = crate::index::tests::scratch("bursts-bracket-tiffs");
+        let shoot = dir.join("shoot");
+        std::fs::create_dir_all(&shoot).unwrap();
+        let (area, whole) = ([8, 8, 5184, 3888], [0, 0, 5183, 3887]);
+        for n in 1..=3u16 {
+            std::fs::write(
+                shoot.join(format!("P{n}.ORF")),
+                olympus_head_with(1, area, whole, Some(&[5, n, 64, 0, 4, 39])),
+            )
+            .unwrap();
+            scene(64, 48, 0.0)
+                .save(shoot.join(format!("P{n}.TIF")))
+                .unwrap();
+        }
+        let mut lib = Library::open(&dir.join("library.sqlite")).unwrap();
+        lib.index_tree(&shoot, &mut |_| {}).unwrap();
+        lib.conn
+            .execute_batch(
+                "UPDATE files SET make = 'OM Digital Solutions', \
+                 camera = 'OM Digital Solutions OM-1', style_read = 0, \
+                 taken = '2026-12-09 10:00:00';",
+            )
+            .unwrap();
+        assert_eq!(lib.burst_rows(&shoot).unwrap().len(), 6);
+        let found = bursts_in(&mut lib, &shoot, &|_| false, &|| {}, 2).unwrap();
+        assert_eq!(names_of(&found), [["P1.ORF", "P2.ORF", "P3.ORF"]]);
+        assert_eq!(found.looked, 0);
+        drop(lib);
+        greycard_core::testing::remove_dir_retry(&dir);
+    }
+
+    /// An export of ours as a TIFF or a PNG beside its raw is in no
+    /// burst and splits none, as one named as the camera's JPEG is.
+    #[test]
+    fn a_tiff_or_png_export_beside_its_raw_joins_no_burst() {
+        use greycard_core::testing::exports;
+        let dir = crate::index::tests::scratch("bursts-export-kinds");
+        let shoot = dir.join("shoot");
+        std::fs::create_dir_all(&shoot).unwrap();
+        for name in ["P1.CR3", "P2.CR3", "P3.CR3"] {
+            std::fs::write(shoot.join(name), b"not a raw").unwrap();
+        }
+        exports::write_later(&shoot.join("P1.tif"), &exports::marked_tiff("P1.CR3"));
+        exports::write_later(&shoot.join("P2.png"), &exports::marked_png("P2.CR3"));
+        let mut lib = Library::open(&dir.join("library.sqlite")).unwrap();
+        lib.index_tree(&shoot, &mut |_| {}).unwrap();
+        lib.conn
+            .execute_batch("UPDATE files SET taken = '2026-12-09 10:00:00';")
+            .unwrap();
+        let rows = lib.burst_rows(&shoot).unwrap();
+        assert_eq!(rows.iter().filter(|r| r.export).count(), 2);
+        // One look for all, as an export has its raw's.
+        let look = Look {
+            signature: sig(0),
+            focus: 1.0,
+        };
+        let looks: Vec<(PathBuf, i64, Look)> = rows
+            .iter()
+            .map(|r| (r.path.clone(), r.mtime, look.clone()))
+            .collect();
+        lib.keep_looks(&looks).unwrap();
+        let found = bursts_in(&mut lib, &shoot, &|_| false, &|| {}, 2).unwrap();
+        assert_eq!(names_of(&found), [["P1.CR3", "P2.CR3", "P3.CR3"]]);
         drop(lib);
         greycard_core::testing::remove_dir_retry(&dir);
     }

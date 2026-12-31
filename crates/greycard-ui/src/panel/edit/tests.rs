@@ -623,8 +623,7 @@ fn click_header(app: &App, section: &str) {
 }
 
 fn click_new_mask(app: &App) {
-    let (at, size) = crate::testing::by_id(app, "AdjustmentsList::new-mask-button");
-    crate::testing::click(app, at.x + size.width / 2.0, at.y + size.height / 2.0);
+    crate::testing::new_mask(app);
     settled(app);
 }
 
@@ -638,10 +637,9 @@ fn choose_mask(app: &App, i: usize) {
     settled(app);
 }
 
-/// One section open at a time, and New mask with none chosen while
-/// LIGHT is open: MASK is made open with LIGHT, and MASK, asked for,
-/// is the one open (issue 211), then and after the mask is chosen
-/// again.
+/// One section open at a time, and the first mask made while LIGHT
+/// is open: MASK is made open with LIGHT, and MASK, asked for, is the
+/// one open (issue 211), then and after a mask is chosen again.
 #[test]
 fn new_mask_with_none_chosen_opens_mask_alone() {
     let (app, _state, _worker) = one_open_window(true, Vec::new());
@@ -649,7 +647,8 @@ fn new_mask_with_none_chosen_opens_mask_alone() {
     show_tab(&app, "Masks");
     click_new_mask(&app);
     assert_eq!(open_folds(&app), ["adjustments", "mask"]);
-    choose_mask(&app, 0);
+    // Another made, and the first chosen again.
+    click_new_mask(&app);
     choose_mask(&app, 1);
     assert_eq!(open_folds(&app), ["adjustments", "mask"], "chosen again");
 }
@@ -686,7 +685,7 @@ fn a_mask_chosen_or_made_shows_mask_alone_over_folds_set_unmade() {
     let (app, _state, _worker) = one_open_window(true, Vec::new());
     show_tab(&app, "Masks");
     click_new_mask(&app);
-    choose_mask(&app, 0);
+    click_new_mask(&app);
     both_open(&app);
     choose_mask(&app, 1);
     assert_eq!(
@@ -805,7 +804,8 @@ fn sections_made_open_with_the_rule_off_stay_open() {
     show_tab(&app, "Masks");
     click_new_mask(&app);
     assert_eq!(open_folds(&app), ["adjustments", "mask", "light"]);
-    choose_mask(&app, 0);
+    // Another made, and the first chosen again.
+    click_new_mask(&app);
     choose_mask(&app, 1);
     assert_eq!(open_folds(&app), ["adjustments", "mask", "light"]);
     show_tab(&app, "Crop");
@@ -1647,7 +1647,7 @@ fn the_panel_keeps_to_its_sections_when_they_shrink_or_the_view_grows() {
         }
         settle(&app);
         panel_to_end(&app);
-        app.invoke_delete_adjustment();
+        crate::testing::delete_mask(&app);
         assert_panel_in_range(&app, &format!("{at}: a mask deleted"));
         // Global chosen from a mask, from the foot.
         app.invoke_target_changed(1);

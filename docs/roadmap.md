@@ -154,13 +154,6 @@ What we mean to build, in no order within a theme.
       a 2x2-binned mosaic and bringing it back removed over 90% in a
       trial; the other way is weights trained on correlated noise.
       The profiled denoise copes better meanwhile (issue 278)
-- [ ] The profiled denoise on a picture (a JPEG, a TIFF): it works on
-      RGB where the learned tier wants a mosaic, so a picture could
-      have it, luma and chroma both; the section says "raw only"
-      today (§602, 2026-11-07; wanted 2026-11-14; issue 446). A
-      picture carries
-      no noise model, so one is measured from its own flat areas,
-      after the camera's tone curve and its own smoothing
 - [ ] Learned highlight reconstruction (§719): a small model trained
       on unclipped frames clipped by the benchmark (§677), 0.063 there
       against opposed's 0.093 with no channel left. Built, and hidden
