@@ -7261,6 +7261,37 @@ fn an_export_before_the_fills_has_them_in_its_masks() {
     exports_as_from_nothing((&input, &edit, &mut ai), &base, &mut None);
 }
 
+/// The open frame exported while its fills are still to make, with a
+/// device, where the window keeps its picture before the sharpen too:
+/// made without the fills, it is not the export's start.
+#[test]
+fn an_export_before_the_fills_on_a_device_makes_them() {
+    let Some(ctx) = greycard_gpu::Context::own().ok() else {
+        skipped("the export before the fills");
+        return;
+    };
+    let (input, mut edit, mut ai) = three_fills();
+    // A stage on the device before the sharpen, so the keep is there.
+    edit.detail.clarity = 0.3;
+    let (mut base, mut gpu) = (None, Some(ctx));
+    let deliver: Deliver = Arc::new(|_| {});
+    develop_round(
+        &input,
+        &edit,
+        0,
+        1,
+        &mut base,
+        &mut ai,
+        (None, None),
+        &mut gpu,
+        &deliver,
+        &mut Round::first(),
+        &crate::walk::NoHold,
+    );
+    assert!(base.as_ref().unwrap().kept.on_device(Keep::PreSharpen));
+    exports_as_from_nothing((&input, &edit, &mut ai), &base, &mut gpu);
+}
+
 /// A crop that changes what a Fill's window sees has the fill made
 /// again, and the fill made under the crop before stands in until the
 /// new one lands: the develop the crop asks for shows the old fill,

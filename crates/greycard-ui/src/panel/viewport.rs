@@ -2947,13 +2947,18 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                 app.set_proofing(true);
             });
         });
-        // The monitor's profile: a change is a table and a frame, and on
-        // a Mac the interface's re-encoding before that frame's clear.
+        // The monitor's profile, chosen here or by the window moving to
+        // another monitor: a change is a table and a frame, and on a
+        // Mac the interface's re-encoding before that frame's clear.
         let app_weak = app.as_weak();
-        #[cfg(target_os = "macos")]
         let state_here = state.clone();
         app.on_display_changed(move || {
             if let Some(app) = app_weak.upgrade() {
+                // Borrowed already only inside a frame or another
+                // callback, which reads the choice for itself.
+                if let Ok(mut st) = state_here.try_borrow_mut() {
+                    crate::panel::startup::follow_monitor(&app, &mut st.develop.monitors);
+                }
                 #[cfg(target_os = "macos")]
                 crate::layer_space::prepare(&app, &state_here.borrow().develop.monitors);
                 app.window().request_redraw();

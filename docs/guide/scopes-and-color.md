@@ -170,7 +170,7 @@ profile changes.
 
 | Choice | Use it when |
 |---|---|
-| **System** | to use the profile your system has for the monitor; with several monitors, pick yours below |
+| **System** | to use the profile your system has for the monitor the window is on; with several monitors, pick one below to hold it, or turn **Follow the window** back on |
 | **sRGB** | your monitor is an ordinary sRGB screen |
 | **Adobe RGB**, **Display P3** | your monitor is set to emulate that space in its own menu |
 | **File** | you have an ICC profile for the monitor, from a calibrator or its maker; pick it with **Choose...** |

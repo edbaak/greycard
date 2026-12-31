@@ -351,7 +351,8 @@ SQLite's `user_version`, `SCHEMA_VERSION` in
 `crates/greycard-library/src/lib.rs`. An older index is brought up in
 place when every step from its version is in `MIGRATIONS` (each adds
 columns or tables a pass can fill), else dropped and rebuilt; a newer
-one is refused. Its tables:
+one is refused. A fix that only needs files read again raises a reader's
+version in `readers.rs` and leaves the schema alone. Its tables:
 
 - `files`: one row a file: path, size, mtime, content hash, EXIF, and
   the sidecar's meta.

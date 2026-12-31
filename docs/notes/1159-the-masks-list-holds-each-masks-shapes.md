@@ -1,4 +1,4 @@
-# The masks list holds each mask's shapes
+# §1159. The Masks list holds each mask's shapes (2026-12-30)
 
 The Masks tab used to split each mask across two places. The list at the top showed only mask names, while the MASK section below held the selected mask's name, toggles, shape rows, join-mode selector, and shape-creation buttons, so a mask's shapes could scroll far below the row that selected it. Each mask's shapes are now directly under its row in the list. The MASK section keeps the whole mask's controls (Invert, Opacity, Refine edge) and the selected shape's settings.
 

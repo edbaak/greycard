@@ -3697,6 +3697,11 @@ export component App inherits Window {
     // or "File" with the path; and a line on what the table does.
     in-out property <string> display-profile: "System";
     in-out property <string> display-monitor;
+    // Whether "System" takes the profile of the monitor the window is
+    // on, or of the one picked; and the window's monitor as the system
+    // names it.
+    in-out property <bool> monitor-follows: true;
+    in-out property <string> window-monitor;
     in-out property <string> display-file;
     in property <[string]> monitors;
     in property <string> display-note;
@@ -8405,6 +8410,7 @@ export component App inherits Window {
                                     collapsed-monitor <=> root.collapsed-monitor;
                                     display-profile <=> root.display-profile;
                                     display-monitor <=> root.display-monitor;
+                                    monitor-follows <=> root.monitor-follows;
                                     display-file <=> root.display-file;
                                     monitors: root.monitors;
                                     display-note: root.display-note;
@@ -10728,6 +10734,7 @@ export component App inherits Window {
         strip-centered-changed => { root.strip-centered-changed(); }
         display-profile <=> root.display-profile;
         display-monitor <=> root.display-monitor;
+        monitor-follows <=> root.monitor-follows;
         display-file: root.display-file;
         monitors: root.monitors;
         display-changed => { root.display-changed(); }
